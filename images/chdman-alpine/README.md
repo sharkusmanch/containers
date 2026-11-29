@@ -35,7 +35,10 @@ The entrypoint is `chdman` and the image runs as UID 10000.
 
 ## Modifications from Upstream
 
-- Only `chdman` is kept from a tools-only build (`TOOLS=1 EMULATOR=0`, the same make flags
-  as the [chdman](../chdman/) image), on Alpine instead of Debian.
+- Built on Alpine instead of Debian. The tools projects are generated with the same make
+  flags as the [chdman](../chdman/) image (`TOOLS=1 EMULATOR=0` ...), then only the `chdman`
+  target and the libraries it links are built. The full tools build fails on musl in bgfx's
+  `bx` library (no musl case, so it takes its no-libc path), which chdman doesn't use; MAME's
+  source stays unpatched.
 - The image tag is `CHDMAN_ALPINE_VERSION`, bumped by hand; Renovate moves `MAME_VERSION`.
 - amd64 only (`.platforms`), like its only consumer, daedalus.

@@ -21,8 +21,8 @@ FROM alpine:${ALPINE_VERSION} AS builder
 
 ARG MAME_VERSION
 
-# linux-headers and alsa-lib-dev: the tools build also compiles MAME's OSD and
-# portmidi, which Debian's libsdl2-dev brings in implicitly.
+# The headers images/chdman gets from Debian's libsdl2-dev; MAME's project
+# generation queries pkg-config for sdl2, fontconfig and alsa.
 RUN --mount=type=cache,target=/var/cache/apk \
     apk add --no-cache \
         build-base coreutils git python3 linux-headers alsa-lib-dev \
@@ -32,9 +32,15 @@ RUN --mount=type=cache,target=/var/cache/apk \
 RUN git clone --depth 1 --branch "${MAME_VERSION}" https://github.com/mamedev/mame.git /src
 
 WORKDIR /src
-# TOOLS=1 EMULATOR=0 builds chdman and friends without the (huge) emulator.
+# TOOLS=1 EMULATOR=0 with images/chdman's flags generates the tools projects; then
+# only chdman and the libraries it links are built. The full tools build also
+# compiles bgfx's bx library, which has no musl case: it takes its no-libc path and
+# fails (3rdparty/bx/src/crtnone.cpp: crt0.h: No such file or directory). chdman
+# doesn't link bx, so skipping it leaves MAME's source unpatched.
 RUN make -j"$(nproc)" TOOLS=1 EMULATOR=0 NOWERROR=1 PYTHON_EXECUTABLE=python3 \
         NO_X11=1 NO_USE_XINPUT=1 NO_OPENGL=1 USE_QTDEBUG=0 NO_USE_PORTAUDIO=1 NO_USE_PULSEAUDIO=1 \
+        generate build/projects/sdl/mame/gmake-linux/Makefile \
+    && make -j"$(nproc)" -R -C build/projects/sdl/mame/gmake-linux config=release64 chdman \
     && strip chdman \
     && { ./chdman 2>&1 || true; } | grep -q "MAME Compressed Hunks of Data" \
     # Record chdman's shared libraries (scanelf: its NEEDED entries; ldd: where they
