@@ -3,6 +3,12 @@
 # renovate: datasource=docker depName=alpine
 ARG ALPINE_VERSION=3.24
 
+# MAME chdman built against musl (images/chdman-alpine), for jobs that convert disc
+# images to CHD locally. Stays below ALPINE_VERSION: the build workflow tags this
+# image from the first `^ARG.*_VERSION=` line.
+# renovate: datasource=docker depName=ghcr.io/sharkusmanch/containers/chdman-alpine
+ARG CHDMAN_ALPINE_VERSION=1.0.0
+
 # renovate: datasource=github-releases depName=kubernetes/kubernetes
 ARG KUBECTL_VERSION=v1.37.3
 
@@ -113,6 +119,9 @@ RUN base="https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&v
     && rm -f /tmp/muse /tmp/muse-manifest.json \
     && /out/muse --version | grep -F "(${MUSE_VERSION})"
 
+# chdman (musl build); copied into the runtime stage below.
+FROM ghcr.io/sharkusmanch/containers/chdman-alpine:${CHDMAN_ALPINE_VERSION} AS chdman
+
 # ============================================================================
 # Runtime stage — minimal Alpine + sshd + dev toolchain (single process: sshd)
 # ============================================================================
@@ -136,6 +145,8 @@ LABEL org.opencontainers.image.created="${BUILD_DATE}" \
 #   openbao(->`bao`)/sops/age read+seed OpenBao KV & SOPS secrets; crane/skopeo inspect
 #   candidate image manifests+config; kustomize renders overlays; grype/syft CVE scan + SBOM.
 # android-tools (adb/fastboot): phone debugging over adb wireless debugging on the LAN.
+# sdl2: chdman's shared libraries beyond libstdc++/libgcc (the chdman-alpine build log
+# lists them under "runtime packages:").
 RUN apk add --no-cache \
       openssh openssh-server openssh-sftp-server openssh-keygen \
       bash curl ca-certificates su-exec tzdata \
@@ -144,6 +155,7 @@ RUN apk add --no-cache \
       openbao crane skopeo kustomize sops age grype syft \
       android-tools \
       libstdc++ libgcc \
+      sdl2 \
     # Interactive dev user; HOME is the persistent /config PVC (mounted at runtime).
     && adduser -D -u 1000 -s /bin/bash -h /config abc \
     # adduser -D leaves the shadow password "!" (locked). OpenSSH 10 (non-PAM)
@@ -167,8 +179,13 @@ COPY --from=builder /out/kubeconform /usr/local/bin/kubeconform
 COPY --from=builder /opt/claude      /opt/claude
 COPY --from=builder /opt/codex       /opt/codex
 COPY --from=builder /out/muse        /usr/local/bin/muse
+COPY --from=chdman  /usr/local/bin/chdman /usr/local/bin/chdman
 RUN ln -sf /opt/claude/.local/bin/claude /usr/local/bin/claude \
     && ln -sf /opt/codex/bin/codex /usr/local/bin/codex
+
+# chdman exits non-zero when printing usage; assert the binary runs (and its shared
+# libraries resolve) in this image.
+RUN { chdman 2>&1 || true; } | grep -q "MAME Compressed Hunks of Data"
 
 # Our sshd config + entrypoint
 COPY rootfs/ /

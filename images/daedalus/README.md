@@ -2,7 +2,7 @@
 
 Minimal self-owned SSH dev box: a single-process `sshd` on Alpine with a baked
 development toolchain (kubectl, helm, flux, kustomize, kubeconform, cosign, skopeo, crane,
-openbao `bao`, sops, age, grype, syft, Claude Code, Codex CLI, Muse Code, Go, Node, Python, git, tmux, uv, jq, yq, adb).
+openbao `bao`, sops, age, grype, syft, Claude Code, Codex CLI, Muse Code, Go, Node, Python, git, tmux, uv, jq, yq, adb, chdman).
 Used as a remote/mobile admin entry point into a Kubernetes cluster, exposed
 over Tailscale. Replaces a previous LinuxServer.io `openssh-server`-based image
 whose runtime package install (before sshd started) caused startup crashloops.
@@ -47,6 +47,9 @@ ssh -p 2222 abc@<host>
 - **Baked toolchain**: kubectl, helm, cosign, flux, and kubeconform are installed at
   pinned versions at build time (not at runtime); openbao (`bao`), skopeo, crane, kustomize,
   sops, age, grype, syft, plus Go/Node/Python/git/tmux/uv/jq/yq from Alpine.
+- **chdman** (MAME, disc image to CHD) is copied from the [chdman-alpine](../chdman-alpine/)
+  image, a musl build pinned by `CHDMAN_ALPINE_VERSION`, with its shared library (`sdl2`)
+  from Alpine. Jobs in this image use it to convert discs locally.
 - **Codex CLI** is OpenAI's standalone musl package in `/opt/codex` (symlinked onto
   PATH). Its `workspace-write`/`read-only` sandboxes use bubblewrap, which needs user
   namespaces, and the default container seccomp profile denies those, so sandboxed
