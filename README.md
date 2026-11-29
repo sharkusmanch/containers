@@ -19,6 +19,7 @@ Instead of blindly trusting Docker Hub images, this repo builds images directly 
 | [autoshift](./images/autoshift/) | Automatic SHiFT code redemption for Borderlands | [Fabbi/autoshift](https://github.com/Fabbi/autoshift) |
 | [changedetection-mcp-sse](./images/changedetection-mcp-sse/) | ChangeDetection.io MCP server with SSE transport (k8s) | [rusty4444/changedetection-mcp](https://github.com/rusty4444/changedetection-mcp) |
 | [chdman](./images/chdman/) | MAME chdman + unzip for converting disc images to CHD | [mamedev/mame](https://github.com/mamedev/mame) |
+| [chdman-alpine](./images/chdman-alpine/) | MAME chdman built against musl, for Alpine images (daedalus) to copy in | [mamedev/mame](https://github.com/mamedev/mame) |
 | [daedalus](./images/daedalus/) | Minimal self-owned SSH dev box (sshd + baked kubectl/helm/Claude/Codex/Muse toolchain) | [OpenSSH](https://www.openssh.com/) |
 | [db-backup](./images/db-backup/) | Database dump toolbox (PostgreSQL/MariaDB/MongoDB clients + curl/jq) for backup CronJobs | Original |
 | [dq8-alchemy-planner](./images/dq8-alchemy-planner/) | Dragon Quest VIII alchemy planner, static site on unprivileged nginx, plus a watcher that publishes the newest PS2 save | [sharkusmanch/dq8-alchemy-planner](https://github.com/sharkusmanch/dq8-alchemy-planner) |
