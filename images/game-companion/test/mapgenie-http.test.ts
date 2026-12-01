@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -42,6 +42,8 @@ interface Rig {
   replies: Reply[];
   /** A second instance on the same state directory and clock: a restart. */
   restart: () => Promise<Rig>;
+  /** Set to run something while a request is in its pacing wait. */
+  hooks: { onSleep?: () => void };
 }
 
 async function rig(dailyBudget = 400, clock = { t: T0 }): Promise<Rig> {
@@ -58,6 +60,7 @@ async function rig(dailyBudget = 400, clock = { t: T0 }): Promise<Rig> {
     );
   });
   const log = vi.fn();
+  const hooks: Rig["hooks"] = {};
   const http = new MapGenieHttp({
     stateDir,
     dailyBudget,
@@ -66,12 +69,22 @@ async function rig(dailyBudget = 400, clock = { t: T0 }): Promise<Rig> {
     sleep: (ms) => {
       sleeps.push(ms);
       clock.t += ms;
+      hooks.onSleep?.();
       return Promise.resolve();
     },
     log,
   });
   await http.load();
-  return { http, clock, fetchFn, sleeps, log, replies, restart: () => rig(dailyBudget, clock) };
+  return {
+    http,
+    clock,
+    fetchFn,
+    sleeps,
+    log,
+    replies,
+    hooks,
+    restart: () => rig(dailyBudget, clock),
+  };
 }
 
 async function blockedReason(p: Promise<unknown>): Promise<BlockReason | "none"> {
@@ -433,9 +446,9 @@ describe("MapGenieHttp", () => {
   it("makes no request while the state cannot be saved", async () => {
     // A state directory under a plain file can never be created.
     const blocker = join(root, "blocker");
-    await writeFile(blocker, "");
     stateDir = join(blocker, "mapgenie");
     const r = await rig(5);
+    await writeFile(blocker, "");
     expect(await blockedReason(r.http.request("GET", PAGE, "page"))).toBe("state");
     expect(await blockedReason(r.http.request("GET", "/login", "login"))).toBe("state");
     expect(r.fetchFn).toHaveBeenCalledTimes(0);
@@ -456,29 +469,113 @@ describe("MapGenieHttp", () => {
     expect(failures()).toBe(2);
   });
 
-  it("starts fresh from a state file it cannot use, and bounds what it reads", async () => {
+  it("does not send a queued request after a challenge block set during its wait", async () => {
+    const r = await rig();
+    await r.http.request("GET", PAGE, "page");
+    r.hooks.onSleep = () => r.http.stopForChallenge();
+    expect(await blockedReason(r.http.request("GET", PAGE, "page"))).toBe("challenge");
+    expect(r.sleeps).toEqual([2000]);
+    expect(r.fetchFn).toHaveBeenCalledTimes(1);
+    expect(r.http.remaining()).toBe(399);
+  });
+
+  it("treats the budget as spent when the state file is damaged", async () => {
+    const UNUSABLE = "mapgenie state file unusable; budget treated as spent";
     const r = await rig(5);
     await r.http.request("GET", PAGE, "page");
-    await writeFile(join(stateDir, "state.json"), "{not json");
-    const broken = await r.restart();
-    expect(broken.http.remaining()).toBe(5);
-    expect(broken.log).toHaveBeenCalledWith("mapgenie state file unreadable; starting fresh");
+    const file = join(stateDir, "state.json");
 
-    await writeFile(
-      join(stateDir, "state.json"),
-      JSON.stringify({
-        day: "2026-11-05",
-        count: -4,
-        challengeUntil: T0 + 900 * DAY,
-        backoffUntil: "soon",
-        backoffMs: 1e12,
-      }),
-    );
-    const odd = await r.restart();
-    expect(odd.http.remaining()).toBe(5);
-    expect(odd.http.challengeBlocked()).toBe(true);
-    odd.clock.t += DAY;
-    expect(odd.http.challengeBlocked()).toBe(false);
+    for (const text of ["{not json", "[1, 2]", "null", '"text"']) {
+      await writeFile(file, text);
+      const broken = await r.restart();
+      expect(broken.http.remaining(), text).toBe(0);
+      expect(broken.http.budgetExhausted()).toBe(true);
+      expect(await blockedReason(broken.http.request("GET", PAGE, "page"))).toBe("budget");
+      expect(broken.fetchFn).toHaveBeenCalledTimes(0);
+      expect(broken.log).toHaveBeenCalledWith(UNUSABLE);
+      // Nothing was written over it, and the next UTC day starts again.
+      expect(await readFile(file, "utf8")).toBe(text);
+      broken.clock.t += DAY;
+      expect(broken.http.remaining()).toBe(5);
+      broken.clock.t -= DAY;
+    }
+
+    // A file that is there but cannot be read (here: a directory) is not a fresh start either.
+    await rm(file);
+    await mkdir(file);
+    const unreadable = await r.restart();
+    expect(unreadable.http.remaining()).toBe(0);
+    expect(unreadable.log).toHaveBeenCalledWith(UNUSABLE);
+    await rm(file, { recursive: true });
+
+    // No file at all is a fresh start, and says nothing.
+    const fresh = await r.restart();
+    expect(fresh.http.remaining()).toBe(5);
+    expect(fresh.log).not.toHaveBeenCalled();
+  });
+
+  it("reads a damaged field as its most restrictive value", async () => {
+    const r = await rig(5);
+    await r.http.request("GET", PAGE, "page");
+    const file = join(stateDir, "state.json");
+    const good = { day: "2026-11-05", count: 1, challengeUntil: 0, backoffUntil: 0, backoffMs: 0 };
+    const load = async (state: Record<string, unknown>): Promise<Rig> => {
+      await writeFile(file, JSON.stringify(state));
+      return r.restart();
+    };
+
+    expect((await load(good)).http.remaining()).toBe(4);
+
+    const without = (key: string): Record<string, unknown> =>
+      Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
+    const badCounts: Record<string, unknown>[] = [
+      { ...good, count: -4 },
+      { ...good, count: "12" },
+      { ...good, count: 1.5 },
+      { ...good, count: null },
+      without("count"),
+      { ...good, day: 20261105 },
+      { ...good, day: "today" },
+    ];
+    for (const state of badCounts) {
+      const odd = await load(state);
+      expect(odd.http.remaining(), JSON.stringify(state)).toBe(0);
+      expect(await blockedReason(odd.http.request("GET", PAGE, "page"))).toBe("budget");
+      expect(odd.fetchFn).toHaveBeenCalledTimes(0);
+      expect(odd.http.challengeBlocked()).toBe(false);
+    }
+    // A count above the budget is no more than a spent budget.
+    expect((await load({ ...good, count: 9000 })).http.remaining()).toBe(0);
+
+    const badChallenges: Record<string, unknown>[] = [
+      { ...good, challengeUntil: "soon" },
+      { ...good, challengeUntil: -1 },
+      { ...good, challengeUntil: null },
+      without("challengeUntil"),
+      // Valid, but further off than any block lasts: cut to 24 h.
+      { ...good, challengeUntil: T0 + 900 * DAY },
+    ];
+    for (const state of badChallenges) {
+      const odd = await load(state);
+      expect(odd.http.challengeBlocked(), JSON.stringify(state)).toBe(true);
+      expect(await blockedReason(odd.http.request("GET", PAGE, "page"))).toBe("challenge");
+      odd.clock.t += DAY - 1;
+      expect(odd.http.challengeBlocked()).toBe(true);
+      odd.clock.t += 1;
+      expect(odd.http.challengeBlocked()).toBe(false);
+      odd.clock.t -= DAY;
+    }
+
+    // A damaged backoff time blocks for the 30 min cap, and a damaged length starts at the cap.
+    const backoff = await load({ ...good, backoffUntil: "soon", backoffMs: "long" });
+    expect(await blockedReason(backoff.http.request("GET", PAGE, "page"))).toBe("backoff");
+    backoff.clock.t += 1_800_000 - 1;
+    expect(await blockedReason(backoff.http.request("GET", PAGE, "page"))).toBe("backoff");
+    backoff.clock.t += 1;
+    backoff.replies.push({ status: 503 });
+    expect(await httpStatus(backoff.http.request("GET", PAGE, "page"))).toBe(503);
+    expect(backoff.log).toHaveBeenLastCalledWith("mapgenie backoff", { ms: 1_800_000 });
+    expect(backoff.fetchFn).toHaveBeenCalledTimes(1);
   });
 
   it("keeps secrets out of errors and logs", async () => {

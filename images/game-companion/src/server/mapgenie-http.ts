@@ -69,9 +69,13 @@ const RESULTS: readonly RequestResult[] = ["ok", "error", "rejected"];
 
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
-/** A stored time or count: anything that is not a whole number ≥ 0 reads as 0. */
-const whole = (v: unknown): number =>
-  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+/**
+ * A stored time or count, at most `max`. Anything that is not a whole number ≥ 0 (a damaged or
+ * missing field) reads as `max`, the most restrictive value: damage never lifts a limit.
+ */
+const bounded = (v: unknown, max: number): number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? Math.min(v, max) : max;
+const DAY_TEXT = /^\d{4}-\d{2}-\d{2}$/;
 
 function realSleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -125,15 +129,14 @@ export class MapGenieHttp {
     this.log = opts.log ?? (() => undefined);
   }
 
-  /** Reads `<stateDir>/state.json`. A missing or unusable file starts fresh. Never rejects. */
+  /** Reads `<stateDir>/state.json`. A missing file starts fresh; a damaged one never lifts a limit. Never rejects. */
   async load(): Promise<void> {
     let raw: string;
     try {
       raw = await readFile(this.file, "utf8");
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        this.log("mapgenie state file unreadable; starting fresh");
-      }
+      // Only a file that is not there is a fresh start.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") this.spendToday();
       return;
     }
     let parsed: unknown;
@@ -143,16 +146,31 @@ export class MapGenieHttp {
       parsed = null;
     }
     if (!isRec(parsed)) {
-      this.log("mapgenie state file unreadable; starting fresh");
+      this.spendToday();
       return;
     }
     const now = this.now();
-    this.day = typeof parsed.day === "string" ? parsed.day : "";
-    this.count = whole(parsed.count);
+    if (typeof parsed.day === "string" && DAY_TEXT.test(parsed.day)) {
+      this.day = parsed.day;
+      this.count = bounded(parsed.count, this.dailyBudget);
+    } else {
+      this.day = this.today();
+      this.count = this.dailyBudget;
+    }
     // No stored value can block for longer than the block it stands for.
-    this.challengeUntil = Math.min(whole(parsed.challengeUntil), now + CHALLENGE_BLOCK_MS);
-    this.backoffUntil = Math.min(whole(parsed.backoffUntil), now + BACKOFF_MAX_MS);
-    this.backoffMs = Math.min(whole(parsed.backoffMs), BACKOFF_MAX_MS);
+    this.challengeUntil = bounded(parsed.challengeUntil, now + CHALLENGE_BLOCK_MS);
+    this.backoffUntil = bounded(parsed.backoffUntil, now + BACKOFF_MAX_MS);
+    this.backoffMs = bounded(parsed.backoffMs, BACKOFF_MAX_MS);
+  }
+
+  /**
+   * A state file that is there but cannot be used may have held a spent budget: today's is
+   * treated as spent, so nothing goes out (and the file is not replaced) before the next UTC day.
+   */
+  private spendToday(): void {
+    this.day = this.today();
+    this.count = this.dailyBudget;
+    this.log("mapgenie state file unusable; budget treated as spent");
   }
 
   /**
@@ -230,6 +248,11 @@ export class MapGenieHttp {
     }
   }
 
+  private checkBlocks(): void {
+    if (this.challengeBlocked()) throw new MapGenieBlocked("challenge");
+    if (this.now() < this.backoffUntil) throw new MapGenieBlocked("backoff");
+  }
+
   /** One request's turn: nothing else is in flight while this runs. */
   private async run(
     method: "GET" | "POST",
@@ -239,8 +262,7 @@ export class MapGenieHttp {
   ): Promise<HttpReply> {
     // Checked again here, so nothing reaches `fetch` without having passed it.
     if (!isAllowed(method, path)) throw new MapGenieBlocked("forbidden");
-    if (this.challengeBlocked()) throw new MapGenieBlocked("challenge");
-    if (this.now() < this.backoffUntil) throw new MapGenieBlocked("backoff");
+    this.checkBlocks();
     this.rollDay();
     if (this.count >= this.dailyBudget) {
       if (this.budgetLoggedDay !== this.day) {
@@ -253,7 +275,9 @@ export class MapGenieHttp {
     const wait = this.lastEndedAt + MIN_GAP_MS - this.now();
     if (wait > 0) await this.sleep(wait);
 
-    // The wait may have crossed midnight.
+    // A block may have been set during the wait (`stopForChallenge` is public), and the wait
+    // may have crossed midnight.
+    this.checkBlocks();
     this.rollDay();
     this.count += 1;
     // On disk before the request goes out, so a crash cannot hand the request back. If it cannot
