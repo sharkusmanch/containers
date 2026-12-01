@@ -264,6 +264,68 @@ describe("Redactor", () => {
   });
 });
 
+describe("Redactor: rotating values", () => {
+  const rotating = (i: number): string => `ROTATINGvalue-${String(i).padStart(6, "0")}%3D`;
+
+  it("keeps the 64 most recent of 10,000 and stays fast", () => {
+    const r = new Redactor();
+    r.remember(EMAIL, PASSWORD);
+    for (let i = 0; i < 10_000; i += 1) r.rememberRotating(rotating(i));
+
+    expect(r.redact(`<${rotating(0)}>`)).toBe(`<${rotating(0)}>`);
+    expect(r.redact(`<${rotating(9935)}>`)).toBe(`<${rotating(9935)}>`);
+    for (let i = 9936; i < 10_000; i += 1) {
+      expect(r.redact(`<${rotating(i)}>`)).toBe("<[redacted]>");
+      expect(r.redact(`<${decodeURIComponent(rotating(i))}>`)).toBe("<[redacted]>");
+    }
+
+    const line = `mapgenie ${"lorem ipsum dolor sit amet ".repeat(40)}`.slice(0, 1024);
+    r.redact(line);
+    const started = performance.now();
+    expect(r.redact(line)).toBe(line);
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
+  it("stops redacting an evicted value, and never a permanent one", () => {
+    const r = new Redactor();
+    r.remember(EMAIL, PASSWORD, TOKEN);
+    r.rememberRotating("FIRSTrotating-value-000");
+    expect(r.redact("a FIRSTrotating-value-000 b")).toBe("a [redacted] b");
+
+    for (let i = 0; i < 64; i += 1) r.rememberRotating(rotating(i));
+
+    expect(r.redact("a FIRSTrotating-value-000 b")).toBe("a FIRSTrotating-value-000 b");
+    expect(r.redact(`${EMAIL}|${PASSWORD}|${TOKEN}`)).toBe("[redacted]|[redacted]|[redacted]");
+    expect(r.redact(new URLSearchParams({ p: PASSWORD }).toString())).toBe("p=[redacted]");
+  });
+
+  it("keeps a value that is remembered again", () => {
+    const r = new Redactor();
+    r.rememberRotating("KEPTrotating-value-111");
+    for (let i = 0; i < 200; i += 1) {
+      r.rememberRotating(rotating(i));
+      r.rememberRotating("KEPTrotating-value-111");
+    }
+    expect(r.redact("<KEPTrotating-value-111>")).toBe("<[redacted]>");
+  });
+
+  it("a rotating value never evicts or unlearns a permanent one", () => {
+    const r = new Redactor();
+    r.remember("BOTHkinds-value-222");
+    r.rememberRotating("BOTHkinds-value-222");
+    for (let i = 0; i < 100; i += 1) r.rememberRotating(rotating(i));
+    expect(r.redact("<BOTHkinds-value-222>")).toBe("<[redacted]>");
+  });
+
+  it("does not match inside its own replacement, and blanks overlapping values whole", () => {
+    const r = new Redactor();
+    r.remember("redacted", "dac", "abcdef", "defghi");
+    expect(r.redact("x abcdef y")).toBe("x [redacted] y");
+    expect(r.redact("x abcdefghi y")).toBe("x [redacted] y");
+    expect(r.redact("dac redacted")).toBe("[redacted] [redacted]");
+  });
+});
+
 describe("MapGenieAccount: the user read", () => {
   it("reuses a saved session without signing in", async () => {
     await saveSession();
@@ -959,6 +1021,49 @@ describe("MapGenieAccount: secrets", () => {
         expect(redactor.redact(`<${variant}>`), `${secret.slice(0, 5)}…`).toBe("<[redacted]>");
       }
     }
+  });
+
+  it("does not learn the value of a cookie it drops", async () => {
+    await saveSession({ ...OLD, gone: "GONEvalue-77777" });
+    const site = new Site().on("GET", API, {
+      status: 200,
+      headers: [
+        ["Set-Cookie", "gone=deleted; path=/"],
+        ["Set-Cookie", "flag=true; Max-Age=0"],
+        ["Set-Cookie", "other=expired; expires=Thu, 01 Jan 1970 00:00:00 GMT"],
+      ],
+      text: USER_JSON,
+    });
+    const { account, redactor } = await make(site);
+
+    await account.userMapData(1100, REFERER);
+
+    const line = "mapgenie cookie deleted: true, expired";
+    expect(redactor.redact(line)).toBe(line);
+  });
+
+  it("still redacts a long-lived cookie after many rotations of the others", async () => {
+    const site = new Site().signIn();
+    for (let i = 0; i < 100; i += 1) {
+      site.on("GET", API, {
+        status: 200,
+        headers: [
+          setCookie("XSRF-TOKEN", `ROTxsrf-value-${i}%3D`),
+          setCookie("laravel_session", `ROTsession-value-${i}`),
+        ],
+        text: USER_JSON,
+      });
+    }
+    const { account, redactor } = await make(site);
+
+    for (let i = 0; i < 100; i += 1) await account.userMapData(1100, REFERER);
+
+    expect(site.last("GET", API).headers.Cookie).toContain(REMEMBER);
+    expect(redactor.redact(`<${REMEMBER}>`)).toBe("<[redacted]>");
+    expect(redactor.redact("<ROTsession-value-99>")).toBe("<[redacted]>");
+    // Long gone from the jar, and from the redactor.
+    expect(redactor.redact("<ROTsession-value-0>")).toBe("<ROTsession-value-0>");
+    expect(redactor.redact(`<${EMAIL}>`)).toBe("<[redacted]>");
   });
 
   it("passes every log line and value through the redactor", async () => {

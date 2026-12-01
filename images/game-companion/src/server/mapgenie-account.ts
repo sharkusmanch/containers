@@ -18,6 +18,8 @@ const LOGIN_PATH = "/login";
 const REDACTED = "[redacted]";
 /** Shorter values are left alone: blanking them would shred ordinary text. */
 const MIN_SECRET_LENGTH = 3;
+/** How many cookie values the redactor keeps: far more than the jar holds at once. */
+const ROTATING_LIMIT = 64;
 
 const CHALLENGE_PATH = /challenge|captcha|verify/i;
 const PASSWORD_INPUT = /name=["']?password/i;
@@ -33,51 +35,89 @@ const scryptAsync = promisify(scrypt) as (
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/** A value in every form it could take in a line of text, short forms left out. */
+function forms(value: string): string[] {
+  const out = new Set([
+    value,
+    encodeURIComponent(value),
+    new URLSearchParams({ v: value }).toString().slice(2),
+    JSON.stringify(value).slice(1, -1),
+    value.replace(/['"\\]/g, "\\$&"),
+    value.trim().split(/\s+/).join(" "),
+  ]);
+  try {
+    out.add(decodeURIComponent(value));
+  } catch {
+    // Not URL-encoded: it has no decoded form.
+  }
+  return [...out].filter((form) => form.length >= MIN_SECRET_LENGTH);
+}
+
 /**
  * Blanks remembered values out of text. A value is remembered in every form it could take in a
  * line of text: as it is, URL-encoded and -decoded, form-encoded, escaped as in JSON or a quoted
  * string, and with its whitespace collapsed.
+ *
+ * Two kinds of value. Permanent ones (`remember`: the credentials, the login token) are kept for
+ * good and are few. Rotating ones (`rememberRotating`: cookie values, which the site replaces on
+ * every reply) are kept only while among the 64 most recently remembered, so the redactor's
+ * size and the cost of `redact` stay bounded however long the process runs.
  */
 export class Redactor {
-  private readonly secrets = new Set<string>();
-  private pattern: RegExp | null = null;
+  private readonly permanent = new Set<string>();
+  /** Value → its forms, least recently remembered first. */
+  private readonly rotating = new Map<string, string[]>();
 
   remember(...values: (string | null | undefined)[]): void {
     for (const value of values) {
       if (!value) continue;
-      const forms = [
-        value,
-        encodeURIComponent(value),
-        new URLSearchParams({ v: value }).toString().slice(2),
-        JSON.stringify(value).slice(1, -1),
-        value.replace(/['"\\]/g, "\\$&"),
-        value.trim().split(/\s+/).join(" "),
-      ];
-      try {
-        forms.push(decodeURIComponent(value));
-      } catch {
-        // Not URL-encoded: it has no decoded form.
-      }
-      for (const form of forms) {
-        if (form.length >= MIN_SECRET_LENGTH && !this.secrets.has(form)) {
-          this.secrets.add(form);
-          this.pattern = null;
-        }
+      for (const form of forms(value)) this.permanent.add(form);
+    }
+  }
+
+  /** Remembers values that will be replaced by newer ones. Remembering one again keeps it. */
+  rememberRotating(...values: (string | null | undefined)[]): void {
+    for (const value of values) {
+      if (!value) continue;
+      const known = this.rotating.get(value);
+      // Deleted and set again, so it becomes the most recent.
+      this.rotating.delete(value);
+      this.rotating.set(value, known ?? forms(value));
+      if (this.rotating.size > ROTATING_LIMIT) {
+        const oldest = this.rotating.keys().next();
+        if (!oldest.done) this.rotating.delete(oldest.value);
       }
     }
   }
 
+  /**
+   * Every character that any form covers is blanked, each run of them as one `[redacted]`: so a
+   * short form never cuts a longer one in two, overlapping values go whole, and no form is ever
+   * looked for in the replacement text. Plain substring search: no pattern is built.
+   */
   redact(text: string): string {
-    if (this.secrets.size === 0) return text;
-    // One pass, longest first: a short form never cuts a longer one, or the replacement, in two.
-    this.pattern ??= new RegExp(
-      [...this.secrets]
-        .sort((a, b) => b.length - a.length)
-        .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-        .join("|"),
-      "g",
-    );
-    return text.replace(this.pattern, REDACTED);
+    if (text.length < MIN_SECRET_LENGTH) return text;
+    let covered: Uint8Array | null = null;
+    const mark = (form: string): void => {
+      for (let at = text.indexOf(form); at !== -1; at = text.indexOf(form, at + 1)) {
+        covered ??= new Uint8Array(text.length);
+        covered.fill(1, at, at + form.length);
+      }
+    };
+    for (const form of this.permanent) mark(form);
+    for (const list of this.rotating.values()) for (const form of list) mark(form);
+    if (covered === null) return text;
+
+    const mask: Uint8Array = covered;
+    let out = "";
+    let from = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      if (mask[i] !== 1) continue;
+      out += text.slice(from, i) + REDACTED;
+      while (i < text.length && mask[i] === 1) i += 1;
+      from = i;
+    }
+    return out + text.slice(from);
   }
 }
 
@@ -485,9 +525,9 @@ export class MapGenieAccount {
     for (const [name, value] of Object.entries(parsed)) {
       if (name !== "" && typeof value === "string") {
         this.jar.set(name, value);
-        this.redactor.remember(value);
       }
     }
+    this.redactor.rememberRotating(...this.jar.values());
     try {
       if (((await stat(this.sessionFile)).mode & 0o077) !== 0) {
         await chmod(this.sessionFile, 0o600);
@@ -517,7 +557,6 @@ export class MapGenieAccount {
       const name = first.slice(0, eq).trim();
       const value = first.slice(eq + 1).trim();
       if (name === "") continue;
-      this.redactor.remember(value);
 
       let maxAge: number | null = null;
       let expires: number | null = null;
@@ -538,6 +577,9 @@ export class MapGenieAccount {
         this.dirty = true;
       }
     }
+    // Only what is in the jar is a secret (not the "deleted" of a dropped cookie), and all of it
+    // is, every time: a cookie set once at sign-in stays among the redactor's most recent.
+    this.redactor.rememberRotating(...this.jar.values());
   }
 
   /** JSON, mode 0600, in the 0700 state directory; write-then-rename, so no file is ever half-written. */
