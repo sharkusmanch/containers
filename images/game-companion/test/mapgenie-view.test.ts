@@ -179,6 +179,7 @@ describe("mapgenieView", () => {
           sessionActive: true,
           sessionFound: 7,
           filters: [],
+          needs: [],
         },
         {
           game: "sample-saga",
@@ -187,9 +188,34 @@ describe("mapgenieView", () => {
           sessionActive: false,
           sessionFound: 0,
           filters: [],
+          needs: [],
         },
       ],
     });
+  });
+
+  it("carries the guide's rows as the snapshot resolved them", () => {
+    const needs: GameSnapshot["needs"] = [
+      {
+        achievement: "Treasure Hunter",
+        scope: "achievement",
+        needs: "40 of the 50 chests",
+        need: 40,
+        filters: [
+          { map: "caves", group: "Loot", filter: "Chests" },
+          { map: "town", group: "Loot", filter: "Chests" },
+        ],
+      },
+      {
+        achievement: "Card Sets",
+        scope: "100%",
+        needs: "3 complete sets",
+        need: null,
+        filters: [],
+      },
+    ];
+    const view = mapgenieView(snapshot([game("example-quest", { needs })]), ["example-quest"]);
+    expect(view.games[0]?.needs).toEqual(needs);
   });
 
   it("lists every given slug in order, with an empty entry for one the snapshot lacks", () => {
@@ -205,6 +231,7 @@ describe("mapgenieView", () => {
       sessionActive: false,
       sessionFound: 0,
       filters: [],
+      needs: [],
     });
   });
 
@@ -220,6 +247,7 @@ describe("mapgenieView", () => {
           sessionActive: false,
           sessionFound: 0,
           filters: [],
+          needs: [],
         },
       ],
     });

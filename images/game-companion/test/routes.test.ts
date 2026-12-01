@@ -377,6 +377,15 @@ describe("routes", () => {
               inPreset: false,
             },
           ],
+          needs: [
+            {
+              achievement: "Chest Raider",
+              scope: "achievement",
+              needs: "10 of the 15 chests",
+              need: 10,
+              filters: [{ map: "town", group: "Loot", filter: "Chests" }],
+            },
+          ],
         },
       ],
     };
@@ -545,6 +554,7 @@ describe("routes", () => {
                   sessionActive: false,
                   sessionFound: 0,
                   filters: [],
+                  needs: [],
                 },
               ],
             });

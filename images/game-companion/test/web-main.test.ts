@@ -7912,6 +7912,7 @@ describe("Map Genie panel", () => {
             inPreset: true,
           },
         ],
+        needs: [],
       },
     ],
   });
@@ -8060,6 +8061,7 @@ describe("Map Genie panel", () => {
             sessionActive: false,
             sessionFound: 0,
             filters: [],
+            needs: [],
           },
         ],
       },

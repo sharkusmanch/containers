@@ -243,6 +243,8 @@ export interface MapGenieGameView {
   sessionFound: number;
   /** Summed across the game's maps by (group, filter); sorted by group, then filter. */
   filters: MapGenieFilterView[];
+  /** The guide's Filters for Achievements rows, in the table's order; empty with none. */
+  needs: MapGenieNeedView[];
 }
 
 /** Why no read is being made, when none is. */

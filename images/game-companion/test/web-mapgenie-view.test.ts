@@ -47,6 +47,7 @@ const game = (over: Partial<MapGenieGameView> = {}): MapGenieGameView => ({
     f("Locations", "Camps", 1, 5, { tracked: true }),
     f("Locations", "Caves", 0, 9),
   ],
+  needs: [],
   ...over,
 });
 

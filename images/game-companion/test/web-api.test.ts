@@ -174,6 +174,7 @@ describe("createApi", () => {
               inPreset: true,
             },
           ],
+          needs: [],
         },
       ],
     };

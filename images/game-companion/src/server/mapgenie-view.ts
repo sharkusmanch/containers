@@ -57,6 +57,7 @@ const gameView = (game: GameSnapshot): MapGenieGameView => ({
   sessionActive: game.sessionActive,
   sessionFound: game.sessionFound,
   filters: filtersOf(game),
+  needs: game.needs.map((n) => ({ ...n, filters: n.filters.map((f) => ({ ...f })) })),
 });
 
 /** A game no read has been made of yet. */
@@ -67,6 +68,7 @@ const unread = (slug: string): MapGenieGameView => ({
   sessionActive: false,
   sessionFound: 0,
   filters: [],
+  needs: [],
 });
 
 function blockOf(snapshot: MapGenieSnapshot): MapGenieBlock | null {
