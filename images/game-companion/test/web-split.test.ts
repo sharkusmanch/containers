@@ -51,6 +51,34 @@ describe("choosePanes", () => {
   });
 });
 
+describe("choosePanes with the Map Genie panel open", () => {
+  const usable = [true, true, false, false];
+
+  it("shows it on the right, beside the page on the left", () => {
+    expect(
+      choosePanes({ active: 1, usable, lastSlot: null, askOpen: false, mapOpen: true }),
+    ).toEqual({ left: 1, right: "map" });
+  });
+
+  it("covers a page chosen for the right, which keeps its place", () => {
+    expect(
+      choosePanes({ active: 0, usable, lastSlot: null, askOpen: false, mapOpen: true, right: 1 }),
+    ).toEqual({ left: 0, right: "map" });
+  });
+
+  it("gives nothing (a single page) when no slot is usable", () => {
+    expect(
+      choosePanes({
+        active: ACHIEVEMENTS,
+        usable: [false, false, false, false],
+        lastSlot: null,
+        askOpen: false,
+        mapOpen: true,
+      }),
+    ).toBeNull();
+  });
+});
+
 describe("choosePanes with a page on the right", () => {
   const usable = [true, true, true, false];
   const panes = (

@@ -153,6 +153,43 @@ describe("createApi", () => {
     expect((err as ApiError).status).toBe(503);
   });
 
+  it("builds the mapgenie URL, returns the body, maps 404 to null and throws ApiError otherwise", async () => {
+    const body = {
+      configured: true,
+      blocked: null,
+      games: [
+        {
+          game: "example-quest",
+          title: "Example Quest",
+          lastReadAt: "2026-11-30T12:00:00.000Z",
+          sessionActive: false,
+          sessionFound: 0,
+          filters: [
+            {
+              group: "Collectibles",
+              filter: "Lanterns",
+              found: 3,
+              total: 12,
+              tracked: true,
+              inPreset: true,
+            },
+          ],
+        },
+      ],
+    };
+    const f = fake(200, body);
+    const api = createApi(f.fn);
+    expect(await api.mapgenie("h1")).toEqual(body);
+    await api.mapgenie("a/b");
+    expect(f.urls).toEqual(["api/guides/h1/mapgenie", "api/guides/a%2Fb/mapgenie"]);
+    expect(await createApi(fake(404, {}).fn).mapgenie("h1")).toBeNull();
+    const err = await createApi(fake(500, {}).fn)
+      .mapgenie("h1")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(500);
+  });
+
   it("builds the where URL, returns the body, maps 404 to null and throws ApiError otherwise", async () => {
     const body = {
       matches: [

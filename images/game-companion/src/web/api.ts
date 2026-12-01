@@ -8,6 +8,7 @@ import type {
   GuideWhereResponse,
   GuidesResponse,
   HubTreeResponse,
+  MapGenieProgressResponse,
   NowResponse,
   Source,
   XboxAuthStatus,
@@ -51,6 +52,8 @@ export interface Api {
   where(hubId: string): Promise<GuideWhereResponse | null>;
   /** Null when the guide is unknown (404). `refresh` asks the server for a fresh read. */
   progress(hubId: string, refresh?: boolean): Promise<GuideProgressResponse | null>;
+  /** Null when the guide is unknown (404). The last values the server read; it asks Map Genie nothing. */
+  mapgenie(hubId: string): Promise<MapGenieProgressResponse | null>;
   /** The Xbox sign-in; state "off" when the server has no Xbox. */
   xbox(): Promise<XboxAuthStatus>;
   /**
@@ -244,5 +247,7 @@ export function createApi(
       getJsonOrNull<GuideProgressResponse>(
         `guides/${encodeURIComponent(hubId)}/progress${refresh ? "?refresh=1" : ""}`,
       ),
+    mapgenie: (hubId) =>
+      getJsonOrNull<MapGenieProgressResponse>(`guides/${encodeURIComponent(hubId)}/mapgenie`),
   };
 }

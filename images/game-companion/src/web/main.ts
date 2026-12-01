@@ -37,6 +37,7 @@ import {
 } from "./device.js";
 import { createFrames, type FrameKind } from "./frames.js";
 import { chooseLayout, nextLayoutOverride, type LayoutMode } from "./layout-mode.js";
+import { createMapGenieView } from "./mapgenie-view.js";
 import type { LocateMode } from "./locate.js";
 import type { OutlineApi } from "./outline-api.js";
 import { createPicker } from "./picker.js";
@@ -327,6 +328,14 @@ export function startApp(opts: AppOptions): App {
       syncAskHow();
     },
   });
+  // The open guide's Map Genie counts; it does its own reading, and only while open.
+  const mapView = createMapGenieView(doc, {
+    api,
+    storage,
+    ...(opts.setInterval === undefined ? {} : { setInterval: opts.setInterval }),
+    paused: () => signedOut,
+    onChange: () => render(),
+  });
   const outline = opts.outline;
   const frames = createFrames(doc, SLOT_COUNT, {
     ...(opts.setInterval === undefined ? {} : { setInterval: opts.setInterval }),
@@ -366,7 +375,7 @@ export function startApp(opts: AppOptions): App {
   });
   const stage = doc.createElement("div");
   stage.classList.add("stage");
-  stage.append(view.element, assistant.element, frames.element, toast);
+  stage.append(view.element, assistant.element, mapView.element, frames.element, toast);
 
   const rail = createRail(doc, {
     onSelect: (index) => selectSlot(index),
@@ -378,6 +387,7 @@ export function startApp(opts: AppOptions): App {
       }
       // The page takes the right pane, over the Ask panel too; the left moves off it if need be.
       askOpen = false;
+      mapOpen = false;
       current.layout = setRight(current.layout, index);
       save();
       render();
@@ -386,6 +396,13 @@ export function startApp(opts: AppOptions): App {
       // With two panes 💬 opens and closes the panel beside the page; closed, the right pane
       // shows again what it showed before. Otherwise it opens it, and a page or 🏆 closes it.
       askOpen = layoutMode === "split" ? !askOpen : true;
+      if (askOpen) mapOpen = false;
+      render();
+    },
+    onMap() {
+      // As 💬: the one panel takes the other's place.
+      mapOpen = layoutMode === "split" ? !mapOpen : true;
+      if (mapOpen) askOpen = false;
       render();
     },
     onMore() {
@@ -615,6 +632,8 @@ export function startApp(opts: AppOptions): App {
   // The Ask panel covers the stage while open (with two panes, the right pane). Never part of the
   // layout, so never stored.
   let askOpen = false;
+  // The Map Genie panel, shown and closed as the Ask panel is; never both, never stored.
+  let mapOpen = false;
   // Whether an answer is streaming, which disables "Ask how" (no queueing).
   let askBusy = false;
   let askHowState: AskState = "hidden";
@@ -644,7 +663,10 @@ export function startApp(opts: AppOptions): App {
   function selectSlot(index: number): void {
     if (current === null) return;
     // With two panes a page opens on the left, beside the Ask panel.
-    if (index === ACHIEVEMENTS || layoutMode !== "split") askOpen = false;
+    if (index === ACHIEVEMENTS || layoutMode !== "split") {
+      askOpen = false;
+      mapOpen = false;
+    }
     let layout = activate(current.layout, index);
     // With two panes 🏆 brings the achievements back on the right, and the page shown on the
     // right moves to the left when tapped. The other layouts keep the right pane's choice as is.
@@ -656,9 +678,11 @@ export function startApp(opts: AppOptions): App {
     render();
   }
 
-  /** Opening a page closes the Ask panel, except beside it in the second pane. */
+  /** Opening a page closes the Ask or Map Genie panel, except beside it in the second pane. */
   function closeAskForPage(): void {
-    if (layoutMode !== "split") askOpen = false;
+    if (layoutMode === "split") return;
+    askOpen = false;
+    mapOpen = false;
   }
 
   function showToast(text: string, ms = 6000): void {
@@ -1148,6 +1172,7 @@ export function startApp(opts: AppOptions): App {
     const question = `How do I get "${a.name}"?${description === "" ? "" : ` ${description}`}`;
     if (!assistant.ask(question, settings.askDepth)) return;
     askOpen = true;
+    mapOpen = false;
     render();
   }
 
@@ -1240,14 +1265,18 @@ export function startApp(opts: AppOptions): App {
       usable,
       lastSlot: recent ?? null,
       askOpen,
+      mapOpen,
       right: layout.right ?? null,
     });
   }
 
   function render(): void {
     if (!canAsk()) askOpen = false;
+    if (!mapView.available()) mapOpen = false;
     const layout = current?.layout ?? emptyLayout();
     const panes = panesNow();
+    // The panel covering the right pane (or the stage), if one is open.
+    const covered = panes?.right === "ask" || panes?.right === "map";
     stage.classList.toggle("two-panes", panes !== null && panes.left !== null);
     rail.setPanes(panes);
     rail.setLongPress(layoutMode === "split");
@@ -1264,20 +1293,21 @@ export function startApp(opts: AppOptions): App {
     const rightSlot =
       typeof panes?.right === "object"
         ? panes.right.slot
-        : panes?.right === "ask" && layout.right !== undefined
+        : covered && layout.right !== undefined
           ? layout.right
           : null;
     const right = rightSlot === null ? null : showable(layout, rightSlot);
     if (panes !== null && panes.left !== null && left !== null) {
       // Two panes: a page on the left; the achievements, the Ask panel or a page on the right.
       assistant.element.hidden = panes.right !== "ask";
+      mapView.setOpen(panes.right === "map");
       showAchievementsPanel(panes.right === "achievements");
       if (rightSlot !== null && right !== null) {
         // A page under the Ask panel stays in the right pane, hidden, so it is never resized.
         frames.showPair(
           { index: panes.left, url: left.url, kind: slotKind(left.url) },
           { index: rightSlot, url: right.url, kind: slotKind(right.url) },
-          { coverRight: panes.right === "ask" },
+          { coverRight: covered },
         );
         noteShown(left.url);
       } else {
@@ -1285,16 +1315,18 @@ export function startApp(opts: AppOptions): App {
       }
       return;
     }
-    if (panes?.right !== "ask" && rightSlot !== null && right !== null) {
+    if (!covered && rightSlot !== null && right !== null) {
       // The right pane's page with no other page to show: it fills the stage alone, as one pane.
       assistant.element.hidden = true;
+      mapView.setOpen(false);
       showAchievementsPanel(false);
       frames.show(rightSlot, right.url, slotKind(right.url));
       return;
     }
     const slot = layout.active === ACHIEVEMENTS ? null : showable(layout, layout.active);
     assistant.element.hidden = !askOpen;
-    if (askOpen) {
+    mapView.setOpen(mapOpen);
+    if (askOpen || mapOpen) {
       showAchievementsPanel(false);
       frames.hideAll();
     } else if (slot === null) {
@@ -1317,6 +1349,7 @@ export function startApp(opts: AppOptions): App {
       layout.slots.map((slot) => (slot === null ? null : railLabel(slot, pages))),
     );
     rail.setAsk(assistantOn ? (canAsk() ? "enabled" : "disabled") : "hidden", askOpen);
+    rail.setMap(mapView.available() ? "enabled" : "hidden", mapOpen);
   }
 
   async function refreshProgress(c: Current, fresh = false): Promise<void> {
@@ -1472,6 +1505,8 @@ export function startApp(opts: AppOptions): App {
       links: scope === null ? [] : loadLinks(storage, scope),
     };
     current = waiting;
+    // A change of guide asks once whether it has Map Genie counts; the same guide asks nothing.
+    mapView.setGuide(hub?.hubId ?? null);
     editableTitles = [];
     applyReader();
     renderPresence();
@@ -1972,6 +2007,7 @@ export function startApp(opts: AppOptions): App {
     // Waking up (the page shown again, the network back) asks now instead of waiting for the poll.
     const wake = (): void => {
       if (Date.now() - lastAchievementsAt > WAKE_REFRESH_MS) refreshDue = true;
+      mapView.wake();
       // One running and one waiting tick are enough: the waiting one sees everything newer.
       if (inflight < 2) void tick();
     };

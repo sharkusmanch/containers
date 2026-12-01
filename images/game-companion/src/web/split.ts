@@ -1,10 +1,10 @@
 import { DEFAULT_SPLIT_FRACTION, clampSplitFraction } from "./layout-mode.js";
 
 /**
- * What the right pane shows: the achievements (🏆), the Ask panel (💬), or the page of a slot
- * (a long press on its rail button).
+ * What the right pane shows: the achievements (🏆), the Ask panel (💬), the Map Genie panel (🗺),
+ * or the page of a slot (a long press on its rail button).
  */
-export type RightPane = "achievements" | "ask" | { slot: number };
+export type RightPane = "achievements" | "ask" | "map" | { slot: number };
 
 /**
  * The two panes: the slot framed on the left and what the right shows. `left` is null only when
@@ -20,9 +20,9 @@ export const DOUBLE_TAP_MS = 350;
 
 /**
  * What the two panes show. `usable[i]` tells whether slot i holds an address the frames can show.
- * The right pane shows Ask while it is open, else slot `right` when that is usable, else the
- * achievements. The left pane frames the active slot; when 🏆 or 💬 is the active choice, or the
- * active slot is the one chosen for the right (even while Ask covers it, so closing Ask moves
+ * The right pane shows Ask (or the Map Genie panel) while it is open, else slot `right` when that
+ * is usable, else the achievements. The left pane frames the active slot; when 🏆 or 💬 is the active choice, or the
+ * active slot is the one chosen for the right (even while a panel covers it, so closing that moves
  * nothing), the slot shown last, else the first usable one, never the right's. Null when there is
  * nothing for the left and the right is not a page: the stage then works as one pane.
  */
@@ -31,9 +31,12 @@ export function choosePanes(state: {
   usable: readonly boolean[];
   lastSlot: number | null;
   askOpen: boolean;
+  /** The Map Genie panel is open; Ask, were both open, goes first. */
+  mapOpen?: boolean;
   right?: number | null;
 }): Panes | null {
   const { active, usable, lastSlot, askOpen } = state;
+  const panel = askOpen ? "ask" : state.mapOpen === true ? "map" : null;
   const ok = (index: number | null | undefined): index is number =>
     index !== null && index !== undefined && usable[index] === true;
   const right = ok(state.right) ? state.right : null;
@@ -43,8 +46,8 @@ export function choosePanes(state: {
     : free(lastSlot)
       ? lastSlot
       : usable.findIndex((_, index) => free(index));
-  if (askOpen || right === null) {
-    return left < 0 ? null : { left, right: askOpen ? "ask" : "achievements" };
+  if (panel !== null || right === null) {
+    return left < 0 ? null : { left, right: panel ?? "achievements" };
   }
   return { left: left < 0 ? null : left, right: { slot: right } };
 }

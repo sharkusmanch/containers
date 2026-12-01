@@ -8,10 +8,14 @@ export interface RailHandlers {
   onLongPress?(index: number): void;
   onMore(): void;
   onAsk(): void;
+  onMap(): void;
 }
 
 /** The Ask button: absent without an assistant, disabled while no game is selected. */
 export type AskState = "hidden" | "enabled" | "disabled";
+
+/** The Map Genie button: absent for a guide without Map Genie counts. */
+export type MapState = "hidden" | "enabled";
 
 /** How far a reader has got through the checklist of a pinned page. */
 export interface PageProgressLabel {
@@ -37,6 +41,8 @@ export interface Rail {
   stopPulse(): void;
   /** Shows the Ask button; while `active`, it is the one marked active. */
   setAsk(state: AskState, active: boolean): void;
+  /** Shows the Map Genie button; while `active`, it is the one marked active. */
+  setMap(state: MapState, active: boolean): void;
   /**
    * With two panes, marks the left pane's slot and the right pane's choice together, through later
    * renders too; null goes back to marking the one item on screen. A slot shown on the right is
@@ -100,18 +106,28 @@ export function createRail(doc: Document, handlers: RailHandlers): Rail {
   ask.hidden = true;
   ask.addEventListener("click", () => handlers.onAsk());
 
+  const map = button("Map Genie");
+  const mapIcon = doc.createElement("span");
+  mapIcon.classList.add("rail-icon");
+  mapIcon.textContent = "🗺";
+  map.append(mapIcon);
+  map.hidden = true;
+  map.addEventListener("click", () => handlers.onMap());
+
   const more = button("Pages and games");
   more.textContent = "⋯";
   more.addEventListener("click", () => handlers.onMore());
 
-  element.append(achievements, ...slotButtons.map((s) => s.button), ask, more);
+  element.append(achievements, ...slotButtons.map((s) => s.button), ask, map, more);
 
   let pulseTimer: ReturnType<typeof setTimeout> | undefined;
   let lastActive: number | null = null;
   let askActive = false;
+  let mapActive = false;
   let panes: Panes | null = null;
 
-  // The open Ask panel covers the stage, so the layout's active item is not marked meanwhile.
+  // An open Ask or Map Genie panel covers the stage, so the layout's active item is not marked
+  // meanwhile.
   const markActive = (): void => {
     const onRight = panes !== null && typeof panes.right === "object" ? panes.right.slot : null;
     // A right pane's page shown alone (nothing on the left) is not "on the right" to the ear.
@@ -128,12 +144,14 @@ export function createRail(doc: Document, handlers: RailHandlers): Rail {
       achievements.classList.toggle("active", right === "achievements");
       slotButtons.forEach(({ button: b }, index) => b.classList.toggle("active", left === index));
       ask.classList.toggle("active", right === "ask");
+      map.classList.toggle("active", right === "map");
       return;
     }
-    const shown = askActive ? null : lastActive;
+    const shown = askActive || mapActive ? null : lastActive;
     achievements.classList.toggle("active", shown === ACHIEVEMENTS);
     slotButtons.forEach(({ button: b }, index) => b.classList.toggle("active", shown === index));
     ask.classList.toggle("active", askActive);
+    map.classList.toggle("active", mapActive);
   };
 
   return {
@@ -153,6 +171,13 @@ export function createRail(doc: Document, handlers: RailHandlers): Rail {
       // With two panes 💬 opens and closes the panel.
       ask.setAttribute("aria-pressed", active ? "true" : "false");
       askActive = active;
+      markActive();
+    },
+    setMap(state, active) {
+      map.hidden = state === "hidden";
+      // With two panes 🗺 opens and closes the panel.
+      map.setAttribute("aria-pressed", active ? "true" : "false");
+      mapActive = active;
       markActive();
     },
     setLongPress(enabled) {

@@ -18,6 +18,7 @@ import type {
   GuideWhereResponse,
   HubTreeResponse,
   AskRequest,
+  MapGenieProgressResponse,
   NowResponse,
   WhereMatch,
   XboxAuthStatus,
@@ -125,6 +126,10 @@ interface Fake extends Api {
   progressCalls: [string, boolean | undefined][];
   whereValue: GuideWhereResponse | null;
   progressValue: GuideProgressResponse | null;
+  /** Every Map Genie read asked for, by guide. */
+  mapCalls: string[];
+  /** What a Map Genie read answers; null is the server's 404. */
+  mapValue: MapGenieProgressResponse | null;
   failNow: boolean;
   askCalls: AskRequest[];
   xboxValue: XboxAuthStatus;
@@ -157,6 +162,8 @@ function fakeApi(nowValue: NowResponse): Fake {
     progressCalls: [],
     whereValue: { matches: [] },
     progressValue: { pages: [] },
+    mapCalls: [],
+    mapValue: null,
     failNow: false,
     askCalls: [],
     xboxValue: xboxStatus(),
@@ -215,6 +222,10 @@ function fakeApi(nowValue: NowResponse): Fake {
     progress: async (hubId, refresh) => {
       f.progressCalls.push([hubId, refresh]);
       return f.progressValue;
+    },
+    mapgenie: async (hubId) => {
+      f.mapCalls.push(hubId);
+      return f.mapValue;
     },
   };
   return f;
@@ -291,7 +302,7 @@ describe("startApp", () => {
       setInterval: noTimers,
     });
     await first.ready;
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     expect($(".picker")?.hidden).toBe(false);
     expect(($(".picker-pages") as HTMLElement).hidden).toBe(false);
     (document.querySelectorAll(".picker-pages .picker-item")[1] as HTMLElement).click();
@@ -424,7 +435,7 @@ describe("startApp", () => {
     expect($(".game-title")?.textContent).toBe("Alpha");
     // The game whose guide was just chosen is the detected one: no offer to switch to it.
     expect($(".switch-banner")?.hidden).toBe(true);
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     ($('[data-tab="games"]') as HTMLElement).click();
     expect(titles()).toEqual(["Alpha", "Zeta"]);
   });
@@ -438,7 +449,7 @@ describe("startApp", () => {
       setInterval: noTimers,
     });
     await first.ready;
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     (document.querySelectorAll(".picker-pages .picker-item")[1] as HTMLElement).click();
     const saved = storage.getItem("game-companion:v1:layout:hA");
     expect(saved).not.toBeNull();
@@ -618,7 +629,7 @@ describe("startApp", () => {
       it("collapses when another game is picked by hand", async () => {
         const { app } = await started();
         button().click();
-        (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+        (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
         ($('[data-tab="games"]') as HTMLElement).click();
         (document.querySelectorAll(".picker-games .picker-item")[1] as HTMLElement).click();
         await app.tick();
@@ -675,7 +686,7 @@ describe("startApp", () => {
       const app = startApp({ doc: document, api, storage: memory(), setInterval: noTimers });
       await app.ready;
       expect(hidden()).toBe(false);
-      (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+      (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
       ($('[data-tab="games"]') as HTMLElement).click();
       (document.querySelectorAll(".picker-games .picker-item")[1] as HTMLElement).click();
       await app.tick();
@@ -714,7 +725,7 @@ describe("startApp", () => {
         await gate;
         return tree(id === "hA" ? hubA : hubZ);
       };
-      (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+      (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
       ($('[data-tab="games"]') as HTMLElement).click();
       (document.querySelectorAll(".picker-games .picker-item")[1] as HTMLElement).click();
       const switching = app.tick();
@@ -758,7 +769,7 @@ describe("startApp", () => {
         return { api, app, hold, release: () => release() };
       }
       const pickByHand = (index: number): void => {
-        (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+        (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
         ($('[data-tab="games"]') as HTMLElement).click();
         (document.querySelectorAll(".picker-games .picker-item")[index] as HTMLElement).click();
       };
@@ -859,7 +870,7 @@ describe("startApp", () => {
       const app = startApp({ doc: document, api, storage: memory(), setInterval: noTimers });
       await app.ready;
       expect(hidden()).toBe(false);
-      (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+      (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
       (document.querySelectorAll(".picker-games .picker-item")[1] as HTMLElement).click();
       await app.tick();
       expect($(".game-title")?.textContent).toBe("Beta");
@@ -881,7 +892,7 @@ describe("startApp", () => {
       const app = startApp({ doc: document, api, storage: memory(), setInterval: noTimers });
       await app.ready;
       expect(hidden()).toBe(false);
-      (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+      (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
       (document.querySelectorAll(".picker-games .picker-item")[1] as HTMLElement).click();
       await app.tick();
       expect($(".game-title")?.textContent).toBe("Sigma");
@@ -993,7 +1004,7 @@ describe("startApp", () => {
     expect($(".switch-banner")?.hidden).toBe(true);
     expect($(".game-note")?.textContent).toBe("No guide selected");
     // The guide can still be chosen from the games list.
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     ($('[data-tab="games"]') as HTMLElement).click();
     expect(document.querySelectorAll(".picker-games .picker-item")).toHaveLength(2);
   });
@@ -1059,7 +1070,7 @@ describe("startApp", () => {
     await app.ready;
     (document.querySelectorAll(".rail button")[1] as HTMLElement).click();
     expect($("iframe:not(.inactive)")?.getAttribute("src")).toBe("/doc/hA-checklist");
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     const remove = $(".picker-pages .picker-unpin") as HTMLElement;
     expect(remove.getAttribute("aria-label")).toBe("Remove Achievement Checklist from the sidebar");
     remove.click();
@@ -1097,11 +1108,11 @@ describe("startApp", () => {
       setInterval: noTimers,
     });
     await app.ready;
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     (document.querySelectorAll(".picker-pages .picker-item")[1] as HTMLElement).click(); // pin + show Collectibles in slot 1
     const reading = $("iframe:not(.inactive)");
     expect(reading?.getAttribute("src")).toBe("/doc/hA-coll");
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     ($(".picker-pages .picker-unpin") as HTMLElement).click(); // removes Achievement Checklist (slot 0)
     const rail = [...document.querySelectorAll<HTMLButtonElement>(".rail button")];
     expect(rail.slice(1, 5).map((b) => b.textContent)).toEqual(["Collect", "", "", ""]);
@@ -1139,7 +1150,7 @@ describe("startApp", () => {
     await app.tick();
     expect($(".switch-banner")?.hidden).toBe(false);
     // And the games list is the full list again, not the two guides of that chooser.
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     ($('[data-tab="games"]') as HTMLElement).click();
     expect(
       [...document.querySelectorAll(".picker-games .picker-item .picker-title")].map(
@@ -1256,7 +1267,7 @@ describe("startApp", () => {
     // Opening the picker asks again, so a guide added since start shows up.
     const hubC: GuideHub = { ...hubZ, hubId: "hC", title: "Gamma", gameId: "30" };
     list = { available: true, hubs: [hubA, hubC, hubZ] };
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(calls.length).toBe(before + 1);
     expect(calls.at(-1)).toBeUndefined();
@@ -1270,7 +1281,7 @@ describe("startApp", () => {
     api.guides = async () => {
       throw new Error("down");
     };
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     await new Promise((resolve) => setTimeout(resolve, 0));
     ($('[data-tab="games"]') as HTMLElement).click();
     expect(document.querySelectorAll(".picker-games .picker-item")).toHaveLength(2);
@@ -1357,7 +1368,7 @@ describe("startApp", () => {
     api.failNow = true;
     const app = startApp({ doc: document, api, storage: memory(), setInterval: noTimers });
     await app.ready;
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     (document.querySelectorAll(".picker-games .picker-item")[1] as HTMLElement).click();
     await app.tick();
     expect($(".game-title")?.textContent).toBe("Zeta");
@@ -1395,7 +1406,7 @@ describe("startApp", () => {
     // Loaded now: no more retries, and a pin is saved.
     await app.tick();
     expect(treeCalls).toBe(3);
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     (document.querySelectorAll(".picker-pages .picker-item")[1] as HTMLElement).click();
     expect(storage.getItem("game-companion:v1:layout:hA")).not.toBeNull();
   });
@@ -1575,7 +1586,7 @@ describe("startApp", () => {
     const first = tm.calls.find((c) => c.ms === 15_000);
     expect(first).toBeDefined();
     // Open the other guide by hand, then let the old timer fire.
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     (document.querySelectorAll(".picker-games .picker-item")[1] as HTMLElement).click();
     await app.tick();
     expect($(".game-title")?.textContent).toBe("Zeta");
@@ -1593,7 +1604,7 @@ describe("startApp", () => {
     api.now = () => new Promise<NowResponse>((resolve) => (release = resolve));
     const inFlight = app.tick();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    (document.querySelectorAll(".rail button")[6] as HTMLElement).click();
+    (document.querySelectorAll(".rail button")[7] as HTMLElement).click();
     ($('[data-tab="games"]') as HTMLElement).click();
     (document.querySelectorAll(".picker-games .picker-item")[1] as HTMLElement).click();
     expect($(".game-title")?.textContent).toBe("Zeta");
@@ -4735,7 +4746,7 @@ describe("your links", () => {
     document.body.innerHTML = '<main id="app"></main>';
     return start(now, storage);
   };
-  const more = (): void => railButtons()[6]?.click();
+  const more = (): void => railButtons()[7]?.click();
   const section = (): HTMLElement => $(".picker-links") as HTMLElement;
   const rows = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(".picker-link")];
   const titles = (): (string | null | undefined)[] =>
@@ -5794,7 +5805,7 @@ describe("two panes", () => {
     expect(railButtons()).toEqual(order);
     expect(railButtons().map((b) => b.getAttribute("aria-label"))).toEqual(labels);
     expect(labels[0]).toBe("Achievements");
-    expect(labels.slice(-2)).toEqual(["Ask", "Pages and games"]);
+    expect(labels.slice(-3)).toEqual(["Ask", "Map Genie", "Pages and games"]);
   });
 
   describe("divider", () => {
@@ -7868,5 +7879,353 @@ describe("renaming a sidebar button", () => {
     save();
     await flush();
     expect($(".picker-rename-error")?.textContent).toBe("Couldn't save the name");
+  });
+});
+
+describe("Map Genie panel", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const mapButton = (): HTMLButtonElement =>
+    document.querySelector('.rail button[aria-label="Map Genie"]') as HTMLButtonElement;
+  const askButton = (): HTMLButtonElement =>
+    document.querySelector('.rail button[aria-label="Ask"]') as HTMLButtonElement;
+  const mapPanel = (): HTMLElement => $(".mg") as HTMLElement;
+  const progressOf = (title: string): MapGenieProgressResponse => ({
+    configured: true,
+    blocked: null,
+    games: [
+      {
+        game: "example-quest",
+        title,
+        lastReadAt: null,
+        sessionActive: false,
+        sessionFound: 0,
+        filters: [
+          {
+            group: "Collectibles",
+            filter: "Lanterns",
+            found: 3,
+            total: 12,
+            tracked: true,
+            inPreset: true,
+          },
+        ],
+      },
+    ],
+  });
+  /** Records every interval the app starts, so a test can fire the 60-second one. */
+  const intervals = () => {
+    const started: { fn: () => void; ms: number }[] = [];
+    const setInterval = ((fn: () => void, ms: number) => {
+      started.push({ fn, ms });
+      return 0;
+    }) as unknown as typeof globalThis.setInterval;
+    return { started, setInterval };
+  };
+  const start = async (
+    over: {
+      map?: MapGenieProgressResponse | null;
+      assistant?: boolean;
+      win?: { innerWidth: number; innerHeight: number };
+      setInterval?: typeof globalThis.setInterval;
+      storage?: ReturnType<typeof memory>;
+    } = {},
+  ) => {
+    const api = fakeApi({ ...playing(hubA), assistant: over.assistant ?? false });
+    api.mapValue = over.map === undefined ? progressOf("Example Quest") : over.map;
+    const target = new EventTarget();
+    const app = startApp({
+      doc: document,
+      api,
+      storage: over.storage ?? memory(),
+      setInterval: over.setInterval ?? noTimers,
+      win: {
+        ...(over.win ?? { innerWidth: 410, innerHeight: 470 }),
+        addEventListener: (type: string, cb: () => void) => target.addEventListener(type, cb),
+      },
+    });
+    await app.ready;
+    await flush();
+    return { api, app, win: target };
+  };
+
+  it("has no 🗺 button for a guide without Map Genie", async () => {
+    const { api } = await start({ map: null });
+    expect(api.mapCalls).toEqual(["hA"]);
+    expect(mapButton().hidden).toBe(true);
+    expect(mapPanel().hidden).toBe(true);
+  });
+
+  it.each([
+    ["no account", { configured: false, blocked: null, games: [] }],
+    ["no game seen", { configured: true, blocked: null, games: [] }],
+  ] as const)("has no 🗺 button with %s", async (_name, map) => {
+    await start({ map: { ...map, games: [] } });
+    expect(mapButton().hidden).toBe(true);
+  });
+
+  it("has no 🗺 button when the read fails", async () => {
+    const api = fakeApi(playing(hubA));
+    api.mapgenie = async () => {
+      throw new ApiError(500);
+    };
+    const app = startApp({ doc: document, api, storage: memory(), setInterval: noTimers });
+    await app.ready;
+    await flush();
+    expect(mapButton().hidden).toBe(true);
+  });
+
+  it("shows the 🗺 button for a guide with Map Genie, the panel still closed", async () => {
+    const { api } = await start();
+    expect(api.mapCalls).toEqual(["hA"]);
+    expect(mapButton().hidden).toBe(false);
+    expect(mapPanel().hidden).toBe(true);
+    expect($(".ach")?.hidden).toBe(false);
+  });
+
+  it("asks once per guide and never again while the panel is closed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { started, setInterval } = intervals();
+      const { api, app } = await start({ setInterval });
+      for (let i = 0; i < 3; i += 1) {
+        vi.setSystemTime(Date.now() + 61_000);
+        for (const timer of started) timer.fn();
+        await app.tick();
+        document.dispatchEvent(new Event("visibilitychange"));
+        await flush();
+      }
+      expect(api.achCalls.length).toBeGreaterThan(1);
+      expect(api.mapCalls).toEqual(["hA"]);
+      expect(started.some((t) => t.ms === 60_000)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks again when the guide changes", async () => {
+    const { api, app } = await start();
+    api.nowValue = playing(hubZ);
+    await app.tick();
+    $(".switch-accept")?.click();
+    await flush();
+    await flush();
+    expect($(".game-title")?.textContent).toBe("Zeta");
+    expect(api.mapCalls).toEqual(["hA", "hZ"]);
+  });
+
+  it("opening the panel fetches and shows it over the achievements and the page", async () => {
+    const { api } = await start();
+    railButtons()[1]?.click();
+    expect($("iframe:not(.inactive)")).not.toBeNull();
+    mapButton().click();
+    await flush();
+    expect(api.mapCalls).toEqual(["hA", "hA"]);
+    expect(mapPanel().hidden).toBe(false);
+    expect($(".ach")?.hidden).toBe(true);
+    expect($("iframe:not(.inactive)")).toBeNull();
+    expect(mapButton().classList.contains("active")).toBe(true);
+    expect(railButtons()[1]?.classList.contains("active")).toBe(false);
+    expect($(".mg-title")?.textContent).toBe("Example Quest");
+    expect($(".mg-count")?.textContent).toBe("3 / 12");
+  });
+
+  it("a page or 🏆 closes it", async () => {
+    await start();
+    mapButton().click();
+    railButtons()[1]?.click();
+    expect(mapPanel().hidden).toBe(true);
+    expect($("iframe:not(.inactive)")?.getAttribute("src")).toBe("/doc/hA-checklist");
+    mapButton().click();
+    railButtons()[0]?.click();
+    expect(mapPanel().hidden).toBe(true);
+    expect($(".ach")?.hidden).toBe(false);
+    expect(mapButton().classList.contains("active")).toBe(false);
+  });
+
+  it("stays open on a second tap of 🗺 with one page", async () => {
+    await start();
+    mapButton().click();
+    mapButton().click();
+    expect(mapPanel().hidden).toBe(false);
+  });
+
+  it("refreshes every 60 seconds only while open", async () => {
+    const { started, setInterval } = intervals();
+    const { api } = await start({ setInterval });
+    mapButton().click();
+    await flush();
+    const every = started.filter((t) => t.ms === 60_000);
+    expect(every).toHaveLength(1);
+    api.mapValue = progressOf("Sample Saga");
+    every[0]?.fn();
+    await flush();
+    expect(api.mapCalls).toHaveLength(3);
+    expect($(".mg-title")?.textContent).toBe("Sample Saga");
+    railButtons()[0]?.click();
+    every[0]?.fn();
+    await flush();
+    expect(api.mapCalls).toHaveLength(3);
+  });
+
+  it("refreshes on wake while open, and when the network comes back", async () => {
+    const { api, win } = await start();
+    mapButton().click();
+    await flush();
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(api.mapCalls).toHaveLength(3);
+    win.dispatchEvent(new Event("online"));
+    await flush();
+    expect(api.mapCalls).toHaveLength(4);
+  });
+
+  it("asks nothing on wake while the page is hidden", async () => {
+    const { api } = await start();
+    mapButton().click();
+    await flush();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(api.mapCalls).toHaveLength(2);
+  });
+
+  it("closes, and hides the button, when a refresh finds no game any more", async () => {
+    const { started, setInterval } = intervals();
+    const { api } = await start({ setInterval });
+    mapButton().click();
+    await flush();
+    api.mapValue = { configured: true, blocked: null, games: [] };
+    started.find((t) => t.ms === 60_000)?.fn();
+    await flush();
+    expect(mapButton().hidden).toBe(true);
+    expect(mapPanel().hidden).toBe(true);
+    expect($(".ach")?.hidden).toBe(false);
+  });
+
+  it("closes when the guide changes", async () => {
+    const { api, app } = await start();
+    mapButton().click();
+    await flush();
+    api.mapValue = null;
+    api.nowValue = playing(hubZ);
+    await app.tick();
+    $(".switch-accept")?.click();
+    await flush();
+    await flush();
+    expect(mapPanel().hidden).toBe(true);
+    expect(mapButton().hidden).toBe(true);
+  });
+
+  it("Ask and the map take each other's place", async () => {
+    await start({ assistant: true });
+    mapButton().click();
+    askButton().click();
+    expect(mapPanel().hidden).toBe(true);
+    expect($(".ask")?.hidden).toBe(false);
+    expect(mapButton().classList.contains("active")).toBe(false);
+    mapButton().click();
+    expect(mapPanel().hidden).toBe(false);
+    expect($(".ask")?.hidden).toBe(true);
+    expect(askButton().classList.contains("active")).toBe(false);
+    expect(mapButton().classList.contains("active")).toBe(true);
+  });
+
+  it("asks nothing while signed out", async () => {
+    const { started, setInterval } = intervals();
+    const api = fakeApi(playing(hubA));
+    api.mapValue = progressOf("Example Quest");
+    const listeners: ((signedIn: boolean) => void)[] = [];
+    api.onAuth = (listener) => void listeners.push(listener);
+    const app = startApp({ doc: document, api, storage: memory(), setInterval });
+    await app.ready;
+    await flush();
+    mapButton().click();
+    await flush();
+    listeners.forEach((l) => l(false));
+    started.find((t) => t.ms === 60_000)?.fn();
+    await flush();
+    expect(api.mapCalls).toHaveLength(2);
+  });
+
+  it("never records the panel in the stored layout", async () => {
+    const storage = memory();
+    await start({ storage });
+    railButtons()[1]?.click();
+    const before = storage.getItem("game-companion:v1:layout:hA");
+    mapButton().click();
+    expect(storage.getItem("game-companion:v1:layout:hA")).toBe(before);
+  });
+
+  it("works the same with bottom tabs", async () => {
+    await start({ win: { innerWidth: 412, innerHeight: 915 } });
+    expect($("#app")?.classList.contains("layout-tabs")).toBe(true);
+    railButtons()[1]?.click();
+    mapButton().click();
+    expect(mapPanel().hidden).toBe(false);
+    expect($("iframe:not(.inactive)")).toBeNull();
+    mapButton().click();
+    expect(mapPanel().hidden).toBe(false);
+    railButtons()[1]?.click();
+    expect(mapPanel().hidden).toBe(true);
+  });
+
+  describe("with two panes", () => {
+    const wide = { innerWidth: 884, innerHeight: 1004 };
+    const shown = (): string | null => $("iframe:not(.inactive)")?.getAttribute("src") ?? null;
+    const twoPanes = (): boolean => $(".stage")?.classList.contains("two-panes") === true;
+
+    it("opens beside the page on the left and closes on a second tap", async () => {
+      await start({ win: wide });
+      expect(twoPanes()).toBe(true);
+      expect(shown()).toBe("/doc/hA-checklist");
+      mapButton().click();
+      expect(mapPanel().hidden).toBe(false);
+      expect($(".ach")?.hidden).toBe(true);
+      expect(shown()).toBe("/doc/hA-checklist");
+      expect(twoPanes()).toBe(true);
+      expect(mapButton().getAttribute("aria-pressed")).toBe("true");
+      expect(mapButton().classList.contains("active")).toBe(true);
+      mapButton().click();
+      expect(mapPanel().hidden).toBe(true);
+      expect($(".ach")?.hidden).toBe(false);
+      expect(mapButton().getAttribute("aria-pressed")).toBe("false");
+    });
+
+    it("stays open beside a page tapped on the rail; 🏆 closes it", async () => {
+      await start({ win: wide });
+      mapButton().click();
+      railButtons()[1]?.click();
+      expect(mapPanel().hidden).toBe(false);
+      expect(shown()).toBe("/doc/hA-checklist");
+      railButtons()[0]?.click();
+      expect(mapPanel().hidden).toBe(true);
+      expect($(".ach")?.hidden).toBe(false);
+    });
+
+    it("polls only while open here too", async () => {
+      const { started, setInterval } = intervals();
+      const { api } = await start({ win: wide, setInterval });
+      mapButton().click();
+      await flush();
+      mapButton().click();
+      started.filter((t) => t.ms === 60_000).forEach((t) => t.fn());
+      await flush();
+      expect(api.mapCalls).toHaveLength(2);
+    });
+
+    it("Ask and the map take each other's place on the right", async () => {
+      await start({ win: wide, assistant: true });
+      mapButton().click();
+      askButton().click();
+      expect(mapPanel().hidden).toBe(true);
+      expect($(".ask")?.hidden).toBe(false);
+      mapButton().click();
+      expect(mapPanel().hidden).toBe(false);
+      expect($(".ask")?.hidden).toBe(true);
+      expect(askButton().getAttribute("aria-pressed")).toBe("false");
+    });
   });
 });

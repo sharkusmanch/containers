@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRail } from "../src/web/rail.js";
 import { ACHIEVEMENTS, type Layout } from "../src/web/state.js";
 
-const handlers = () => ({ onSelect: vi.fn(), onMore: vi.fn(), onAsk: vi.fn() });
+const handlers = () => ({ onSelect: vi.fn(), onMore: vi.fn(), onAsk: vi.fn(), onMap: vi.fn() });
 
 const layout: Layout = {
   slots: [
@@ -20,12 +20,12 @@ describe("createRail", () => {
     const rail = createRail(document, handlers());
     rail.render(layout, 12);
     const buttons = [...rail.element.querySelectorAll("button")];
-    expect(buttons).toHaveLength(7);
+    expect(buttons).toHaveLength(8);
     expect(buttons[0]?.querySelector(".rail-count")?.textContent).toBe("12");
     expect(buttons.slice(1, 5).map((b) => b.textContent)).toEqual(["Checklist", "Blind", "", ""]);
     expect(buttons[1]?.getAttribute("aria-label")).toBe("Achievement Checklist");
     expect(buttons[3]?.disabled).toBe(true);
-    expect(buttons[6]?.getAttribute("aria-label")).toBe("Pages and games");
+    expect(buttons[7]?.getAttribute("aria-label")).toBe("Pages and games");
   });
 
   it("shows the labels it is given, and slotLabel for a slot without one", () => {
@@ -42,7 +42,7 @@ describe("createRail", () => {
     const active = [...rail.element.querySelectorAll("button")].map((b) =>
       b.classList.contains("active"),
     );
-    expect(active).toEqual([false, false, true, false, false, false, false]);
+    expect(active).toEqual([false, false, true, false, false, false, false, false]);
     rail.render({ ...layout, active: ACHIEVEMENTS }, null);
     expect(rail.element.querySelectorAll("button")[0]?.classList.contains("active")).toBe(true);
   });
@@ -56,12 +56,12 @@ describe("createRail", () => {
   it("reports selections and the more button", () => {
     const onSelect = vi.fn();
     const onMore = vi.fn();
-    const rail = createRail(document, { onSelect, onMore, onAsk: vi.fn() });
+    const rail = createRail(document, { onSelect, onMore, onAsk: vi.fn(), onMap: vi.fn() });
     rail.render(layout, 3);
     const buttons = rail.element.querySelectorAll("button");
     buttons[0]?.click();
     buttons[2]?.click();
-    buttons[6]?.click();
+    buttons[7]?.click();
     expect(onSelect.mock.calls).toEqual([[ACHIEVEMENTS], [1]]);
     expect(onMore).toHaveBeenCalledTimes(1);
   });
@@ -70,11 +70,21 @@ describe("createRail", () => {
     const rail = createRail(document, handlers());
     rail.render(layout, 3);
     const buttons = [...rail.element.querySelectorAll("button")];
-    expect(buttons).toHaveLength(7);
-    expect(buttons.map((b) => b.hidden)).toEqual([false, false, false, true, true, true, false]);
+    expect(buttons).toHaveLength(8);
+    expect(buttons.map((b) => b.hidden)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
     rail.render({ slots: [null, null, null, null], active: ACHIEVEMENTS }, 3);
     expect([...rail.element.querySelectorAll("button")].map((b) => b.hidden)).toEqual([
       false,
+      true,
       true,
       true,
       true,
@@ -87,6 +97,7 @@ describe("createRail", () => {
       false,
       false,
       false,
+      true,
       true,
       true,
       true,
@@ -164,13 +175,22 @@ describe("rail progress", () => {
       null,
     ]);
     const buttons = [...rail.element.querySelectorAll<HTMLElement>("button")];
-    expect(buttons.map((b) => b.hidden)).toEqual([false, false, false, true, true, true, false]);
+    expect(buttons.map((b) => b.hidden)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
     expect(count(buttons[3])).toBe("");
     expect(buttons[3]?.getAttribute("aria-label")).toBe("Empty slot");
     expect(buttons[0]?.querySelector(".rail-count")?.textContent).toBe("12");
     expect(buttons[0]?.getAttribute("aria-label")).toBe("Achievements");
-    expect(buttons[6]?.textContent).toBe("⋯");
-    expect(buttons[6]?.getAttribute("aria-label")).toBe("Pages and games");
+    expect(buttons[7]?.textContent).toBe("⋯");
+    expect(buttons[7]?.getAttribute("aria-label")).toBe("Pages and games");
   });
 });
 
@@ -185,6 +205,7 @@ describe("rail pulse", () => {
     rail.pulse(500);
     expect(buttons.map((b) => b.classList.contains("pulse"))).toEqual([
       true,
+      false,
       false,
       false,
       false,
@@ -257,14 +278,19 @@ describe("rail Ask button", () => {
     rail.render(layout, 3);
     const buttons = [...rail.element.querySelectorAll("button")];
     expect(buttons.indexOf(askButton(rail))).toBe(5);
-    expect(buttons[6]?.textContent).toBe("⋯");
+    expect(buttons[7]?.textContent).toBe("⋯");
     expect(askButton(rail).querySelector(".rail-icon")?.textContent).toBe("💬");
     expect(askButton(rail).hidden).toBe(true);
   });
 
   it("is hidden, disabled or enabled as set, and reports a tap", () => {
     const onAsk = vi.fn();
-    const rail = createRail(document, { onSelect: vi.fn(), onMore: vi.fn(), onAsk });
+    const rail = createRail(document, {
+      onSelect: vi.fn(),
+      onMore: vi.fn(),
+      onAsk,
+      onMap: vi.fn(),
+    });
     rail.render(layout, 3);
     rail.setAsk("enabled", false);
     expect(askButton(rail).hidden).toBe(false);
@@ -284,11 +310,11 @@ describe("rail Ask button", () => {
     rail.setAsk("enabled", true);
     const active = (): boolean[] =>
       [...rail.element.querySelectorAll("button")].map((b) => b.classList.contains("active"));
-    expect(active()).toEqual([false, false, false, false, false, true, false]);
+    expect(active()).toEqual([false, false, false, false, false, true, false, false]);
     rail.render({ ...layout, active: ACHIEVEMENTS }, 3);
-    expect(active()).toEqual([false, false, false, false, false, true, false]);
+    expect(active()).toEqual([false, false, false, false, false, true, false, false]);
     rail.setAsk("enabled", false);
-    expect(active()).toEqual([true, false, false, false, false, false, false]);
+    expect(active()).toEqual([true, false, false, false, false, false, false, false]);
   });
 });
 
@@ -301,11 +327,11 @@ describe("rail in two panes", () => {
     rail.render({ ...layout, active: ACHIEVEMENTS }, 3);
     rail.setAsk("enabled", false);
     rail.setPanes({ left: 1, right: "achievements" });
-    expect(active(rail)).toEqual([true, false, true, false, false, false, false]);
+    expect(active(rail)).toEqual([true, false, true, false, false, false, false, false]);
     rail.setPanes({ left: 0, right: "ask" });
-    expect(active(rail)).toEqual([false, true, false, false, false, true, false]);
+    expect(active(rail)).toEqual([false, true, false, false, false, true, false, false]);
     rail.render(layout, 3);
-    expect(active(rail)).toEqual([false, true, false, false, false, true, false]);
+    expect(active(rail)).toEqual([false, true, false, false, false, true, false, false]);
   });
 
   it("goes back to marking one item when there are no panes", () => {
@@ -313,7 +339,7 @@ describe("rail in two panes", () => {
     rail.render(layout, 3);
     rail.setPanes({ left: 0, right: "achievements" });
     rail.setPanes(null);
-    expect(active(rail)).toEqual([false, false, true, false, false, false, false]);
+    expect(active(rail)).toEqual([false, false, true, false, false, false, false, false]);
   });
 });
 
@@ -330,7 +356,7 @@ describe("rail with a page on the right", () => {
     const rail = createRail(document, handlers());
     rail.render(layout, 3);
     rail.setPanes({ left: 0, right: { slot: 1 } });
-    expect(marks(rail)).toEqual(["-", "A", "R", "-", "-", "-", "-"]);
+    expect(marks(rail)).toEqual(["-", "A", "R", "-", "-", "-", "-", "-"]);
     expect(buttons(rail)[2]?.classList.contains("active")).toBe(false);
   });
 
@@ -345,14 +371,14 @@ describe("rail with a page on the right", () => {
     expect(label()).toBe("Blind Playthrough Essentials, shown on the right");
     rail.setPanes({ left: 0, right: "achievements" });
     expect(label()).toBe("Blind Playthrough Essentials");
-    expect(marks(rail)).toEqual(["A", "A", "-", "-", "-", "-", "-"]);
+    expect(marks(rail)).toEqual(["A", "A", "-", "-", "-", "-", "-", "-"]);
   });
 
   it("marks only the right page when it is shown alone, without saying it is on the right", () => {
     const rail = createRail(document, handlers());
     rail.render(layout, 3);
     rail.setPanes({ left: null, right: { slot: 0 } });
-    expect(marks(rail)).toEqual(["-", "R", "-", "-", "-", "-", "-"]);
+    expect(marks(rail)).toEqual(["-", "R", "-", "-", "-", "-", "-", "-"]);
     expect(buttons(rail)[1]?.getAttribute("aria-label")).toBe("Achievement Checklist");
   });
 
@@ -389,6 +415,7 @@ describe("rail long press", () => {
       onSelect,
       onMore: vi.fn(),
       onAsk: vi.fn(),
+      onMap: vi.fn(),
       ...(withLongPress ? { onLongPress } : {}),
     });
     rail.render(layout, 3);
@@ -548,4 +575,64 @@ describe("rail long press", () => {
   const buttons = (rail: { element: HTMLElement }): HTMLButtonElement[] => [
     ...rail.element.querySelectorAll("button"),
   ];
+});
+
+describe("rail Map Genie button", () => {
+  const mapButton = (rail: { element: HTMLElement }): HTMLButtonElement =>
+    rail.element.querySelector('button[aria-label="Map Genie"]') as HTMLButtonElement;
+  const active = (rail: { element: HTMLElement }): boolean[] =>
+    [...rail.element.querySelectorAll("button")].map((b) => b.classList.contains("active"));
+
+  it("sits after Ask and before the more button, with its icon, hidden until set", () => {
+    const rail = createRail(document, handlers());
+    rail.render(layout, 3);
+    const buttons = [...rail.element.querySelectorAll("button")];
+    expect(buttons.indexOf(mapButton(rail))).toBe(6);
+    expect(buttons[5]?.getAttribute("aria-label")).toBe("Ask");
+    expect(buttons[7]?.textContent).toBe("⋯");
+    expect(mapButton(rail).querySelector(".rail-icon")?.textContent).toBe("🗺");
+    expect(mapButton(rail).hidden).toBe(true);
+  });
+
+  it("is hidden or shown as set, and reports a tap", () => {
+    const h = handlers();
+    const rail = createRail(document, h);
+    rail.render(layout, 3);
+    rail.setMap("enabled", false);
+    expect(mapButton(rail).hidden).toBe(false);
+    mapButton(rail).click();
+    expect(h.onMap).toHaveBeenCalledTimes(1);
+    expect(h.onAsk).not.toHaveBeenCalled();
+    rail.setMap("hidden", false);
+    expect(mapButton(rail).hidden).toBe(true);
+  });
+
+  it("while active, it alone is marked active, through later renders too", () => {
+    const rail = createRail(document, handlers());
+    rail.render(layout, 3);
+    rail.setMap("enabled", true);
+    expect(active(rail)).toEqual([false, false, false, false, false, false, true, false]);
+    rail.render({ ...layout, active: ACHIEVEMENTS }, 3);
+    expect(active(rail)).toEqual([false, false, false, false, false, false, true, false]);
+    rail.setMap("enabled", false);
+    expect(active(rail)).toEqual([true, false, false, false, false, false, false, false]);
+  });
+
+  it("tells a screen reader whether the panel is open", () => {
+    const rail = createRail(document, handlers());
+    rail.setMap("enabled", true);
+    expect(mapButton(rail).getAttribute("aria-pressed")).toBe("true");
+    rail.setMap("enabled", false);
+    expect(mapButton(rail).getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("with two panes, is marked beside the left pane's page when the right shows it", () => {
+    const rail = createRail(document, handlers());
+    rail.render({ ...layout, active: ACHIEVEMENTS }, 3);
+    rail.setMap("enabled", true);
+    rail.setPanes({ left: 0, right: "map" });
+    expect(active(rail)).toEqual([false, true, false, false, false, false, true, false]);
+    rail.setPanes({ left: 0, right: "achievements" });
+    expect(active(rail)).toEqual([true, true, false, false, false, false, false, false]);
+  });
 });
