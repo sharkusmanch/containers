@@ -126,25 +126,25 @@ The Outline key needs only these scopes:
 
 ## Endpoints
 
-| Path                                            | Returns                                                                     |
-| ----------------------------------------------- | --------------------------------------------------------------------------- |
-| `GET /companion/`                               | The page                                                                    |
-| `GET /companion/healthz`                        | `{"ok":true}`                                                               |
-| `GET /companion/metrics`                        | Prometheus text: the Xbox sign-in gauges, then the Map Genie metrics        |
-| `GET /companion/api/now`                        | The current game, its matching guide and its live status line               |
-| `GET /companion/api/guides`                     | Every guide hub with its platform (`?refresh=1` asks for a re-index)        |
-| `GET /companion/api/guides/<hubId>`             | One hub's page tree                                                         |
-| `GET /companion/api/guides/<hubId>/find?q=…`    | Lines in the hub's pages that contain the text (2–100 characters)           |
-| `GET /companion/api/guides/<hubId>/marks`       | Names the hub's pages mark as missable                                      |
-| `GET /companion/api/guides/<hubId>/where`       | Guide headings that match the status line of the game being played          |
-| `GET /companion/api/guides/<hubId>/progress`    | Ticked and total checkboxes per page (`?refresh=1` re-reads the wiki)       |
-| `GET /companion/api/guides/<hubId>/mapgenie`    | The guide's Map Genie counts as last read; never asks Map Genie             |
-| `GET /companion/api/achievements/<source>/<id>` | Achievements for a game that has a guide or is being played                 |
-| `GET /companion/api/xbox`                       | The Xbox sign-in: state, and the code, gamertag or expiry that goes with it |
-| `POST /companion/api/xbox/<action>`             | `connect`, `cancel` or `disconnect` the Xbox sign-in; answers the new state |
-| `PUT /companion/api/labels/<docId>`             | Names a guide page's sidebar button, or resets it; answers the stored name  |
-| `POST /companion/api/ask`                       | Streams an answer to a question about a game (newline-delimited JSON)       |
-| `POST /companion/mcp`                           | MCP tools: game status, the player's guides and Xbox data (bearer token)    |
+| Path                                            | Returns                                                                        |
+| ----------------------------------------------- | ------------------------------------------------------------------------------ |
+| `GET /companion/`                               | The page                                                                       |
+| `GET /companion/healthz`                        | `{"ok":true}`                                                                  |
+| `GET /companion/metrics`                        | Prometheus text: the Xbox sign-in gauges, then the Map Genie metrics           |
+| `GET /companion/api/now`                        | The current game, its matching guide and its live status line                  |
+| `GET /companion/api/guides`                     | Every guide hub with its platform (`?refresh=1` asks for a re-index)           |
+| `GET /companion/api/guides/<hubId>`             | One hub's page tree                                                            |
+| `GET /companion/api/guides/<hubId>/find?q=…`    | Lines in the hub's pages that contain the text (2–100 characters)              |
+| `GET /companion/api/guides/<hubId>/marks`       | Names the hub's pages mark as missable                                         |
+| `GET /companion/api/guides/<hubId>/where`       | Guide headings that match the status line of the game being played             |
+| `GET /companion/api/guides/<hubId>/progress`    | Ticked and total checkboxes per page (`?refresh=1` re-reads the wiki)          |
+| `GET /companion/api/guides/<hubId>/mapgenie`    | The guide's Map Genie counts as last read, and its needs; never asks Map Genie |
+| `GET /companion/api/achievements/<source>/<id>` | Achievements for a game that has a guide or is being played                    |
+| `GET /companion/api/xbox`                       | The Xbox sign-in: state, and the code, gamertag or expiry that goes with it    |
+| `POST /companion/api/xbox/<action>`             | `connect`, `cancel` or `disconnect` the Xbox sign-in; answers the new state    |
+| `PUT /companion/api/labels/<docId>`             | Names a guide page's sidebar button, or resets it; answers the stored name     |
+| `POST /companion/api/ask`                       | Streams an answer to a question about a game (newline-delimited JSON)          |
+| `POST /companion/mcp`                           | MCP tools: game status, the player's guides and Xbox data (bearer token)       |
 
 ## Xbox
 
@@ -311,34 +311,85 @@ is refused before it is sent:
 - _Challenge block._ A bot check in a reply stops every read for 24 hours.
   `game_companion_mapgenie_challenge_blocked` is 1 meanwhile.
 
+**Achievement needs.** A map-tracked guide's Collectibles page (the child page with a
+`## Filters for Achievements` heading) has a table `| Achievement | Needs | Map Genie filter |
+On the map |`; its columns are found by name. The service reads it whenever the page cache loads
+the guide's pages, for whatever asked for them (only a load of every page counts). It adds no
+page load and asks nothing of Map Genie. A game whose session starts later takes the guide's last
+loaded table. The rows are kept with the counts in the state file. Per row:
+
+- A row whose `On the map` cell (or `Verdict`, when the table has one) starts `n/a` is skipped:
+  the map can't count it.
+- An Achievement cell starting `100%:` is scope `100%` (the prefix is dropped); any other is
+  scope `achievement`.
+- _Plain count._ Needs is a number only when the cell starts with a whole number (commas
+  allowed), neither cell has `set`, `sets`, `different`, `each`, `every`, `one of`, `kind(s)` or
+  `type(s)`, and the part before any `(`, `;` or `:` has no other number except after `of`.
+  So `40 of the 50 chests` is one, and these are not: `2 complete card sets`,
+  `12 different race wins`, `8 of the 10 sets`, `150 coins, 90 gems`. The number is also
+  dropped when the row names no filter, or its filters' markers over the maps read are fewer
+  than it (a count of things the map doesn't hold). When in doubt there is no number: the
+  dashboard shows the row by its Needs text instead.
+- _Filters._ The `Map Genie filter` cell is prose. A group named with the word `filters` ("the
+  nine Crew filters", "the card filters under Trading Cards") stands for every filter of the
+  group; then the game's filter names are matched as exact whole phrases, longest first, each
+  match masked so `Chest` is not found again inside `Big Chest`. Anything else in the cell is
+  ignored; `None` names nothing. Names come from the game's last read, so before the first read
+  no row has filters.
+- A row counts each filter on every map read for the game: limiting a row to the map its count
+  names is not done yet. In a guide that links several Map Genie games, a row belongs to the
+  games whose filters it names.
+
+A guide without the page or the table, or with a table that can't be read (no separator row, a
+column missing), gives its games no rows, and the log says `mapgenie needs unavailable` once per
+change. `GET /companion/api/guides/<hub>/mapgenie` lists the rows of each game as `needs`:
+`{achievement, scope, needs, need, filters: [{map, group, filter}]}`, `need` null without a
+plain count.
+
 **State.** The session, the blocks, the request count, the page cache and the last counts live
 in `<XBOX_STATE_DIR>/mapgenie/` (directory mode `0700`, files `0600`); keep it on the persistent
 volume. The email, the password and the session cookies are never written to the log or the
 metrics.
 
 **Metrics.** All are prefixed `game_companion_mapgenie_`. `game` and `map` are Map Genie slugs;
-`group` and `filter` are the map's own titles. No label names the account.
+`group` and `filter` are the map's own titles; `achievement`, `scope` and `needs` are the guide's
+table (`needs` cut to 120 characters). No label names the account.
 
-| Metric                        | Labels                           | Meaning                                                          |
-| ----------------------------- | -------------------------------- | ---------------------------------------------------------------- |
-| `configured`                  |                                  | 1 when Map Genie progress is enabled                             |
-| `game_info`                   | `game`, `title`, `guide`         | Always 1; names a game and the guide it belongs to               |
-| `found`                       | `game`, `map`, `group`, `filter` | Locations marked found in a filter                               |
-| `total`                       | `game`, `map`, `group`, `filter` | Locations in a filter                                            |
-| `tracked`                     | `game`, `map`, `group`, `filter` | 1 when the filter is a tracked category                          |
-| `in_preset`                   | `game`, `map`, `group`, `filter` | 1 when the filter is in the chosen preset                        |
-| `withheld`                    | `game`, `map`, `group`, `filter` | Locations in a filter that the map does not publish              |
-| `last_read_timestamp_seconds` | `game`                           | Unix time of the last successful read of a game                  |
-| `session_active`              | `game`                           | 1 while the game is being played                                 |
-| `session_found`               | `game`                           | Locations found since the current or latest session began        |
-| `requests_total`              | `kind`, `result`                 | Requests made to Map Genie (`page`, `map_data`, `user`, `login`) |
-| `signin_blocked`              |                                  | 1 while sign-in is blocked                                       |
-| `challenge_blocked`           |                                  | 1 while reads are stopped after a bot check                      |
-| `budget_exhausted`            |                                  | 1 when the daily request budget is used up                       |
+| Metric                        | Labels                                                   | Meaning                                                          |
+| ----------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------- |
+| `configured`                  |                                                          | 1 when Map Genie progress is enabled                             |
+| `game_info`                   | `game`, `title`, `guide`                                 | Always 1; names a game and the guide it belongs to               |
+| `found`                       | `game`, `map`, `group`, `filter`                         | Locations marked found in a filter                               |
+| `total`                       | `game`, `map`, `group`, `filter`                         | Locations in a filter                                            |
+| `tracked`                     | `game`, `map`, `group`, `filter`                         | 1 when the filter is a tracked category                          |
+| `in_preset`                   | `game`, `map`, `group`, `filter`                         | 1 when the filter is in the chosen preset                        |
+| `withheld`                    | `game`, `map`, `group`, `filter`                         | Locations in a filter that the map does not publish              |
+| `need`                        | `game`, `guide`, `achievement`, `scope`                  | The count a row needs, for a plain-count row only                |
+| `need_filter`                 | `game`, `achievement`, `scope`, `map`, `group`, `filter` | Always 1; a filter whose finds count toward a row                |
+| `need_info`                   | `game`, `achievement`, `scope`, `needs`                  | Always 1 per row, with its Needs text                            |
+| `last_read_timestamp_seconds` | `game`                                                   | Unix time of the last successful read of a game                  |
+| `session_active`              | `game`                                                   | 1 while the game is being played                                 |
+| `session_found`               | `game`                                                   | Locations found since the current or latest session began        |
+| `requests_total`              | `kind`, `result`                                         | Requests made to Map Genie (`page`, `map_data`, `user`, `login`) |
+| `signin_blocked`              |                                                          | 1 while sign-in is blocked                                       |
+| `challenge_blocked`           |                                                          | 1 while reads are stopped after a bot check                      |
+| `budget_exhausted`            |                                                          | 1 when the daily request budget is used up                       |
 
 The chosen preset for `in_preset` is the account's preset titled `Mythic` or `Achievements`,
 optionally followed by ` (v<version>)`; the highest version wins and a tie goes to `Mythic`.
 With no such preset `in_preset` is 0 everywhere.
+
+Progress toward a row is its filters' finds summed, joined on `need_filter`:
+
+```promql
+sum by (game, achievement, scope) (
+  game_companion_mapgenie_found
+  * on (game, map, group, filter) group_right
+  game_companion_mapgenie_need_filter
+)
+```
+
+and divided by `game_companion_mapgenie_need` where the row has one.
 
 ## Ask assistant
 
