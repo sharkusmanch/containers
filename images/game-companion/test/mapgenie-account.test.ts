@@ -88,6 +88,8 @@ class Site {
   readonly calls: Call[] = [];
   readonly records: string[] = [];
   stops = 0;
+  /** The HTTP layer's own challenge block is active. */
+  challenged = false;
   private readonly routes = new Map<string, Reply[]>();
 
   on(method: "GET" | "POST", path: string, ...replies: Reply[]): this {
@@ -122,6 +124,7 @@ class Site {
     stopForChallenge: (): void => {
       this.stops += 1;
     },
+    challengeBlocked: (): boolean => this.challenged,
   };
 
   count(method: string, path: string): number {
@@ -529,6 +532,42 @@ describe("MapGenieAccount: a failed sign-in", () => {
       expect(account.signInBlocked()).toBe(true);
     },
   );
+
+  it("an active challenge block stops a sign-in before it starts, with no sign-in block", async () => {
+    const site = new Site().signIn().on("GET", API, OK);
+    site.challenged = true;
+    const { account } = await make(site);
+
+    const err = await account.userMapData(1100, REFERER).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(MapGenieBlocked);
+    expect((err as MapGenieBlocked).reason).toBe("challenge");
+    expect(site.calls).toHaveLength(0);
+    expect(site.records).toEqual([]);
+    expect(site.stops).toBe(0);
+    expect(account.signInBlocked()).toBe(false);
+    expect(await exists(blockFile())).toBe(false);
+
+    // Once the challenge block is over, the same account signs in.
+    site.challenged = false;
+    expect(await account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+    expect(site.count("POST", "/login")).toBe(1);
+  });
+
+  it("an active challenge block leaves a saved session alone", async () => {
+    await saveSession();
+    const site = new Site().on("GET", API, new MapGenieBlocked("challenge"), OK);
+    site.challenged = true;
+    const { account } = await make(site);
+
+    await expect(account.userMapData(1100, REFERER)).rejects.toBeInstanceOf(MapGenieBlocked);
+    expect(account.signInBlocked()).toBe(false);
+
+    site.challenged = false;
+    expect(await account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+    expect(site.last("GET", API).headers.Cookie).toContain(OLD_SESSION);
+    expect(site.count("POST", "/login")).toBe(0);
+  });
 
   it("a 429 on POST /login blocks through the real MapGenieHttp", async () => {
     const replies: Reply[] = [LOGIN_GET, { status: 429, text: "Too Many Requests" }];

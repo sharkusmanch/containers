@@ -98,7 +98,7 @@ export class MapGenieSignInError extends Error {
 }
 
 export interface MapGenieAccountOptions {
-  http: Pick<MapGenieHttp, "request" | "record" | "stopForChallenge">;
+  http: Pick<MapGenieHttp, "request" | "record" | "stopForChallenge" | "challengeBlocked">;
   email: string;
   password: string;
   stateDir: string;
@@ -304,6 +304,9 @@ export class MapGenieAccount {
    * rethrows the HTTP layer's error, with no block, when no attempt got an answer.
    */
   private async signIn(): Promise<void> {
+    // Nothing would be sent, so nothing failed: no sign-in block, and the jar is left as it is.
+    // (A challenge thrown further down comes from a reply, and does block.)
+    if (this.http.challengeBlocked()) throw new MapGenieBlocked("challenge");
     // A fresh sign-in: no stale session or remember cookie goes with it.
     this.jar.clear();
     this.dirty = true;
