@@ -147,9 +147,19 @@ export function parseMapPage(html: string): MapPage {
   for (const g of Array.isArray(data.groups) ? data.groups : []) {
     if (isObject(g)) groups.set(g.id, typeof g.title === "string" && g.title ? g.title : NO_GROUP);
   }
+  const cats = (Array.isArray(raw) ? (raw as unknown[]) : Object.values(raw)).filter(isObject);
+  // A renamed key would otherwise read as a page with no filters, zero counts or no groups.
+  if (cats.length > 0) {
+    for (const key of ["title", "locations_count", "group_id"] as const) {
+      if (!cats.some((c) => key in c))
+        throw new MapGenieShapeError(`no category in window.mapData has ${key}`);
+    }
+    if (groups.size > 0 && !cats.some((c) => groups.has(c.group_id)))
+      throw new MapGenieShapeError("no category's group_id matches window.mapData.groups");
+  }
   const categories: MapCategory[] = [];
-  for (const c of Array.isArray(raw) ? raw : Object.values(raw)) {
-    if (!isObject(c) || typeof c.title !== "string" || !c.title || !isInt(c.id)) continue;
+  for (const c of cats) {
+    if (typeof c.title !== "string" || !c.title || !isInt(c.id)) continue;
     categories.push({
       id: c.id,
       group: groups.get(c.group_id) ?? NO_GROUP,

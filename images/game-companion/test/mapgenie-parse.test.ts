@@ -164,6 +164,47 @@ describe("parseMapPage", () => {
     }
   });
 
+  it.each(["title", "locations_count", "group_id"])(
+    "throws a shape error when no category has %s",
+    (key) => {
+      const full: Record<string, unknown> = {
+        id: 1,
+        group_id: 1,
+        title: "Chests",
+        locations_count: 4,
+      };
+      const rest = Object.fromEntries(Object.entries(full).filter(([k]) => k !== key));
+      const html = mapPageHtml({ map: { id: 11 }, groups: GROUPS, categories: [rest, "junk"] });
+      expect(() => parseMapPage(html)).toThrow(MapGenieShapeError);
+      expect(() => parseMapPage(html)).toThrow(`no category in window.mapData has ${key}`);
+    },
+  );
+
+  it("throws a shape error when no category's group_id matches a group", () => {
+    const html = mapPageHtml({
+      map: { id: 11 },
+      groups: GROUPS,
+      categories: [{ id: 1, group_id: 9, title: "Chests", locations_count: 4 }],
+    });
+    expect(() => parseMapPage(html)).toThrow(MapGenieShapeError);
+    expect(() => parseMapPage(html)).toThrow(
+      "no category's group_id matches window.mapData.groups",
+    );
+  });
+
+  it("accepts a page with no categories, and categories without groups", () => {
+    expect(
+      parseMapPage(mapPageHtml({ map: { id: 11 }, groups: GROUPS, categories: [] })).categories,
+    ).toEqual([]);
+    const html = mapPageHtml({
+      map: { id: 11 },
+      categories: [{ id: 1, group_id: 9, title: "Chests", locations_count: 4 }],
+    });
+    expect(parseMapPage(html).categories).toEqual([
+      { id: 1, group: "(no group)", title: "Chests", premium: false, count: 4 },
+    ]);
+  });
+
   it("keeps page text out of the error for an undecodable value", () => {
     const html =
       'window.game = {"title":"Example Quest"}; window.mapData = {"map": {"id": secret-text';
