@@ -6,6 +6,7 @@ import {
   MapGenieAccount,
   MapGenieSignInError,
   Redactor,
+  redactingLog,
   type SignInCause,
 } from "../src/server/mapgenie-account.js";
 import {
@@ -154,6 +155,7 @@ afterEach(async () => {
 
 const sessionFile = (): string => join(stateDir, "session.json");
 const blockFile = (): string => join(stateDir, "signin-block.json");
+const signInFile = (): string => join(stateDir, "signin.json");
 
 async function saveSession(cookies: Record<string, string> = OLD): Promise<void> {
   await mkdir(stateDir, { recursive: true });
@@ -695,7 +697,15 @@ describe("MapGenieAccount: a failed sign-in", () => {
     expect(await exists(blockFile())).toBe(false);
     expect(site.records).toEqual(["user/rejected", "login/ok"]);
 
-    // The next read tries again, with a sign-in and none of the guest cookies.
+    // The next sign-in comes no sooner than an hour after that one, and asks nothing till then.
+    clock.t += HOUR - 1;
+    expect(await signInCause(account.userMapData(1100, REFERER))).toBe("blocked");
+    expect(site.calls).toHaveLength(3);
+    expect(await exists(blockFile())).toBe(false);
+
+    // Then the next read tries again, with a sign-in and none of the guest cookies.
+    clock.t += 1;
+    expect(account.signInBlocked()).toBe(false);
     expect(await account.userMapData(1100, REFERER)).toEqual(USER_DATA);
     expect(site.count("POST", "/login")).toBe(2);
     expect(site.calls[3]?.headers.Cookie).toBeUndefined();
@@ -730,6 +740,8 @@ describe("MapGenieAccount: a failed sign-in", () => {
     site.signIn().on("GET", API, OK);
     const changed = await make(site, { password: "an0ther-invented-passphrase" });
     expect(changed.account.signInBlocked()).toBe(false);
+    // The day's block is gone at once; the hour between any two sign-ins still applies.
+    clock.t += HOUR;
     expect(await changed.account.userMapData(1100, REFERER)).toEqual(USER_DATA);
     expect(new URLSearchParams(site.last("POST", "/login").body).get("password")).toBe(
       "an0ther-invented-passphrase",
@@ -825,6 +837,237 @@ describe("MapGenieAccount: a failed sign-in", () => {
     for (let i = 0; i < 2000; i += 1) expect(account.signInBlocked()).toBe(true);
     // 2000 scrypt runs would take minutes.
     expect(performance.now() - started).toBeLessThan(2000);
+  });
+});
+
+describe("MapGenieAccount: one sign-in an hour", () => {
+  const POLL = 300_000;
+
+  it("a successful sign-in and the reads after it do not count as blocked", async () => {
+    const site = new Site().signIn().on("GET", API, OK, OK, OK);
+    const { account } = await make(site);
+
+    for (let i = 0; i < 3; i += 1) {
+      expect(await account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+      expect(account.signInBlocked()).toBe(false);
+      clock.t += POLL;
+    }
+    expect(site.count("POST", "/login")).toBe(1);
+    expect((await make(site)).account.signInBlocked()).toBe(false);
+  });
+
+  it("a session accepted at sign-in and rejected by the next poll is not signed in again within the hour", async () => {
+    const site = new Site().signIn().on("GET", API, OK, UNAUTHORIZED);
+    const { account, log } = await make(site);
+    expect(await account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+
+    // The next poll: the session is rejected, and no sign-in is sent.
+    clock.t = T0 + POLL;
+    expect(await signInCause(account.userMapData(1100, REFERER))).toBe("blocked");
+    expect(site.count("GET", "/login")).toBe(1);
+    expect(site.count("POST", "/login")).toBe(1);
+    expect(account.signInBlocked()).toBe(true);
+    expect(await exists(blockFile())).toBe(false);
+
+    // Every poll of the rest of the hour: nothing at all is asked.
+    const asked = site.calls.length;
+    for (clock.t = T0 + 2 * POLL; clock.t < T0 + HOUR; clock.t += POLL) {
+      expect(await signInCause(account.userMapData(1100, REFERER))).toBe("blocked");
+      expect(account.signInBlocked()).toBe(true);
+    }
+    clock.t = T0 + HOUR - 1;
+    expect(await signInCause(account.userMapData(1100, REFERER))).toBe("blocked");
+    expect(site.calls).toHaveLength(asked);
+    expect(log.mock.calls.filter(([line]) => String(line).includes("held off"))).toHaveLength(1);
+
+    // After the hour: one more sign-in, and the read it was for.
+    clock.t = T0 + HOUR;
+    expect(account.signInBlocked()).toBe(false);
+    site.on("GET", API, UNAUTHORIZED, OK).signIn();
+    expect(await account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+    expect(site.count("POST", "/login")).toBe(2);
+    expect(account.signInBlocked()).toBe(false);
+  });
+
+  it("a session that never sticks costs one sign-in an hour", async () => {
+    const site = new Site().signIn().on("GET", API, OK);
+    const { account } = await make(site);
+    await account.userMapData(1100, REFERER);
+
+    // Six hours of polls, every one of them answered with a rejection when it is asked at all.
+    // Each sign-in is accepted and the read right after it is not.
+    let blocks = 0;
+    for (clock.t = T0 + POLL; clock.t <= T0 + 6 * HOUR; clock.t += POLL) {
+      site.on("GET", API, UNAUTHORIZED, UNAUTHORIZED);
+      if (site.count("GET", "/login") === site.count("POST", "/login")) site.signIn();
+      const cause = await signInCause(account.userMapData(1100, REFERER));
+      if (cause === "rejected after sign-in") blocks += 1;
+    }
+    // The first re-sign-in an hour after the first is rejected at once: the day's block.
+    expect(blocks).toBe(1);
+    expect(site.count("POST", "/login")).toBe(2);
+    expect(account.signInBlocked()).toBe(true);
+  });
+
+  it.each<[string, Error]>([
+    ["times out", new MapGenieHttpError(null)],
+    ["is refused by the HTTP layer", new MapGenieBlocked("backoff")],
+  ])("a POST /login that %s is not sent again within the hour", async (_name, thrown) => {
+    const site = new Site().on("GET", "/login", LOGIN_GET).on("POST", "/login", thrown);
+    const { account } = await make(site);
+
+    expect(await account.userMapData(1100, REFERER).catch((e: unknown) => e)).toBe(thrown);
+    expect(account.signInBlocked()).toBe(false);
+    expect(site.calls).toHaveLength(2);
+
+    for (clock.t = T0 + POLL; clock.t < T0 + HOUR; clock.t += POLL) {
+      expect(await signInCause(account.userMapData(1100, REFERER))).toBe("blocked");
+      expect(account.signInBlocked()).toBe(true);
+    }
+    expect(site.calls).toHaveLength(2);
+    expect(await exists(blockFile())).toBe(false);
+
+    clock.t = T0 + HOUR;
+    site.signIn().on("GET", API, OK);
+    expect(await account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+    expect(site.count("POST", "/login")).toBe(2);
+  });
+
+  it("a login page that fails before the credentials are sent starts no hour", async () => {
+    const site = new Site().on("GET", "/login", new MapGenieHttpError(null));
+    const { account } = await make(site);
+    await account.userMapData(1100, REFERER).catch(() => undefined);
+    expect(await exists(signInFile())).toBe(false);
+
+    clock.t += POLL;
+    site.signIn().on("GET", API, OK);
+    expect(await account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+  });
+
+  it("the hour holds across a restart", async () => {
+    const site = new Site()
+      .on("GET", "/login", LOGIN_GET)
+      .on("POST", "/login", new MapGenieHttpError(null));
+    await (await make(site)).account.userMapData(1100, REFERER).catch(() => undefined);
+
+    clock.t = T0 + POLL;
+    const { account } = await make(site);
+    expect(account.signInBlocked()).toBe(false);
+    expect(await signInCause(account.userMapData(1100, REFERER))).toBe("blocked");
+    expect(account.signInBlocked()).toBe(true);
+    expect(site.calls).toHaveLength(2);
+
+    clock.t = T0 + HOUR;
+    const later = await make(site);
+    site.signIn().on("GET", API, OK);
+    expect(await later.account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+  });
+
+  it("the hour holds for a saved session rejected after a restart", async () => {
+    const site = new Site().signIn().on("GET", API, OK);
+    await (await make(site)).account.userMapData(1100, REFERER);
+
+    clock.t = T0 + POLL;
+    const { account } = await make(site);
+    site.on("GET", API, UNAUTHORIZED);
+    expect(await signInCause(account.userMapData(1100, REFERER))).toBe("blocked");
+    expect(site.count("POST", "/login")).toBe(1);
+    expect(account.signInBlocked()).toBe(true);
+  });
+
+  it("the sign-in time is saved before the credentials go out, privately, with no secret", async () => {
+    let onDisk: string | null = null;
+    const site = new Site().signIn().on("GET", API, OK);
+    const request = site.http.request;
+    site.http.request = async (method, path, kind, init) => {
+      if (method === "POST") onDisk = await readFile(signInFile(), "utf8").catch(() => null);
+      return request(method, path, kind, init);
+    };
+    const { account } = await make(site);
+    await account.userMapData(1100, REFERER);
+
+    expect(JSON.parse(onDisk ?? "null")).toEqual({ lastSignInAt: T0 });
+    expect((await stat(signInFile())).mode & 0o777).toBe(0o600);
+    expectNoSecret(await readFile(signInFile(), "utf8"), [EMAIL, PASSWORD, TOKEN, SESSION, XSRF]);
+  });
+
+  it.each([
+    ["not JSON", "{ nope"],
+    ["without a time", "{}"],
+    ["dated in the future", JSON.stringify({ lastSignInAt: T0 + 30 * DAY })],
+  ])("a sign-in file that is %s holds sign-in off for an hour, no longer", async (_name, text) => {
+    await mkdir(stateDir, { recursive: true });
+    await writeFile(signInFile(), text);
+    const site = new Site();
+    const { account } = await make(site);
+
+    expect(await signInCause(account.userMapData(1100, REFERER))).toBe("blocked");
+    expect(site.calls).toHaveLength(0);
+    clock.t = T0 + HOUR;
+    site.signIn().on("GET", API, OK);
+    expect(await account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+  });
+});
+
+describe("MapGenieAccount: a block drops the saved session", () => {
+  it("a session rejected after sign-in leaves no cookies on disk", async () => {
+    await saveSession();
+    const site = new Site().on("GET", API, UNAUTHORIZED, UNAUTHORIZED).signIn();
+    const { account } = await make(site);
+
+    expect(await signInCause(account.userMapData(1100, REFERER))).toBe("rejected after sign-in");
+    expect(await exists(blockFile())).toBe(true);
+    expect(await exists(sessionFile())).toBe(false);
+  });
+
+  it("a failed sign-in removes the old session, so new credentials never send its cookies", async () => {
+    await saveSession();
+    const site = new Site()
+      .on("GET", API, UNAUTHORIZED)
+      .on("GET", "/login", LOGIN_GET)
+      .on("POST", "/login", TO_LOGIN);
+    const first = await make(site);
+    expect(await signInCause(first.account.userMapData(1100, REFERER))).toBe(
+      "wrong email or password",
+    );
+    expect(await exists(sessionFile())).toBe(false);
+
+    // Another password, an hour on: a sign-in comes first, and nothing carries the old cookies.
+    clock.t += HOUR;
+    site.signIn().on("GET", API, OK);
+    const changed = await make(site, { password: "an0ther-invented-passphrase" });
+    const before = site.calls.length;
+    expect(await changed.account.userMapData(1100, REFERER)).toEqual(USER_DATA);
+    const after = site.calls.slice(before);
+    expect(after.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /login",
+      "POST /login",
+      `GET ${API}`,
+    ]);
+    for (const call of after) {
+      expect(call.headers.Cookie ?? "").not.toContain(OLD_SESSION);
+      expect(call.headers.Cookie ?? "").not.toContain(OLD_XSRF);
+    }
+  });
+});
+
+describe("redactingLog", () => {
+  it("redacts the line and every string value, leaves numbers, and is idempotent", () => {
+    const redactor = new Redactor();
+    redactor.remember(EMAIL, TOKEN);
+    const sink = vi.fn();
+    const once = redactingLog(redactor, sink);
+    const twice = redactingLog(redactor, once);
+
+    twice(`line with ${TOKEN}`, { game: "example-quest", note: `for ${EMAIL}`, maps: 3 });
+    twice(`plain ${EMAIL}`);
+    once(`line with ${TOKEN}`, { game: "example-quest", note: `for ${EMAIL}`, maps: 3 });
+
+    const first = [
+      "line with [redacted]",
+      { game: "example-quest", note: "for [redacted]", maps: 3 },
+    ];
+    expect(sink.mock.calls).toEqual([first, ["plain [redacted]"], first]);
   });
 });
 
@@ -964,7 +1207,8 @@ describe("MapGenieAccount: secrets", () => {
     clock.t += DAY;
     site.signIn().on("GET", API, OK);
     await read();
-    // A rejected session, signed in again.
+    // A rejected session, signed in again (an hour on: no two sign-ins come closer).
+    clock.t += HOUR;
     site.on("GET", API, UNAUTHORIZED, OK).signIn();
     await read();
     // A reply that is no use, a network failure, and a session cookie that changes.
@@ -981,6 +1225,7 @@ describe("MapGenieAccount: secrets", () => {
     await read();
     await read();
     // Rejected, signed in, rejected again: blocked.
+    clock.t += HOUR;
     site
       .on("GET", API, { status: 200, text: `<html>${EMAIL} ${PASSWORD} ${XSRF}</html>` }, TO_LOGIN)
       .signIn();

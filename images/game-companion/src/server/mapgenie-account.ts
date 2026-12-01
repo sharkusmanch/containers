@@ -13,7 +13,10 @@ import { CHALLENGE, MapGenieShapeError, loginToken } from "./mapgenie-parse.js";
 
 const SESSION_FILE = "session.json";
 const BLOCK_FILE = "signin-block.json";
+const SIGNIN_FILE = "signin.json";
 const SIGNIN_BLOCK_MS = 86_400_000;
+/** The least time between the starts of two sign-ins, whatever became of the first. */
+const SIGNIN_FLOOR_MS = 3_600_000;
 const LOGIN_PATH = "/login";
 const REDACTED = "[redacted]";
 /** Shorter values are left alone: blanking them would shred ordinary text. */
@@ -121,6 +124,27 @@ export class Redactor {
   }
 }
 
+export type LogSink = (line: string, extra?: Record<string, string | number>) => void;
+
+/**
+ * A log function that passes the line and every string value of `extra` through the redactor
+ * before the sink sees them. Redacting what is already redacted changes nothing, so a line may
+ * pass through two of these.
+ */
+export function redactingLog(redactor: Redactor, sink: LogSink): LogSink {
+  return (line, extra) => {
+    if (extra === undefined) {
+      sink(redactor.redact(line));
+      return;
+    }
+    const safe: Record<string, string | number> = {};
+    for (const [key, value] of Object.entries(extra)) {
+      safe[key] = typeof value === "string" ? redactor.redact(value) : value;
+    }
+    sink(redactor.redact(line), safe);
+  };
+}
+
 export type SignInCause =
   | "blocked"
   | "wrong email or password"
@@ -200,6 +224,11 @@ function sessionRejected(reply: HttpReply): boolean {
  * salted scrypt fingerprint of the credentials that failed. No reply at all (the network, a
  * timeout) does not block.
  *
+ * Apart from that block, no two sign-ins are sent within an hour: `signin.json` holds when the
+ * last one's credentials went out, whether or not an answer came. So a session that Map Genie
+ * accepts and then rejects, or a sign-in that times out, costs one sign-in an hour and not one
+ * every poll. A sign-in refused for that reason counts as blocked until the hour is over.
+ *
  * Errors and log lines carry fixed text only: never a reply, a header, a cookie or a credential.
  */
 export class MapGenieAccount {
@@ -209,9 +238,11 @@ export class MapGenieAccount {
   private readonly dir: string;
   private readonly sessionFile: string;
   private readonly blockFile: string;
+  private readonly signInFile: string;
   private readonly redactor: Redactor;
   private readonly now: () => number;
-  private readonly sink: (line: string, extra?: Record<string, string | number>) => void;
+  /** Every line and value goes through the redactor on its way out. */
+  private readonly log: LogSink;
 
   private readonly jar = new Map<string, string>();
   /** The jar differs from `session.json`. */
@@ -221,6 +252,10 @@ export class MapGenieAccount {
    * use: the fingerprint is compared once, in `load()`, so `signInBlocked()` only reads a clock.
    */
   private blockedAt: number | null = null;
+  /** When the last sign-in's credentials were sent, answered or not; null before any. */
+  private lastSignInAt: number | null = null;
+  /** A sign-in was refused for coming within the hour of the last: cleared by the next one sent. */
+  private floorHit = false;
   /** Reads run strictly one at a time, so two of them cannot both sign in. */
   private queue: Promise<void> = Promise.resolve();
   private tempSeq = 0;
@@ -232,9 +267,10 @@ export class MapGenieAccount {
     this.dir = opts.stateDir;
     this.sessionFile = join(opts.stateDir, SESSION_FILE);
     this.blockFile = join(opts.stateDir, BLOCK_FILE);
+    this.signInFile = join(opts.stateDir, SIGNIN_FILE);
     this.redactor = opts.redactor;
     this.now = opts.now ?? Date.now;
-    this.sink = opts.log ?? (() => undefined);
+    this.log = redactingLog(opts.redactor, opts.log ?? (() => undefined));
     this.redactor.remember(opts.email, opts.password);
   }
 
@@ -242,11 +278,21 @@ export class MapGenieAccount {
   async load(): Promise<void> {
     await this.loadSession();
     await this.loadBlock();
+    await this.loadSignIn();
   }
 
-  /** Whether a failed sign-in with these credentials still holds off the next. */
+  /**
+   * Whether sign-in is held off: by a failed one with these credentials, for a day, or by one
+   * that was refused for coming within the hour of the last, until that hour is over.
+   */
   signInBlocked(): boolean {
-    return this.blockedAt !== null && this.now() < this.blockedAt + SIGNIN_BLOCK_MS;
+    if (this.blockedAt !== null && this.now() < this.blockedAt + SIGNIN_BLOCK_MS) return true;
+    return this.floorHit && this.withinFloor();
+  }
+
+  /** Whether the last sign-in was sent less than an hour ago. */
+  private withinFloor(): boolean {
+    return this.lastSignInAt !== null && this.now() < this.lastSignInAt + SIGNIN_FLOOR_MS;
   }
 
   /**
@@ -347,6 +393,13 @@ export class MapGenieAccount {
     // Nothing would be sent, so nothing failed: no sign-in block, and the jar is left as it is.
     // (A challenge thrown further down comes from a reply, and does block.)
     if (this.http.challengeBlocked()) throw new MapGenieBlocked("challenge");
+    // One sign-in an hour at most, however the last one ended. Nothing is sent, the jar is left
+    // as it is, and reads are refused before any request until the hour is over.
+    if (this.withinFloor()) {
+      if (!this.floorHit) this.log("mapgenie sign-in held off: one was sent within the hour");
+      this.floorHit = true;
+      throw new MapGenieSignInError("blocked");
+    }
     // A fresh sign-in: no stale session or remember cookie goes with it.
     this.jar.clear();
     this.dirty = true;
@@ -404,6 +457,8 @@ export class MapGenieAccount {
       Referer: BASE_URL + LOGIN_PATH,
     };
     if (this.jar.size > 0) headers.Cookie = this.cookieHeader();
+    // Noted before the credentials go out: a crash or a timeout must not make the next one early.
+    await this.noteSignIn();
     const reply = await this.http.request("POST", LOGIN_PATH, "login", { headers, body });
     this.absorb(reply.headers);
     if (!signedIn(reply)) return failureCause(reply, true);
@@ -427,7 +482,48 @@ export class MapGenieAccount {
     this.jar.clear();
     this.dirty = false;
     this.log("mapgenie sign-in failed", { cause });
+    // The saved cookies go too: after a change of credentials they must not be tried, and with
+    // another email they would read the old account.
+    try {
+      await rm(this.sessionFile, { force: true });
+    } catch {
+      this.log("mapgenie session removal failed");
+    }
     await this.writeBlock(this.blockedAt, cause);
+  }
+
+  /** Records that a sign-in is being sent now. Never rejects: memory holds it until a restart. */
+  private async noteSignIn(): Promise<void> {
+    this.lastSignInAt = this.now();
+    this.floorHit = false;
+    try {
+      await this.writePrivate(this.signInFile, { lastSignInAt: this.lastSignInAt });
+    } catch {
+      this.log("mapgenie sign-in time write failed");
+    }
+  }
+
+  /**
+   * Reads `signin.json`. A file that is there but cannot be used may have held a recent time,
+   * and a time not yet reached cannot be when a sign-in was sent: the hour starts now for both.
+   */
+  private async loadSignIn(): Promise<void> {
+    let raw: string;
+    try {
+      raw = await readFile(this.signInFile, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") this.lastSignInAt = this.now();
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    const at = isRec(parsed) ? parsed.lastSignInAt : null;
+    const now = this.now();
+    this.lastSignInAt = typeof at === "number" && Number.isFinite(at) ? Math.min(at, now) : now;
   }
 
   private async fingerprint(salt: string): Promise<string> {
@@ -595,18 +691,5 @@ export class MapGenieAccount {
       await rm(temp, { force: true }).catch(() => undefined);
       throw err;
     }
-  }
-
-  /** Every line and value goes through the redactor on its way out. */
-  private log(line: string, extra?: Record<string, string | number>): void {
-    if (extra === undefined) {
-      this.sink(this.redactor.redact(line));
-      return;
-    }
-    const safe: Record<string, string | number> = {};
-    for (const [key, value] of Object.entries(extra)) {
-      safe[key] = typeof value === "string" ? this.redactor.redact(value) : value;
-    }
-    this.sink(this.redactor.redact(line), safe);
   }
 }

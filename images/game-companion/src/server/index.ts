@@ -10,7 +10,7 @@ import { GuideIndex } from "./guide-index.js";
 import { GuidePageService } from "./guide-pages.js";
 import { LabelService } from "./labels.js";
 import { LastPlayedStore } from "./last-played.js";
-import { MapGenieAccount, Redactor } from "./mapgenie-account.js";
+import { MapGenieAccount, Redactor, redactingLog } from "./mapgenie-account.js";
 import { MapGenieHttp } from "./mapgenie-http.js";
 import { renderMapGenieMetrics } from "./mapgenie-metrics.js";
 import { MapGenieProgress } from "./mapgenie-progress.js";
@@ -115,9 +115,8 @@ await labels.load();
 async function startMapGenie(email: string, password: string) {
   const redactor = new Redactor();
   redactor.remember(email, password);
-  // Every Map Genie log line goes through the redactor; the extras are counts, slugs and the like.
-  const mgLog = (line: string, extra?: Record<string, string | number>): void =>
-    log(redactor.redact(line), extra);
+  // Every Map Genie log line goes through the redactor, and so does every string value with it.
+  const mgLog = redactingLog(redactor, log);
   const stateDir = join(config.xboxStateDir, "mapgenie");
   const http = new MapGenieHttp({
     stateDir,
