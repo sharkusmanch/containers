@@ -322,7 +322,14 @@ export class MapGenieProgress {
 
     /** Hub → its pages' texts, so two slugs of one hub ask once per tick. */
     const texts = new Map<string, Promise<string[]>>();
-    for (const [slug, s] of due) await this.read(slug, s, texts);
+    let first = true;
+    for (const [slug, s] of due) {
+      // An earlier read took time, and play may have stopped or started in it. A slug whose
+      // part in play changed is left to the next tick, which ends or starts its session first.
+      if (!first && this.currentSlugs().has(slug) !== current.has(slug)) continue;
+      first = false;
+      await this.read(slug, s, texts);
+    }
   }
 
   /** The maps the guide lists for the slug; none leaves the choice to the reader's sitemap. */
@@ -348,6 +355,13 @@ export class MapGenieProgress {
     s: SlugState,
     texts: Map<string, Promise<string[]>>,
   ): Promise<void> {
+    // A final read after a restart, of a game never read: with no hub and no maps to name, the
+    // reader would take the sitemap's, DLC maps and all. It is dropped, and nothing is asked.
+    if (!this.hubOf.has(slug) && s.maps.length === 0) {
+      s.finalDueAt = null;
+      await this.save();
+      return;
+    }
     // Saved before anything is asked: a crash mid-read must not make the next start read early,
     // and a final read is owed once whether or not it works.
     s.lastAttemptAt = this.now();

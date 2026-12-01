@@ -744,6 +744,130 @@ describe("MapGenieProgress", () => {
     });
   });
 
+  describe("across a restart", () => {
+    type Saved = { games: Record<string, Record<string, unknown>> };
+    const saved = async (): Promise<Saved> =>
+      JSON.parse(await readFile(join(dir, "progress.json"), "utf8")) as Saved;
+
+    it("a failed read still holds the next one off for the interval", async () => {
+      const h = setup({ dir });
+      play(h, QUEST_STEAM);
+      h.fail.set("example-quest", new MapGenieHttpError(503));
+      await h.tickAt(0);
+      expect(h.times("example-quest")).toEqual([0]);
+
+      h.clock.t = T0 + 60_000;
+      await h.restart();
+      h.fail.clear();
+      await h.run(60_000, 270_000);
+      await h.tickAt(299_999);
+      expect(h.times("example-quest")).toEqual([0]);
+      await h.tickAt(300_000);
+      expect(h.times("example-quest")).toEqual([0, 300_000]);
+    });
+
+    it("the attempt is on disk before anything is asked of Map Genie", async () => {
+      let release: ((maps: string[]) => void) | null = null;
+      const h = setup({
+        dir,
+        mapsFor: () => new Promise<string[]>((resolve) => (release = resolve)),
+      });
+      play(h, QUEST_STEAM);
+      const first = h.svc.tick();
+      await vi.waitFor(() => expect(release).not.toBeNull());
+      expect((await saved()).games["example-quest"]).toMatchObject({
+        lastAttemptAt: T0,
+        lastReadAt: null,
+        sessionActive: true,
+      });
+      (release as unknown as (maps: string[]) => void)(["town"]);
+      await first;
+    });
+
+    it("after play stopped, the one final read still comes at its time", async () => {
+      const h = setup({ dir });
+      h.found.set("example-quest", 10);
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      stop(h);
+      // The ending is saved here: the final read is due 180 s on, at 450000.
+      await h.tickAt(270_000);
+      expect((await saved()).games["example-quest"]).toMatchObject({
+        sessionActive: false,
+        finalDueAt: T0 + 450_000,
+      });
+
+      h.clock.t = T0 + 420_000;
+      await h.restart();
+      h.found.set("example-quest", 12);
+      await h.tickAt(420_000);
+      await h.tickAt(449_999);
+      expect(h.times("example-quest")).toEqual([0]);
+      await h.tickAt(450_000);
+      expect(h.times("example-quest")).toEqual([0, 450_000]);
+      await h.run(480_000, 3 * HOUR);
+      expect(h.times("example-quest")).toEqual([0, 450_000]);
+      expect(h.game("example-quest")).toMatchObject({ sessionActive: false, sessionFound: 2 });
+    });
+
+    it("playing again before the final read resumes the session", async () => {
+      const h = setup({ dir });
+      h.found.set("example-quest", 10);
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      stop(h);
+      await h.tickAt(TICK);
+
+      h.clock.t = T0 + 60_000;
+      await h.restart();
+      h.found.set("example-quest", 14);
+      play(h, QUEST_STEAM);
+      await h.tickAt(60_000);
+      expect(h.game("example-quest")).toMatchObject({ sessionActive: true, sessionFound: 0 });
+      expect((await saved()).games["example-quest"]).toMatchObject({
+        sessionActive: true,
+        baseline: 10,
+        finalDueAt: null,
+      });
+      await h.run(90_000, 270_000);
+      await h.tickAt(299_999);
+      expect(h.times("example-quest")).toEqual([0]);
+      await h.tickAt(300_000);
+      expect(h.times("example-quest")).toEqual([0, 300_000]);
+      expect(h.game("example-quest")?.sessionFound).toBe(4);
+    });
+  });
+
+  it("play stopping during one slug's read leaves the next to its final read", async () => {
+    const flip = { on: false };
+    const h: Harness = setup({
+      dir,
+      mapsFor: (slug, guideMaps) => {
+        if (flip.on && slug === "pack-one") stop(h);
+        return Promise.resolve(guideMaps);
+      },
+    });
+    play(h, PACK);
+    await h.tickAt(0);
+    flip.on = true;
+    await h.tickAt(300_000);
+    // pack-one was read while it was played; by pack-two's turn nothing was.
+    expect(h.calls.map((c) => [c.slug, c.at])).toEqual([
+      ["pack-one", 0],
+      ["pack-two", 0],
+      ["pack-one", 300_000],
+    ]);
+    flip.on = false;
+    // Both end at 330000: final reads due at 510000, pack-one's held to its interval.
+    await h.run(330_000, 480_000);
+    await h.tickAt(509_999);
+    expect(h.times("pack-two")).toEqual([0]);
+    expect(h.game("pack-two")?.sessionActive).toBe(false);
+    await h.run(510_000, 3 * HOUR);
+    expect(h.times("pack-two")).toEqual([0, 510_000]);
+    expect(h.times("pack-one")).toEqual([0, 300_000, 600_000]);
+  });
+
   it("keeps values across a restart", async () => {
     const h = setup({ dir });
     h.found.set("pack-one", 4);
@@ -977,6 +1101,33 @@ describe("MapGenieProgress", () => {
         if (line === "" || line.startsWith("#")) continue;
         expect(line).toMatch(/^[a-z_]+(?:\{.*\})? -?\d+$/);
       }
+    });
+
+    it("a final read with no hub and no stored maps is dropped, not read from the sitemap", async () => {
+      const never = state({ sessionActive: true, title: null, lastReadAt: null, maps: [] });
+      await write(JSON.stringify({ games: { "example-quest": never } }));
+      const asked: string[] = [];
+      const h = setup({
+        dir,
+        sitemap: { "example-quest": ["town", "caves", "isle"] },
+        mapsFor: (slug) => {
+          asked.push(slug);
+          return Promise.resolve(["town", "caves", "isle"]);
+        },
+      });
+      await h.svc.load();
+      await h.run(0, HOUR);
+      expect(asked).toEqual([]);
+      expect(h.calls).toEqual([]);
+      expect(h.logs).toEqual([]);
+      expect(h.game("example-quest")).toMatchObject({ sessionActive: false, lastReadAt: null });
+      const file = JSON.parse(await readFile(join(dir, "progress.json"), "utf8")) as {
+        games: Record<string, Record<string, unknown>>;
+      };
+      expect(file.games["example-quest"]).toMatchObject({
+        finalDueAt: null,
+        lastAttemptAt: T0 - 60_000,
+      });
     });
 
     it("a loaded session that is no longer played gets its final read", async () => {
