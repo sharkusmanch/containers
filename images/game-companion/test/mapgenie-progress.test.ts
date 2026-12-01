@@ -99,6 +99,9 @@ const progress = (maps: string[], found: number): MapProgress[] =>
     mismatches: 0,
   }));
 
+const pagesOf = (texts: string[]): PageText[] =>
+  texts.map((text, i) => ({ id: `p${i}`, title: `Page ${i}`, url: "/doc/x", text }));
+
 interface Call {
   slug: string;
   at: number;
@@ -117,8 +120,8 @@ interface Harness {
   fail: Map<string, Error>;
   logs: { line: string; extra?: Record<string, string | number> }[];
   health: { signin: boolean; challenge: boolean; budget: boolean };
-  /** Whether the guide index has been built. */
-  index: { built: boolean };
+  /** Whether the guide index has been built, and whether its lookups throw. */
+  index: { built: boolean; broken: boolean };
   /** Ticks every 30 s from `from` to `to` inclusive, as offsets from T0. */
   run(from: number, to: number): Promise<void>;
   tickAt(offset: number): Promise<void>;
@@ -126,6 +129,8 @@ interface Harness {
   game(slug: string): ReturnType<MapGenieProgress["snapshot"]>["games"][number] | undefined;
   /** A second instance over the same state dir, clock and fakes. */
   restart(): Promise<MapGenieProgress>;
+  /** Tells the service the page service loaded the hub's pages. */
+  loaded(hub: FakeHub, complete?: boolean): void;
 }
 
 interface Setup {
@@ -155,7 +160,7 @@ function setup(opts: Setup): Harness {
   const fail = new Map<string, Error>();
   const logs: Harness["logs"] = [];
   const health = { signin: false, challenge: false, budget: false };
-  const index = { built: true };
+  const index = { built: true, broken: false };
   const given = new Map<string, string[]>();
 
   const make = (): MapGenieProgress =>
@@ -167,7 +172,14 @@ function setup(opts: Setup): Harness {
       index: {
         available: () => index.built,
         lookup: (source, id) => (hubs[`${source}:${id}`] ?? []).map(guideHub),
-        mapGenieSlugs: (hubId) => [...(all.find((h) => h.hubId === hubId)?.slugs ?? [])],
+        mapGenieSlugs: (hubId) => {
+          if (index.broken) throw new Error("index broke");
+          return [...(all.find((h) => h.hubId === hubId)?.slugs ?? [])];
+        },
+        tree: (hubId) => {
+          const hub = all.find((h) => h.hubId === hubId);
+          return hub ? { hub: guideHub(hub), pages: [] } : null;
+        },
       },
       pages: {
         guideTexts:
@@ -241,6 +253,9 @@ function setup(opts: Setup): Harness {
     },
     times: (slug) => calls.filter((c) => c.slug === slug).map((c) => c.at),
     game: (slug) => h.svc.snapshot().games.find((g) => g.game === slug),
+    loaded(hub, complete = true) {
+      h.svc.guideLoaded(hub.hubId, pagesOf(hub.texts ?? []), complete);
+    },
     async restart() {
       h.svc = make();
       await h.svc.load();
@@ -742,7 +757,12 @@ describe("MapGenieProgress", () => {
             throw new Error("detector broke");
           },
         },
-        index: { available: () => true, lookup: () => [], mapGenieSlugs: () => [] },
+        index: {
+          available: () => true,
+          lookup: () => [],
+          mapGenieSlugs: () => [],
+          tree: () => null,
+        },
         pages: { guideTexts: () => Promise.resolve(null) },
         reader: {
           mapsFor: () => Promise.resolve([]),
@@ -1036,6 +1056,177 @@ describe("MapGenieProgress", () => {
     expect(h.game("example-quest")?.guide).toBe("Example Quest Guide");
   });
 
+  describe("needs", () => {
+    const table = (...rows: string[]): string =>
+      [
+        "# Collectibles",
+        "",
+        "## Filters for Achievements",
+        "",
+        "| Achievement | Needs | Map Genie filter | On the map |",
+        "|---|---|---|---|",
+        ...rows,
+      ].join("\n");
+    const CHESTS = "| Chest Raider | 50 of the 80 chests | Chests | 80 ✓ |";
+    const RELICS = "| 100%: Relic Sets | 2 complete relic sets | Relics | 4 |";
+    const NOT_ON_MAP = "| Cartographer | Every region | None | n/a: no filter |";
+    const withTable = (hub: FakeHub, ...rows: string[]): FakeHub => ({
+      ...hub,
+      texts: [...(hub.texts ?? []), table(...rows)],
+    });
+    const QUEST_NEEDS = withTable(QUEST_HUB, CHESTS, RELICS, NOT_ON_MAP);
+    const chests = (need: number | null = 50) => ({
+      achievement: "Chest Raider",
+      scope: "achievement",
+      needs: need === 60 ? "60 of the 80 chests" : "50 of the 80 chests",
+      need,
+      filters: [
+        { map: "caves", group: "Loot", filter: "Chests" },
+        { map: "town", group: "Loot", filter: "Chests" },
+      ],
+    });
+    const relics = {
+      achievement: "Relic Sets",
+      scope: "100%",
+      needs: "2 complete relic sets",
+      need: null,
+      filters: [
+        { map: "caves", group: "Loot", filter: "Relics" },
+        { map: "town", group: "Loot", filter: "Relics" },
+      ],
+    };
+
+    it("reads a guide's table when its pages load, without asking Map Genie", async () => {
+      const h = setup({ dir, hubs: { "steam:4100": [QUEST_NEEDS] } });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      expect(h.game("example-quest")?.needs).toEqual([]);
+      h.loaded(QUEST_NEEDS);
+      expect(h.calls).toHaveLength(1);
+      expect(h.game("example-quest")?.needs).toEqual([chests(), relics]);
+      // The metrics carry the rows.
+      const text = renderMapGenieMetrics(h.svc.snapshot());
+      expect(text).toContain(
+        'game_companion_mapgenie_need{game="example-quest",guide="Example Quest Guide",achievement="Chest Raider",scope="achievement"} 50\n',
+      );
+      expect(text).toContain(
+        'game_companion_mapgenie_need_info{game="example-quest",achievement="Relic Sets",scope="100%",needs="2 complete relic sets"} 1\n',
+      );
+    });
+
+    it("takes a table loaded before the session started", async () => {
+      const h = setup({ dir, hubs: { "steam:4100": [QUEST_NEEDS] } });
+      h.loaded(QUEST_NEEDS);
+      expect(h.svc.snapshot().games).toEqual([]);
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      expect(h.game("example-quest")?.needs).toEqual([chests(), relics]);
+    });
+
+    it("is re-read on each load, and kept when a load is missing a page", async () => {
+      const h = setup({ dir, hubs: { "steam:4100": [QUEST_NEEDS] } });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      h.loaded(QUEST_NEEDS);
+      const edited = withTable(QUEST_HUB, CHESTS.replace("50 of", "60 of"));
+      h.loaded(edited, false);
+      expect(h.game("example-quest")?.needs).toEqual([chests(), relics]);
+      h.loaded(edited);
+      expect(h.game("example-quest")?.needs).toEqual([chests(60)]);
+    });
+
+    it("has no rows without the table, and logs that once per change", async () => {
+      const h = setup({ dir, hubs: { "steam:4100": [QUEST_NEEDS] } });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      h.loaded(QUEST_HUB);
+      h.loaded(QUEST_HUB);
+      expect(h.game("example-quest")?.needs).toEqual([]);
+      const noTable: FakeHub = { ...QUEST_HUB, texts: ["## Filters for Achievements\n\nSoon."] };
+      h.loaded(noTable);
+      h.loaded(noTable);
+      h.loaded(QUEST_NEEDS);
+      expect(h.game("example-quest")?.needs).toHaveLength(2);
+      h.loaded(QUEST_HUB);
+      expect(h.game("example-quest")?.needs).toEqual([]);
+      const line = "mapgenie needs unavailable";
+      expect(h.logs).toEqual([
+        { line, extra: { game: "example-quest", reason: "page" } },
+        { line, extra: { game: "example-quest", reason: "table" } },
+        { line, extra: { game: "example-quest", reason: "page" } },
+      ]);
+    });
+
+    it("keeps the rows across a restart", async () => {
+      const h = setup({ dir, hubs: { "steam:4100": [QUEST_NEEDS] } });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      stop(h);
+      await h.tickAt(TICK);
+      h.loaded(QUEST_NEEDS);
+      // Written by the next tick, though nothing else changed.
+      await h.tickAt(2 * TICK);
+      await h.restart();
+      expect(h.game("example-quest")?.needs).toEqual([chests(), relics]);
+    });
+
+    it("takes the rows only from the guide the game was played through", async () => {
+      const other: FakeHub = withTable(
+        { ...QUEST_HUB, hubId: "hub-other", title: "Another Guide" },
+        "| Other | 9 of 9 | Chests | 80 |",
+      );
+      const h = setup({ dir, hubs: { "steam:4100": [QUEST_NEEDS], "steam:4200": [other] } });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      h.loaded(other);
+      expect(h.game("example-quest")?.needs).toEqual([]);
+      h.loaded(QUEST_NEEDS);
+      expect(h.game("example-quest")?.needs).toHaveLength(2);
+      // After a restart the game's guide title decides.
+      stop(h);
+      await h.tickAt(TICK);
+      await h.restart();
+      h.loaded(other);
+      expect(h.game("example-quest")?.needs).toHaveLength(2);
+      h.loaded(withTable(QUEST_HUB, CHESTS));
+      expect(h.game("example-quest")?.needs).toEqual([chests()]);
+    });
+
+    it("gives each game of a guide with several only the rows it can count", async () => {
+      const pack = withTable(PACK_HUB, CHESTS, "| Gem Hunter | 5 gems | Gems | 5 |", NOT_ON_MAP);
+      const h = setup({ dir, hubs: { "steam:4700": [pack] } });
+      play(h, PACK);
+      await h.tickAt(0);
+      await h.tickAt(60_000);
+      h.loaded(pack);
+      for (const slug of ["pack-one", "pack-two"]) {
+        expect(h.game(slug)?.needs.map((n) => n.achievement)).toEqual(["Chest Raider"]);
+      }
+      expect(h.game("pack-one")?.needs[0]?.filters).toEqual([
+        { map: "field", group: "Loot", filter: "Chests" },
+      ]);
+    });
+
+    it("never throws from a load, and logs a failure", async () => {
+      const h = setup({ dir, hubs: { "steam:4100": [QUEST_NEEDS] } });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      h.index.broken = true;
+      expect(() => h.loaded(QUEST_NEEDS)).not.toThrow();
+      expect(h.logs).toEqual([{ line: "mapgenie needs failed" }]);
+      expect(h.game("example-quest")?.needs).toEqual([]);
+    });
+
+    it("ignores a load of a guide with no Map Genie game", async () => {
+      const h = setup({ dir });
+      h.loaded(withTable(PLAIN_HUB, CHESTS));
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      expect(h.game("example-quest")?.needs).toEqual([]);
+      expect(h.logs).toEqual([]);
+    });
+  });
+
   it("snapshot carries the health flags", async () => {
     const h = setup({ dir });
     expect(h.svc.snapshot()).toEqual({
@@ -1136,6 +1327,51 @@ describe("MapGenieProgress", () => {
       expect(h.calls.map((c) => c.guideMaps)).toEqual(kept === null ? [] : [kept]);
     });
 
+    it("keeps the stored rows, and drops rows of the wrong shape", async () => {
+      const good = {
+        achievement: "Chest Raider",
+        scope: "achievement",
+        needs: "50 of the 80 chests",
+        count: 50,
+        filterCell: "Chests",
+      };
+      const needs: unknown[] = [
+        good,
+        { ...good, achievement: "Hundred", scope: "100%", count: null },
+        { ...good, achievement: "" },
+        { ...good, achievement: "Bad scope", scope: "all" },
+        { ...good, achievement: "Half", count: 1.5 },
+        { ...good, achievement: "Zero", count: 0 },
+        { ...good, achievement: "Text count", count: "50" },
+        { ...good, achievement: "No cell", filterCell: undefined },
+        { ...good, achievement: "Number needs", needs: 5 },
+        "not a row",
+        null,
+      ];
+      await write(
+        JSON.stringify({
+          games: {
+            "example-quest": state({ needs, needsShared: false }),
+            "no-needs": state(),
+            "needs-not-list": state({ needs: "rows", needsShared: "yes" }),
+          },
+        }),
+      );
+      const h = setup({ dir });
+      await h.svc.load();
+      expect(slugs(h)).toEqual(["example-quest", "no-needs", "needs-not-list"]);
+      expect(h.game("example-quest")?.needs.map((n) => [n.achievement, n.scope, n.need])).toEqual([
+        ["Chest Raider", "achievement", null],
+        ["Hundred", "100%", null],
+      ]);
+      expect(h.game("example-quest")?.needs[0]?.filters).toEqual([
+        { map: "town", group: "Loot", filter: "Chests" },
+      ]);
+      expect(h.game("no-needs")?.needs).toEqual([]);
+      expect(h.game("needs-not-list")?.needs).toEqual([]);
+      expect(h.logs).toEqual([]);
+    });
+
     it("starts fresh from a file it cannot read", async () => {
       await mkdir(join(dir, "progress.json"), { recursive: true });
       const h = setup({ dir });
@@ -1182,6 +1418,7 @@ describe("MapGenieProgress", () => {
         lastReadAt: T0 - 60_000,
         sessionActive: false,
         sessionFound: 2,
+        needs: [],
       });
       expect(h.logs).toEqual([]);
     });

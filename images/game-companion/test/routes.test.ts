@@ -503,6 +503,7 @@ describe("routes", () => {
         available: vi.fn(() => true),
         lookup: vi.fn(),
         mapGenieSlugs: vi.fn(() => ["example-quest"]),
+        tree: vi.fn(),
       };
       const service = new MapGenieProgress({
         detector,

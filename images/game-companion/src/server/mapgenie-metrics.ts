@@ -1,3 +1,4 @@
+import type { MapGenieNeedView } from "../shared/types.js";
 import type { RequestKind, RequestResult } from "./mapgenie-http.js";
 import type { MapProgress } from "./mapgenie-parse.js";
 
@@ -10,6 +11,8 @@ export interface GameSnapshot {
   lastReadAt: number | null;
   sessionActive: boolean;
   sessionFound: number;
+  /** The guide's Filters for Achievements rows against the last read; empty with none. */
+  needs: MapGenieNeedView[];
 }
 
 export interface MapGenieSnapshot {
@@ -108,6 +111,13 @@ export function renderMapGenieMetrics(s: MapGenieSnapshot | null): string {
     filters.map((f) => ({ labels: rowLabels(f), value: value(f) }));
   const perGame = (value: (g: GameSnapshot) => number): Sample[] =>
     games.map((g) => ({ labels: [["game", g.game]], value: value(g) }));
+  // In the table's order within a game: the rows are the guide's, not sorted by name.
+  const needs = games.flatMap((g) => g.needs.map((n) => ({ g, n })));
+  const rowOf = (g: GameSnapshot, n: MapGenieNeedView): Labels => [
+    ["game", g.game],
+    ["achievement", n.achievement],
+    ["scope", n.scope],
+  ];
 
   const counts = new Map<string, number>();
   for (const r of s.requests) {
@@ -165,6 +175,43 @@ export function renderMapGenieMetrics(s: MapGenieSnapshot | null): string {
       "gauge",
       "Locations in a filter that the map does not publish.",
       withheld.map((w) => ({ labels: rowLabels(w), value: w.count })),
+    ) +
+    family(
+      "need",
+      "gauge",
+      "The count an achievement needs, for a guide row that is a plain count of its markers.",
+      needs.flatMap(({ g, n }) =>
+        n.need === null
+          ? []
+          : [
+              {
+                labels: [
+                  ["game", g.game],
+                  ["guide", g.guide ?? ""],
+                  ["achievement", n.achievement],
+                  ["scope", n.scope],
+                ],
+                value: n.need,
+              },
+            ],
+      ),
+    ) +
+    family(
+      "need_filter",
+      "gauge",
+      "Always 1; a filter on a map whose found locations count toward a guide row.",
+      needs.flatMap(({ g, n }) =>
+        n.filters.map((f) => ({
+          labels: [...rowOf(g, n), ["map", f.map], ["group", f.group], ["filter", f.filter]],
+          value: 1,
+        })),
+      ),
+    ) +
+    family(
+      "need_info",
+      "gauge",
+      "Always 1; a guide row the map can count, with its Needs text.",
+      needs.map(({ g, n }) => ({ labels: [...rowOf(g, n), ["needs", n.needs]], value: 1 })),
     ) +
     family(
       "last_read_timestamp_seconds",

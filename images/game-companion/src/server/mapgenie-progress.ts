@@ -1,11 +1,19 @@
 import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { MapGenieNeedView } from "../shared/types.js";
 import type { Detector } from "./detector.js";
 import { parseGuideMaps, type GuideIndex } from "./guide-index.js";
-import type { GuidePageService } from "./guide-pages.js";
+import type { GuidePageService, PageText } from "./guide-pages.js";
 import { MapGenieSignInError, type MapGenieAccount } from "./mapgenie-account.js";
 import { MapGenieBlocked, MapGenieHttpError, type MapGenieHttp } from "./mapgenie-http.js";
 import type { GameSnapshot, MapGenieSnapshot } from "./mapgenie-metrics.js";
+import {
+  parseNeedsTable,
+  resolveNeeds,
+  type NeedRow,
+  type NeedScope,
+  type NeedsTable,
+} from "./mapgenie-needs.js";
 import {
   MapGenieShapeError,
   type FilterCount,
@@ -16,7 +24,7 @@ import type { MapGenieReader } from "./mapgenie-reader.js";
 
 export interface MapGenieProgressOptions {
   detector: Pick<Detector, "current">;
-  index: Pick<GuideIndex, "available" | "lookup" | "mapGenieSlugs">;
+  index: Pick<GuideIndex, "available" | "lookup" | "mapGenieSlugs" | "tree">;
   pages: Pick<GuidePageService, "guideTexts">;
   reader: Pick<MapGenieReader, "readGame" | "mapsFor">;
   http: Pick<MapGenieHttp, "counters" | "budgetExhausted" | "challengeBlocked">;
@@ -56,6 +64,19 @@ interface SlugState {
    * listed none, null before any such load.
    */
   guideMaps: string[] | null;
+  /**
+   * The rows of the guide's Filters for Achievements table at its last complete load; null
+   * before one, or when the guide has no such table.
+   */
+  needs: NeedRow[] | null;
+  /** The guide links several Map Genie games, so a row is this one's only if it names its filters. */
+  needsShared: boolean;
+}
+
+/** A guide's table as its last complete load read it, and whether it serves several games. */
+interface HubNeeds {
+  table: NeedsTable;
+  shared: boolean;
 }
 
 /** A hub's page texts, and whether they are all of its pages. */
@@ -103,6 +124,25 @@ function parseMap(v: unknown): MapProgress | null {
   };
 }
 
+const SCOPES: readonly NeedScope[] = ["achievement", "100%"];
+
+function parseNeedRow(v: unknown): NeedRow | null {
+  if (!isRec(v)) return null;
+  const { achievement, scope, needs, count, filterCell } = v;
+  if (typeof achievement !== "string" || achievement === "") return null;
+  if (!SCOPES.includes(scope as NeedScope) || typeof needs !== "string") return null;
+  if (count !== null && !(isInt(count) && count > 0)) return null;
+  if (typeof filterCell !== "string") return null;
+  return { achievement, scope: scope as NeedScope, needs, count, filterCell };
+}
+
+/** Stored rows, any of the wrong shape dropped; null when there is no list. */
+function parseNeedRows(v: unknown): NeedRow[] | null {
+  if (!Array.isArray(v)) return null;
+  const list: unknown[] = v;
+  return list.map(parseNeedRow).filter((r): r is NeedRow => r !== null);
+}
+
 /** A stored guide map list, or null when there is none or it is not a list of map slugs. */
 function parseGuideMapList(v: unknown): string[] | null {
   if (!Array.isArray(v)) return null;
@@ -134,6 +174,8 @@ function parseState(v: unknown): SlugState | null {
     sessionFound,
     finalDueAt,
     guideMaps: parseGuideMapList(v.guideMaps),
+    needs: parseNeedRows(v.needs),
+    needsShared: v.needsShared === true,
   };
 }
 
@@ -149,6 +191,8 @@ const fresh = (): SlugState => ({
   sessionFound: 0,
   finalDueAt: null,
   guideMaps: null,
+  needs: null,
+  needsShared: false,
 });
 
 /** Why a read failed, as one fixed word: nothing of the error's own text. */
@@ -183,6 +227,13 @@ export class MapGenieProgress {
   private readonly games = new Map<string, SlugState>();
   /** Slug → the hub it was last current through, for a final read's map list. */
   private readonly hubOf = new Map<string, string>();
+  /** Hub → its table at its last complete load, for a session that starts later. */
+  private readonly hubNeeds = new Map<string, HubNeeds>();
+  /** Slug → why its guide has no table, as last logged. */
+  private readonly needsReported = new Map<string, string>();
+  /** Rows changed since the state file was last written. */
+  private needsDirty = false;
+  private resolveFailed = false;
   private timer: NodeJS.Timeout | null = null;
   private busy = false;
   private writeFailing = false;
@@ -266,6 +317,7 @@ export class MapGenieProgress {
       lastReadAt: s.lastReadAt,
       sessionActive: indexed && s.sessionActive,
       sessionFound: s.sessionFound,
+      needs: this.needsOf(s),
     }));
     return {
       games,
@@ -274,6 +326,61 @@ export class MapGenieProgress {
       challengeBlocked: this.opts.http.challengeBlocked(),
       budgetExhausted: this.opts.http.budgetExhausted(),
     };
+  }
+
+  /**
+   * A load of a guide's pages, from the page service: its Filters for Achievements table is read
+   * again for each of its Map Genie games played through it. Only a load of all the hub's pages
+   * is believed, since the table may be on the page that is missing. Nothing is asked of Map
+   * Genie, and the rows are written to the state file by the next tick. Never throws.
+   */
+  guideLoaded(hubId: string, pages: readonly PageText[], complete: boolean): void {
+    if (!complete) return;
+    try {
+      const slugs = this.opts.index.mapGenieSlugs(hubId);
+      if (slugs.length === 0) return;
+      const needs: HubNeeds = {
+        table: parseNeedsTable(pages.map((p) => p.text)),
+        shared: slugs.length > 1,
+      };
+      this.hubNeeds.set(hubId, needs);
+      const title = this.opts.index.tree(hubId)?.hub.title ?? null;
+      for (const slug of slugs) {
+        const s = this.games.get(slug);
+        if (!s) continue;
+        // The hub it is played through; after a restart, the guide its session started from.
+        const through = this.hubOf.get(slug);
+        if (through === undefined ? s.guide !== title : through !== hubId) continue;
+        this.applyNeeds(slug, s, needs);
+      }
+    } catch {
+      this.log("mapgenie needs failed");
+    }
+  }
+
+  private applyNeeds(slug: string, s: SlugState, needs: HubNeeds): void {
+    s.needs = needs.table.ok ? needs.table.rows : null;
+    s.needsShared = needs.shared;
+    this.needsDirty = true;
+    const reason = needs.table.ok ? null : needs.table.reason;
+    if (reason === null) {
+      this.needsReported.delete(slug);
+    } else if (this.needsReported.get(slug) !== reason) {
+      this.needsReported.set(slug, reason);
+      this.log("mapgenie needs unavailable", { game: slug, reason });
+    }
+  }
+
+  /** The rows against the slug's last read. A failure costs only the rows, and is logged once. */
+  private needsOf(s: SlugState): MapGenieNeedView[] {
+    if (s.needs === null) return [];
+    try {
+      return resolveNeeds(s.needs, s.maps, s.needsShared);
+    } catch {
+      if (!this.resolveFailed) this.log("mapgenie needs failed");
+      this.resolveFailed = true;
+      return [];
+    }
   }
 
   private log(line: string, extra?: Record<string, string | number>): void {
@@ -336,8 +443,11 @@ export class MapGenieProgress {
       }
       s.sessionActive = true;
       changed = true;
+      // A table the guide's pages were loaded with before this session (the page was open).
+      const needs = this.hubNeeds.get(hub.hubId);
+      if (needs) this.applyNeeds(slug, s, needs);
     }
-    if (changed) await this.save();
+    if (changed || this.needsDirty) await this.save();
 
     const due = [...this.games].filter(([slug, s]) => {
       const next = s.lastAttemptAt === null ? -Infinity : s.lastAttemptAt + this.intervalOf(s);
@@ -434,6 +544,7 @@ export class MapGenieProgress {
   /** Replaces the state file. A failure is logged once and the state stays in memory. */
   private async save(): Promise<void> {
     const temp = `${this.file}.${process.pid}.${++this.tempSeq}.tmp`;
+    this.needsDirty = false;
     const body = JSON.stringify({ games: Object.fromEntries(this.games) }, null, 2);
     try {
       await mkdir(this.opts.stateDir, { recursive: true, mode: 0o700 });

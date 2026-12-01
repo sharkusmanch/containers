@@ -27,6 +27,7 @@ function game(over: Partial<GameSnapshot> = {}): GameSnapshot {
     lastReadAt: null,
     sessionActive: false,
     sessionFound: 0,
+    needs: [],
     ...over,
   };
 }
@@ -54,6 +55,9 @@ const FAMILIES = [
   "tracked",
   "in_preset",
   "withheld",
+  "need",
+  "need_filter",
+  "need_info",
   "last_read_timestamp_seconds",
   "session_active",
   "session_found",
@@ -133,6 +137,12 @@ describe("renderMapGenieMetrics", () => {
         `# HELP ${P}withheld Locations in a filter that the map does not publish.`,
         `# TYPE ${P}withheld gauge`,
         `${P}withheld{${w}} 25`,
+        `# HELP ${P}need The count an achievement needs, for a guide row that is a plain count of its markers.`,
+        `# TYPE ${P}need gauge`,
+        `# HELP ${P}need_filter Always 1; a filter on a map whose found locations count toward a guide row.`,
+        `# TYPE ${P}need_filter gauge`,
+        `# HELP ${P}need_info Always 1; a guide row the map can count, with its Needs text.`,
+        `# TYPE ${P}need_info gauge`,
         `# HELP ${P}last_read_timestamp_seconds Unix time of the last successful read of a game.`,
         `# TYPE ${P}last_read_timestamp_seconds gauge`,
         `${P}last_read_timestamp_seconds{game="example-quest"} 1800000123`,
@@ -384,11 +394,27 @@ describe("renderMapGenieMetrics", () => {
               },
             ],
             lastReadAt: 1_700_000_000_000,
+            needs: [
+              {
+                achievement: "Card Shark",
+                scope: "achievement",
+                needs: "2 of the 2 cards",
+                need: 2,
+                filters: [{ map: "old-town", group: "Collectibles", filter: "Trading Cards" }],
+              },
+            ],
           }),
         ],
       }),
     );
     const allowed = new Set(["game", "map", "group", "filter", "kind", "result"]);
+    // The guide's own words: the row's achievement, its scope and its Needs text.
+    const guideLabels: Record<string, string[]> = {
+      [`${P}game_info`]: ["title", "guide"],
+      [`${P}need`]: ["guide", "achievement", "scope"],
+      [`${P}need_filter`]: ["achievement", "scope"],
+      [`${P}need_info`]: ["achievement", "scope", "needs"],
+    };
     const lines = samples(text);
     expect(lines.length).toBeGreaterThan(20);
     for (const line of lines) {
@@ -398,7 +424,7 @@ describe("renderMapGenieMetrics", () => {
       for (const name of names) {
         const ok =
           allowed.has(name as string) ||
-          (m?.[1] === `${P}game_info` && (name === "title" || name === "guide"));
+          (guideLabels[m?.[1] as string] ?? []).includes(name as string);
         expect(ok, line).toBe(true);
       }
     }
@@ -420,5 +446,105 @@ describe("renderMapGenieMetrics", () => {
     ]);
     // A game without a title still has its other series.
     expect(text).toContain(`${P}session_active{game="no-title"} 0\n`);
+  });
+
+  describe("needs", () => {
+    const quest = game({
+      needs: [
+        {
+          achievement: "Card Shark",
+          scope: "achievement",
+          needs: "30 of the 40 cards",
+          need: 30,
+          filters: [
+            { map: "old-town", group: "Collectibles", filter: "Trading Cards" },
+            { map: "sea", group: "Collectibles", filter: "Trading Cards" },
+          ],
+        },
+        {
+          achievement: "Card Shark",
+          scope: "100%",
+          needs: "3 complete card sets",
+          need: null,
+          filters: [{ map: "old-town", group: "Collectibles", filter: "Trading Cards" }],
+        },
+        {
+          achievement: "Sightseer",
+          scope: "achievement",
+          needs: "12 views",
+          need: null,
+          filters: [],
+        },
+      ],
+    });
+
+    it("renders a row's need, its filters and its Needs text", () => {
+      const text = renderMapGenieMetrics(snapshot({ games: [quest] }));
+      const of = (family: string): string[] =>
+        samples(text).filter((l) => l.startsWith(`${P}${family}{`));
+      expect(of("need")).toStrictEqual([
+        `${P}need{game="example-quest",guide="Example Quest Guide",achievement="Card Shark",scope="achievement"} 30`,
+      ]);
+      expect(of("need_filter")).toStrictEqual([
+        `${P}need_filter{game="example-quest",achievement="Card Shark",scope="achievement",map="old-town",group="Collectibles",filter="Trading Cards"} 1`,
+        `${P}need_filter{game="example-quest",achievement="Card Shark",scope="achievement",map="sea",group="Collectibles",filter="Trading Cards"} 1`,
+        `${P}need_filter{game="example-quest",achievement="Card Shark",scope="100%",map="old-town",group="Collectibles",filter="Trading Cards"} 1`,
+      ]);
+      expect(of("need_info")).toStrictEqual([
+        `${P}need_info{game="example-quest",achievement="Card Shark",scope="achievement",needs="30 of the 40 cards"} 1`,
+        `${P}need_info{game="example-quest",achievement="Card Shark",scope="100%",needs="3 complete card sets"} 1`,
+        `${P}need_info{game="example-quest",achievement="Sightseer",scope="achievement",needs="12 views"} 1`,
+      ]);
+    });
+
+    it("names no guide when the game has none, and escapes the guide's words", () => {
+      const text = renderMapGenieMetrics(
+        snapshot({
+          games: [
+            game({
+              guide: null,
+              needs: [
+                {
+                  achievement: 'The "Big" One\\',
+                  scope: "achievement",
+                  needs: "1 of 1\nline",
+                  need: 1,
+                  filters: [{ map: "m", group: "G", filter: "F" }],
+                },
+              ],
+            }),
+          ],
+        }),
+      );
+      expect(text).toContain(
+        `${P}need{game="example-quest",guide="",achievement="The \\"Big\\" One\\\\",scope="achievement"} 1\n`,
+      );
+      expect(text).toContain(
+        `${P}need_info{game="example-quest",achievement="The \\"Big\\" One\\\\",scope="achievement",needs="1 of 1\\nline"} 1\n`,
+      );
+    });
+
+    it("orders the games and keeps each game's rows in the table's order", () => {
+      const row = (achievement: string): GameSnapshot["needs"][number] => ({
+        achievement,
+        scope: "achievement",
+        needs: "1",
+        need: 1,
+        filters: [],
+      });
+      const text = renderMapGenieMetrics(
+        snapshot({
+          games: [
+            game({ game: "zeta-saga", needs: [row("Zed"), row("Alpha")] }),
+            game({ game: "alpha-tale", needs: [row("Omega")] }),
+          ],
+        }),
+      );
+      expect(
+        samples(text)
+          .filter((l) => l.startsWith(`${P}need{`))
+          .map((l) => /game="([^"]+)".*achievement="([^"]+)"/.exec(l)?.slice(1, 3).join(" ")),
+      ).toStrictEqual(["alpha-tale Omega", "zeta-saga Zed", "zeta-saga Alpha"]);
+    });
   });
 });

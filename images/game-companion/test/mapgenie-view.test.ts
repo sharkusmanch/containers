@@ -34,6 +34,7 @@ const game = (slug: string, over: Partial<GameSnapshot> = {}): GameSnapshot => (
   lastReadAt: null,
   sessionActive: false,
   sessionFound: 0,
+  needs: [],
   ...over,
 });
 

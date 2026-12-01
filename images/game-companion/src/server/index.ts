@@ -7,7 +7,7 @@ import { buildDeps } from "./app.js";
 import { loadConfig } from "./config.js";
 import { Detector } from "./detector.js";
 import { GuideIndex } from "./guide-index.js";
-import { GuidePageService } from "./guide-pages.js";
+import { GuidePageService, type GuidePageServiceOptions } from "./guide-pages.js";
 import { LabelService } from "./labels.js";
 import { LastPlayedStore } from "./last-played.js";
 import { MapGenieAccount, Redactor, redactingLog } from "./mapgenie-account.js";
@@ -87,7 +87,13 @@ const achievements = new AchievementService({
   ra,
   ...(xbox ? { xbox: xbox.client } : {}),
 });
-const pages = new GuidePageService({ index, source: outline });
+// Each load of a guide's pages re-reads its Map Genie needs table, once Map Genie is set up.
+let onGuideLoad: GuidePageServiceOptions["onLoad"];
+const pages = new GuidePageService({
+  index,
+  source: outline,
+  onLoad: (hubId, loaded, complete) => onGuideLoad?.(hubId, loaded, complete),
+});
 
 const ask =
   config.agentUrl && config.agentToken
@@ -153,6 +159,9 @@ const mapgenie =
     ? await startMapGenie(config.mapgenieEmail, config.mapgeniePassword)
     : null;
 log(mapgenie ? "mapgenie enabled" : "mapgenie disabled (no credentials)");
+if (mapgenie) {
+  onGuideLoad = (hubId, loaded, complete) => mapgenie.progress.guideLoaded(hubId, loaded, complete);
+}
 
 // package.json sits two levels above dist/server in the image and in a local build.
 const { version } = JSON.parse(
