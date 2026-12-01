@@ -15,7 +15,6 @@ import type { MapGenieAccount } from "./mapgenie-account.js";
 import {
   MapGenieBlocked,
   MapGenieHttpError,
-  type HttpReply,
   type MapGenieHttp,
   type RequestKind,
 } from "./mapgenie-http.js";
@@ -62,9 +61,10 @@ const CACHE_NAME = /^[0-9a-f]{64}(?:\.\d+\.\d+\.tmp)?$/;
  * One game's Map Genie progress: every map's public page and markers through a 24 h disk cache,
  * and the owner's finds read fresh from the account each time.
  *
- * A public URL that failed is remembered (in memory) for as long as a good read would have been
- * cached, so steady-state reads cost one account request per map and a broken URL costs one
- * request a day. A game is read whole or not at all.
+ * A public URL whose reply was not the page (a non-200 status, a body that does not parse) is
+ * remembered in memory for as long as a good read would have been cached, so steady-state reads
+ * cost one account request per map and a URL that is gone costs one request a day. 429, 5xx and
+ * network failures are left to the request layer's backoff. A game is read whole or not at all.
  */
 export class MapGenieReader {
   private readonly http: MapGenieReaderOptions["http"];
@@ -182,20 +182,14 @@ export class MapGenieReader {
     const failure = this.failed.get(path);
     if (failure && this.fresh(failure.at)) throw failure.error;
 
-    // A failure is remembered only when Map Genie answered: a request that was never sent, or got
-    // no reply, says nothing about the URL, and the HTTP layer's own blocks cover those.
+    // Remembered: a reply that says the URL is gone or changed. An error `request` throws is not
+    // (429, 5xx, no reply, a block): its own backoff decides when that is tried again.
     const at = this.now();
     const remember = (error: Error): Error => {
       this.failed.set(path, { at, error });
       return error;
     };
-    let reply: HttpReply;
-    try {
-      reply = await this.http.request("GET", path, kind);
-    } catch (err) {
-      if (err instanceof MapGenieHttpError && err.status !== null) remember(err);
-      throw err;
-    }
+    const reply = await this.http.request("GET", path, kind);
     if (reply.status !== 200) throw remember(new MapGenieHttpError(reply.status));
     let value: T;
     try {

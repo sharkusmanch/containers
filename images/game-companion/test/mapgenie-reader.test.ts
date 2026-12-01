@@ -304,13 +304,18 @@ describe("MapGenieReader", () => {
     expect(sent(CAVES_PAGE)).toBe(2);
   });
 
-  it("remembers a failed reply the HTTP layer threw, but not a request that got no reply", async () => {
-    let failure: Error = new MapGenieHttpError(503);
+  it.each([
+    ["a 503", new MapGenieHttpError(503)],
+    ["a 429", new MapGenieHttpError(429)],
+    ["no reply", new MapGenieHttpError(null)],
+    ["a block", new MapGenieBlocked("backoff")],
+  ])("leaves an error the request threw to its backoff: %s", async (_name, thrown) => {
+    let failure: Error | null = thrown;
     const r = new MapGenieReader({
       http: {
         ...http,
         request: (method, path, kind) => {
-          if (path !== TOWN_PAGE) return http.request(method, path, kind);
+          if (path !== TOWN_PAGE || !failure) return http.request(method, path, kind);
           calls.push(`${kind} ${path}`);
           return Promise.reject(failure);
         },
@@ -319,18 +324,15 @@ describe("MapGenieReader", () => {
       cacheDir: dir,
       now: () => now,
     });
-    const read = (): Promise<unknown> => r.readGame("example-quest", ["town"]);
-    await expect(read()).rejects.toThrow(MapGenieHttpError);
-    await expect(read()).rejects.toThrow(MapGenieHttpError);
-    expect(sent(TOWN_PAGE)).toBe(1);
+    await expect(r.readGame("example-quest", ["town"])).rejects.toThrow(thrown);
+    expect(userReads()).toEqual([]);
 
-    now = T0 + DAY + 1000;
-    for (failure of [new MapGenieHttpError(null), new MapGenieBlocked("backoff")]) {
-      calls = [];
-      await expect(read()).rejects.toThrow(failure);
-      await expect(read()).rejects.toThrow(failure);
-      expect(sent(TOWN_PAGE)).toBe(2);
-    }
+    // Thrown once, then the page is back.
+    failure = null;
+    now += 5 * MINUTE;
+    const read = await r.readGame("example-quest", ["town"]);
+    expect(read.maps).toEqual([TOWN]);
+    expect(sent(TOWN_PAGE)).toBe(2);
   });
 
   it("a challenge page blocks reads", async () => {
