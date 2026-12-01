@@ -1,0 +1,354 @@
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { CHALLENGE } from "./mapgenie-parse.js";
+
+export type RequestKind = "page" | "map_data" | "user" | "login";
+export type RequestResult = "ok" | "error" | "rejected";
+export type BlockReason = "forbidden" | "budget" | "backoff" | "challenge";
+
+/** Thrown before any request is made: reads are blocked, for the reason given. */
+export class MapGenieBlocked extends Error {
+  constructor(readonly reason: BlockReason) {
+    super("Map Genie reads are blocked");
+    this.name = "MapGenieBlocked";
+  }
+}
+
+/** A request that failed: `status` is the reply's, or null when none arrived (network, timeout). */
+export class MapGenieHttpError extends Error {
+  constructor(readonly status: number | null) {
+    super("Map Genie request failed");
+    this.name = "MapGenieHttpError";
+  }
+}
+
+export interface HttpReply {
+  status: number;
+  headers: Headers;
+  text: string;
+}
+
+export interface MapGenieHttpOptions {
+  stateDir: string;
+  dailyBudget: number;
+  fetch?: typeof fetch;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  log?: (line: string, extra?: Record<string, string | number>) => void;
+}
+
+export const BASE_URL = "https://mapgenie.io";
+export const USER_AGENT =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+const STATE_FILE = "state.json";
+const MIN_GAP_MS = 2000;
+const REQUEST_TIMEOUT_MS = 25_000;
+const BACKOFF_START_MS = 60_000;
+const BACKOFF_MAX_MS = 1_800_000;
+const CHALLENGE_BLOCK_MS = 86_400_000;
+
+/** Everything Map Genie may be asked for. All of it reads, except the sign-in form. */
+const GET_PATHS: readonly RegExp[] = [
+  /^\/sitemap\.xml$/,
+  /^\/login$/,
+  /^\/[a-z0-9-]+\/maps\/[a-z0-9-]+$/,
+  /^\/api\/v1\/maps\/\d+\/data$/,
+  /^\/api\/v1\/user\/map-data\/\d+$/,
+];
+const POST_PATHS: readonly RegExp[] = [/^\/login$/];
+
+/** Whether this method and path (the whole path: no query, no fragment) may be requested. */
+export function isAllowed(method: string, path: string): boolean {
+  const paths = method === "GET" ? GET_PATHS : method === "POST" ? POST_PATHS : [];
+  return paths.some((re) => re.test(path));
+}
+
+const KINDS: readonly RequestKind[] = ["page", "map_data", "user", "login"];
+const RESULTS: readonly RequestResult[] = ["ok", "error", "rejected"];
+
+type Rec = Record<string, unknown>;
+const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
+/** A stored time or count: anything that is not a whole number ≥ 0 reads as 0. */
+const whole = (v: unknown): number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+
+function realSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
+}
+
+/**
+ * The only way out to Map Genie. Every request passes the read-only allowlist, runs alone and
+ * at least 2 s after the one before, and spends from a daily budget; a 429 or 5xx starts a
+ * doubling backoff and a bot-check page stops everything for a day. The budget, backoff and
+ * challenge block are kept in `<stateDir>/state.json`, so a restart does not forget them.
+ *
+ * Errors and log lines carry fixed text and numbers only: never a URL, a header or a body.
+ */
+export class MapGenieHttp {
+  private readonly dir: string;
+  private readonly file: string;
+  private readonly dailyBudget: number;
+  private readonly doFetch: typeof fetch;
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly log: (line: string, extra?: Record<string, string | number>) => void;
+
+  private day = "";
+  private count = 0;
+  private challengeUntil = 0;
+  private backoffUntil = 0;
+  /** The length of the backoff last set; 0 once a reply has reset it. */
+  private backoffMs = 0;
+
+  /** When the previous request ended; not kept across a restart. */
+  private lastEndedAt = -Infinity;
+  private budgetLoggedDay = "";
+  private readonly counts = new Map<string, number>();
+  /** Requests run strictly one at a time. */
+  private queue: Promise<void> = Promise.resolve();
+  /** State writes run one at a time; each saves the state as it is when it runs. */
+  private writes: Promise<void> = Promise.resolve();
+  private tempSeq = 0;
+
+  constructor(opts: MapGenieHttpOptions) {
+    this.dir = opts.stateDir;
+    this.file = join(opts.stateDir, STATE_FILE);
+    this.dailyBudget = opts.dailyBudget;
+    this.doFetch = opts.fetch ?? fetch;
+    this.now = opts.now ?? Date.now;
+    this.sleep = opts.sleep ?? realSleep;
+    this.log = opts.log ?? (() => undefined);
+  }
+
+  /** Reads `<stateDir>/state.json`. A missing or unusable file starts fresh. Never rejects. */
+  async load(): Promise<void> {
+    let raw: string;
+    try {
+      raw = await readFile(this.file, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.log("mapgenie state file unreadable; starting fresh");
+      }
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    if (!isRec(parsed)) {
+      this.log("mapgenie state file unreadable; starting fresh");
+      return;
+    }
+    const now = this.now();
+    this.day = typeof parsed.day === "string" ? parsed.day : "";
+    this.count = whole(parsed.count);
+    // No stored value can block for longer than the block it stands for.
+    this.challengeUntil = Math.min(whole(parsed.challengeUntil), now + CHALLENGE_BLOCK_MS);
+    this.backoffUntil = Math.min(whole(parsed.backoffUntil), now + BACKOFF_MAX_MS);
+    this.backoffMs = Math.min(whole(parsed.backoffMs), BACKOFF_MAX_MS);
+  }
+
+  /**
+   * Makes one request, after the checks and the wait. Throws `MapGenieBlocked` when it may not
+   * be made and `MapGenieHttpError` when it failed; any other reply is returned as it came,
+   * redirects included (they are not followed).
+   */
+  request(
+    method: "GET" | "POST",
+    path: string,
+    kind: RequestKind,
+    init: { headers?: Record<string, string>; body?: string } = {},
+  ): Promise<HttpReply> {
+    if (!isAllowed(method, path)) return Promise.reject(new MapGenieBlocked("forbidden"));
+    const run = this.queue.then(() => this.run(method, path, kind, init));
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  record(kind: RequestKind, result: RequestResult): void {
+    const key = `${kind}/${result}`;
+    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+  }
+
+  /** Blocks every request for 24 h from now, and saves that. */
+  stopForChallenge(): void {
+    this.challengeUntil = this.now() + CHALLENGE_BLOCK_MS;
+    this.log("mapgenie challenge block");
+    void this.save();
+  }
+
+  /** Requests left today. */
+  remaining(): number {
+    const spent = this.today() === this.day ? this.count : 0;
+    return Math.max(0, this.dailyBudget - spent);
+  }
+
+  /** Every kind and result, in a fixed order, zeros included. */
+  counters(): { kind: RequestKind; result: RequestResult; value: number }[] {
+    return KINDS.flatMap((kind) =>
+      RESULTS.map((result) => ({
+        kind,
+        result,
+        value: this.counts.get(`${kind}/${result}`) ?? 0,
+      })),
+    );
+  }
+
+  budgetExhausted(): boolean {
+    return this.remaining() === 0;
+  }
+
+  challengeBlocked(): boolean {
+    return this.now() < this.challengeUntil;
+  }
+
+  /** Settles when the state writes queued so far are done. */
+  settled(): Promise<void> {
+    return this.writes;
+  }
+
+  private today(): string {
+    return new Date(this.now()).toISOString().slice(0, 10);
+  }
+
+  /** A new UTC day starts the count again. */
+  private rollDay(): void {
+    const today = this.today();
+    if (today !== this.day) {
+      this.day = today;
+      this.count = 0;
+    }
+  }
+
+  /** One request's turn: nothing else is in flight while this runs. */
+  private async run(
+    method: "GET" | "POST",
+    path: string,
+    kind: RequestKind,
+    init: { headers?: Record<string, string>; body?: string },
+  ): Promise<HttpReply> {
+    // Checked again here, so nothing reaches `fetch` without having passed it.
+    if (!isAllowed(method, path)) throw new MapGenieBlocked("forbidden");
+    if (this.challengeBlocked()) throw new MapGenieBlocked("challenge");
+    if (this.now() < this.backoffUntil) throw new MapGenieBlocked("backoff");
+    this.rollDay();
+    if (this.count >= this.dailyBudget) {
+      if (this.budgetLoggedDay !== this.day) {
+        this.budgetLoggedDay = this.day;
+        this.log("mapgenie budget exhausted");
+      }
+      throw new MapGenieBlocked("budget");
+    }
+
+    const wait = this.lastEndedAt + MIN_GAP_MS - this.now();
+    if (wait > 0) await this.sleep(wait);
+
+    // The wait may have crossed midnight.
+    this.rollDay();
+    this.count += 1;
+    // On disk before the request goes out, so a crash cannot hand the request back.
+    await this.save();
+
+    const reply = await this.send(method, path, init);
+    if (reply === null) {
+      this.record(kind, "error");
+      throw new MapGenieHttpError(null);
+    }
+
+    const { status } = reply;
+    if ((status === 403 || status === 503) && CHALLENGE.test(reply.text)) {
+      this.stopForChallenge();
+      this.record(kind, "error");
+      await this.writes;
+      throw new MapGenieBlocked("challenge");
+    }
+    if (status === 429 || (status >= 500 && status <= 599)) {
+      this.record(kind, "error");
+      this.backoffMs =
+        this.backoffMs === 0 ? BACKOFF_START_MS : Math.min(this.backoffMs * 2, BACKOFF_MAX_MS);
+      this.backoffUntil = this.now() + this.backoffMs;
+      this.log("mapgenie backoff", { ms: this.backoffMs });
+      await this.save();
+      throw new MapGenieHttpError(status);
+    }
+    if (this.backoffMs !== 0 || this.backoffUntil !== 0) {
+      this.backoffMs = 0;
+      this.backoffUntil = 0;
+      await this.save();
+    }
+    // The account counts the `user` and `login` replies it is handed.
+    if (kind === "page" || kind === "map_data") {
+      this.record(kind, status >= 200 && status <= 299 ? "ok" : "error");
+    }
+    return reply;
+  }
+
+  /** The reply with its body read, or null when none arrived within the timeout. */
+  private async send(
+    method: "GET" | "POST",
+    path: string,
+    init: { headers?: Record<string, string>; body?: string },
+  ): Promise<HttpReply | null> {
+    const controller = new AbortController();
+    // The deadline covers the body too: the timer is cleared only after the text is read.
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    timer.unref();
+    try {
+      const response = await this.doFetch(BASE_URL + path, {
+        method,
+        headers: { "User-Agent": USER_AGENT, ...init.headers },
+        ...(init.body === undefined ? {} : { body: init.body }),
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      const text = await response.text();
+      return { status: response.status, headers: response.headers, text };
+    } catch {
+      // Nothing of the error is kept: a header-validation TypeError quotes the header's value.
+      return null;
+    } finally {
+      clearTimeout(timer);
+      this.lastEndedAt = this.now();
+    }
+  }
+
+  /** Queues a write of the state. A failure is logged; the state stays in memory. */
+  private save(): Promise<void> {
+    this.writes = this.writes
+      .then(() => this.write())
+      .catch(() => {
+        this.log("mapgenie state file could not be saved");
+      });
+    return this.writes;
+  }
+
+  /** Write-then-rename, so a failure at any point leaves the previous file whole. */
+  private async write(): Promise<void> {
+    const temp = `${this.file}.${process.pid}.${++this.tempSeq}.tmp`;
+    const body = JSON.stringify({
+      day: this.day,
+      count: this.count,
+      challengeUntil: this.challengeUntil,
+      backoffUntil: this.backoffUntil,
+      backoffMs: this.backoffMs,
+    });
+    try {
+      await mkdir(this.dir, { recursive: true, mode: 0o700 });
+      await chmod(this.dir, 0o700);
+      await writeFile(temp, `${body}\n`, { mode: 0o600 });
+      await chmod(temp, 0o600);
+      await rename(temp, this.file);
+    } catch (err) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      throw err;
+    }
+  }
+}
