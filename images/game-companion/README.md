@@ -242,14 +242,17 @@ with found / total and a bar, complete ones dimmed, and above them when the game
 when sign-in failed, Map Genie asked for a challenge or the day's budget is used. The Preset /
 Tracked / All switch picks the filters listed: those in the newest Mythic or Achievements preset,
 those tracked, or all of them; the choice is kept per device, and a game with none in the chosen
-set shows the next set and says which. The panel scrolls on its own, opens over the stage like
-Ask (beside the page with two panes), and a page or 🏆 closes it.
+set shows the next set and says which. The panel scrolls on its own and opens over the stage like
+Ask: a page or 🏆 closes it. With two panes it opens beside the page on the left, and a page
+tapped then opens on the left while the panel stays; 🏆, a second tap on 🗺 or a long press on a
+page (which sends that page to the right pane) closes it.
 
 The page asks `GET /companion/api/guides/<hub>/mapgenie` once when the guide changes, to decide
 whether to show the button, and again every 60 seconds and on wake while the panel is open;
-nothing is asked while it is closed. The route answers the last values the service read, from
-memory: it never triggers a request to Map Genie, so the panel is only as fresh as the reads
-described below.
+nothing is asked while it is closed. The one exception: a guide whose first request failed or was
+refused is asked about again on the next wake or sign-in, until the server has answered once.
+The route answers the last values the service read, from memory: it never triggers a request to
+Map Genie, so the panel is only as fresh as the reads described below.
 
 **Turning it on.** Set `MAPGENIE_EMAIL` and `MAPGENIE_PASSWORD`. With either one missing nothing
 is constructed, no request is made, the log says `mapgenie disabled (no credentials)` and the

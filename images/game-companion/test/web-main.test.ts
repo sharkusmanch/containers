@@ -7977,6 +7977,68 @@ describe("Map Genie panel", () => {
     expect(mapButton().hidden).toBe(true);
   });
 
+  it("shows the 🗺 button on wake after a first read that failed", async () => {
+    const api = fakeApi(playing(hubA));
+    api.mapValue = progressOf("Example Quest");
+    const answer = api.mapgenie.bind(api);
+    let fail = true;
+    api.mapgenie = async (hubId) => {
+      if (!fail) return answer(hubId);
+      api.mapCalls.push(hubId);
+      throw new ApiError(503);
+    };
+    const app = startApp({ doc: document, api, storage: memory(), setInterval: noTimers });
+    await app.ready;
+    await flush();
+    expect(mapButton().hidden).toBe(true);
+    fail = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(api.mapCalls).toEqual(["hA", "hA"]);
+    expect(mapButton().hidden).toBe(false);
+    expect(mapPanel().hidden).toBe(true);
+    // Answered: later wakes ask nothing while the panel is closed.
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(api.mapCalls).toEqual(["hA", "hA"]);
+  });
+
+  it("shows the 🗺 button at sign-in when the guide's first read was refused as signed out", async () => {
+    const api = fakeApi(playing(hubA));
+    api.mapValue = progressOf("Example Quest");
+    const listeners: ((signedIn: boolean) => void)[] = [];
+    api.onAuth = (listener) => void listeners.push(listener);
+    const tell = (signedIn: boolean): void => listeners.forEach((l) => l(signedIn));
+    const answer = api.mapgenie.bind(api);
+    let refuse = true;
+    api.mapgenie = async (hubId) => {
+      if (!refuse) return answer(hubId);
+      api.mapCalls.push(hubId);
+      // As createApi does on a second 401 in a row.
+      tell(false);
+      throw new ApiError(401);
+    };
+    const app = startApp({ doc: document, api, storage: memory(), setInterval: noTimers });
+    await app.ready;
+    await flush();
+    expect($(".signout-banner")?.hidden).toBe(false);
+    expect(mapButton().hidden).toBe(true);
+    // Signed out, a wake asks nothing.
+    document.dispatchEvent(new Event("visibilitychange"));
+    await flush();
+    expect(api.mapCalls).toEqual(["hA"]);
+    refuse = false;
+    tell(true);
+    await flush();
+    expect(api.mapCalls).toEqual(["hA", "hA"]);
+    expect(mapButton().hidden).toBe(false);
+    // Answered: a later sign-in asks nothing while the panel is closed.
+    tell(false);
+    tell(true);
+    await flush();
+    expect(api.mapCalls).toEqual(["hA", "hA"]);
+  });
+
   it("shows the 🗺 button for a guide with Map Genie, the panel still closed", async () => {
     const { api } = await start();
     expect(api.mapCalls).toEqual(["hA"]);

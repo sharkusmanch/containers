@@ -65,7 +65,7 @@ export function lastReadText(lastReadAt: string | null, now: number): string {
   return `Last read ${Math.max(0, Math.floor((now - at) / 60_000))} min ago`;
 }
 
-/** Whether a guide has Map Genie counts to show: an account on the server and a game seen. */
+/** Whether a guide has Map Genie counts to show: an account on the server and a game linked. */
 export function hasMapGenie(
   data: MapGenieProgressResponse | null,
 ): data is MapGenieProgressResponse {
@@ -94,8 +94,13 @@ export interface MapGenieView {
   setGuide(hubId: string | null): void;
   /** Shows or hides the panel. Open, it asks at once and then every MAPGENIE_REFRESH_MS. */
   setOpen(open: boolean): void;
-  /** The page is shown again, or the network is back: the open panel asks now. */
+  /**
+   * The page is shown again, or the network is back: the open panel asks now. So does a closed
+   * one whose guide has had no answer yet (a failed or refused first read).
+   */
   wake(): void;
+  /** No longer paused (signed in again): asks as a wake does. */
+  resume(): void;
 }
 
 /** The share found as a bar width, 0 to 100. */
@@ -156,6 +161,8 @@ export function createMapGenieView(doc: Document, opts: MapGenieViewOptions): Ma
   let hubId: string | null = null;
   // Numbers the requests; an answer older than the newest request, or for another guide, is dropped.
   let seq = 0;
+  // Whether the server has answered for the open guide; until then a wake or a sign-in asks again.
+  let answered = false;
   let open = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let savedScroll = 0;
@@ -261,7 +268,14 @@ export function createMapGenieView(doc: Document, opts: MapGenieViewOptions): Ma
       if (mine === seq && shown !== null) render(shown, clock());
       return;
     }
-    if (mine === seq) apply(data);
+    if (mine !== seq) return;
+    answered = true;
+    apply(data);
+  }
+
+  /** Asks when the panel is open, or the open guide has had no answer yet; never in the background. */
+  function readIfDue(): void {
+    if ((open || !answered) && doc.visibilityState !== "hidden") void read();
   }
 
   return {
@@ -273,6 +287,7 @@ export function createMapGenieView(doc: Document, opts: MapGenieViewOptions): Ma
       hubId = next;
       // An answer on its way is for the guide that was open.
       seq += 1;
+      answered = false;
       savedScroll = 0;
       apply(null);
       void read();
@@ -296,8 +311,7 @@ export function createMapGenieView(doc: Document, opts: MapGenieViewOptions): Ma
         timer = undefined;
       }
     },
-    wake() {
-      if (open && doc.visibilityState !== "hidden") void read();
-    },
+    wake: readIfDue,
+    resume: readIfDue,
   };
 }

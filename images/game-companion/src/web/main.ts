@@ -1941,8 +1941,12 @@ export function startApp(opts: AppOptions): App {
     if (signedOut === value) return;
     signedOut = value;
     signOutBanner.hidden = !value;
-    if (value) hideBanner();
-    else resumeXboxPoll();
+    if (value) {
+      hideBanner();
+    } else {
+      resumeXboxPoll();
+      mapView.resume();
+    }
   }
   api.onAuth?.((signedIn) => setSignedOut(!signedIn));
 

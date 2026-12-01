@@ -510,6 +510,111 @@ describe("createMapGenieView: requests", () => {
     expect(texts(view.element, ".mg-title")).toEqual(["Second"]);
   });
 
+  it("asks again on wake, closed, while the guide has had no answer", async () => {
+    let fail = true;
+    const { view, calls, changes } = harness(() => {
+      if (fail) throw new Error("down");
+      return response();
+    });
+    view.setGuide("hub-one");
+    await flush();
+    expect(view.available()).toBe(false);
+    view.wake();
+    await flush();
+    expect(calls).toHaveLength(2);
+    expect(view.available()).toBe(false);
+    fail = false;
+    view.wake();
+    await flush();
+    expect(calls).toHaveLength(3);
+    expect(view.available()).toBe(true);
+    expect(changes).toEqual([true]);
+    // Answered now: a later wake asks nothing while closed.
+    view.wake();
+    view.resume();
+    await flush();
+    expect(calls).toHaveLength(3);
+  });
+
+  it("an unanswered guide is not asked about on wake in the background", async () => {
+    const { view, calls } = harness(() => {
+      throw new Error("down");
+    });
+    view.setGuide("hub-one");
+    await flush();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    view.wake();
+    await flush();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("asks on resume for a guide that changed while paused", async () => {
+    let paused = true;
+    const { view, calls, changes } = harness(() => response(), { paused: () => paused });
+    view.setGuide("hub-one");
+    await flush();
+    expect(calls).toEqual([]);
+    paused = false;
+    view.resume();
+    await flush();
+    expect(calls).toEqual(["hub-one"]);
+    expect(view.available()).toBe(true);
+    expect(changes).toEqual([true]);
+  });
+
+  it("counts an unknown guide and a guide without Map Genie as answered", async () => {
+    let value: MapGenieProgressResponse | null = null;
+    const { view, calls } = harness(() => value);
+    view.setGuide("hub-one");
+    await flush();
+    view.wake();
+    view.resume();
+    await flush();
+    expect(calls).toEqual(["hub-one"]);
+    value = response({ configured: false, games: [] });
+    view.setGuide("hub-two");
+    await flush();
+    view.wake();
+    view.resume();
+    await flush();
+    expect(calls).toEqual(["hub-one", "hub-two"]);
+  });
+
+  it("a new guide starts unanswered, whatever the last one was", async () => {
+    let fail = false;
+    const { view, calls } = harness(() => {
+      if (fail) throw new Error("down");
+      return response();
+    });
+    view.setGuide("hub-one");
+    await flush();
+    fail = true;
+    view.setGuide("hub-two");
+    await flush();
+    fail = false;
+    view.wake();
+    await flush();
+    expect(calls).toEqual(["hub-one", "hub-two", "hub-two"]);
+    expect(view.available()).toBe(true);
+  });
+
+  it("reads at once on resume while open", async () => {
+    let paused = false;
+    const { view, calls } = harness(() => response(), { paused: () => paused });
+    view.setGuide("hub-one");
+    await flush();
+    view.setOpen(true);
+    await flush();
+    paused = true;
+    view.resume();
+    await flush();
+    expect(calls).toHaveLength(2);
+    paused = false;
+    view.resume();
+    await flush();
+    expect(calls).toHaveLength(3);
+  });
+
   it("polls nothing while closed", async () => {
     const { view, calls, timers } = harness();
     view.setGuide("hub-one");
