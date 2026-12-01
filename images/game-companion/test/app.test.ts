@@ -67,6 +67,23 @@ function parts(over: Record<string, unknown> = {}) {
 }
 
 describe("buildDeps", () => {
+  it("hands the Map Genie progress through as given, and leaves it out when there is none", () => {
+    const view = { configured: true, blocked: null, games: [] };
+    const calls: string[] = [];
+    const d = buildDeps(
+      parts({
+        mapgenie: (hubId: string) => {
+          calls.push(hubId);
+          return hubId === "h1" ? view : null;
+        },
+      }),
+    );
+    expect(d.mapgenie?.("h1")).toBe(view);
+    expect(d.mapgenie?.("nope")).toBeNull();
+    expect(calls).toEqual(["h1", "nope"]);
+    expect("mapgenie" in buildDeps(parts())).toBe(false);
+  });
+
   it("adds the configured default pins to every hub tree", () => {
     const tree = () => ({ hub, pages: [] });
     const d = buildDeps(

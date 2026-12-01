@@ -3,6 +3,7 @@ import type {
   AskRequest,
   GameRef as DetectedGame,
   GuideHub,
+  MapGenieProgressResponse,
   Source,
 } from "../shared/types.js";
 import type { AchievementService } from "./achievements.js";
@@ -78,6 +79,8 @@ export interface AppParts {
   };
   /** Map Genie progress as Prometheus text for the metrics endpoint; absent adds nothing. */
   mapgenieMetrics?: () => string;
+  /** A guide's Map Genie progress from memory, null for an unknown hub; absent answers 404. */
+  mapgenie?: (hubId: string) => MapGenieProgressResponse | null;
   /** Fixed-text log lines. */
   log?: (line: string) => void;
 }
@@ -385,6 +388,7 @@ export function buildDeps(parts: AppParts): RouteDeps {
   return {
     staticDir: parts.staticDir,
     ...(parts.mapgenieMetrics ? { mapgenieMetrics: parts.mapgenieMetrics } : {}),
+    ...(parts.mapgenie ? { mapgenie: parts.mapgenie } : {}),
     now: () => {
       const snap = snapshot();
       const game = snap.game;

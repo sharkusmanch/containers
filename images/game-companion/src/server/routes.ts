@@ -11,6 +11,7 @@ import type {
   GuidesResponse,
   GuideWhereResponse,
   HubTreeResponse,
+  MapGenieProgressResponse,
   NowResponse,
   Source,
   XboxAuthState,
@@ -89,6 +90,11 @@ export interface RouteDeps {
    * adds nothing.
    */
   mapgenieMetrics?: () => string;
+  /**
+   * A guide's Map Genie progress, from what is held in memory: it must not ask Map Genie for
+   * anything. Null for an unknown hub. Absent: the route answers as for an unknown hub.
+   */
+  mapgenie?: (hubId: string) => MapGenieProgressResponse | null;
   /** Starts a timer and returns a function that cancels it. Defaults to `setTimeout`. */
   setTimer?: (fn: () => void, ms: number) => () => void;
 }
@@ -633,9 +639,8 @@ export function createHandler(
         if (query.get("refresh") === "1") deps.refreshGuides();
         return json(res, 200, deps.guides());
       }
-      const subMatch = /^api\/guides\/([A-Za-z0-9-]{1,64})\/(find|marks|where|progress)$/.exec(
-        rest,
-      );
+      const subMatch =
+        /^api\/guides\/([A-Za-z0-9-]{1,64})\/(find|marks|where|progress|mapgenie)$/.exec(rest);
       if (subMatch) {
         const hubId = subMatch[1] as string;
         if (subMatch[2] === "marks") {
@@ -649,6 +654,11 @@ export function createHandler(
         if (subMatch[2] === "progress") {
           const progress = await deps.progress(hubId, { refresh: query.get("refresh") === "1" });
           return progress ? json(res, 200, progress) : json(res, 404, { error: "unknown guide" });
+        }
+        if (subMatch[2] === "mapgenie") {
+          // From memory only: the dependency never asks Map Genie for anything.
+          const view = deps.mapgenie?.(hubId) ?? null;
+          return view ? json(res, 200, view) : json(res, 404, { error: "unknown guide" });
         }
         const q = query.get("q");
         const length = q === null ? 0 : [...q.trim()].length;

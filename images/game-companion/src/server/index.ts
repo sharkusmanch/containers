@@ -15,6 +15,7 @@ import { MapGenieHttp } from "./mapgenie-http.js";
 import { renderMapGenieMetrics } from "./mapgenie-metrics.js";
 import { MapGenieProgress } from "./mapgenie-progress.js";
 import { MapGenieReader } from "./mapgenie-reader.js";
+import { mapgenieView } from "./mapgenie-view.js";
 import { OutlineClient } from "./outline.js";
 import { PlatformMemory } from "./platform-memory.js";
 import { AskLimiter } from "./rate-limit.js";
@@ -196,6 +197,11 @@ const handler = createHandler(
       ? { origin: new URL(config.outlineBaseUrl).origin, auth: xbox.auth, client: xbox.client }
       : null,
     mapgenieMetrics: () => renderMapGenieMetrics(mapgenie?.progress.snapshot() ?? null),
+    // The values in memory only: answering this never makes a Map Genie request.
+    mapgenie: (hubId) =>
+      index.tree(hubId)
+        ? mapgenieView(mapgenie?.progress.snapshot() ?? null, index.mapGenieSlugs(hubId))
+        : null,
     log,
   }),
 );

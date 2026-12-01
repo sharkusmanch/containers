@@ -202,6 +202,40 @@ export interface GuideProgressResponse {
   pages: PageProgress[];
 }
 
+/** One Map Genie filter of a game: its finds summed across the game's maps. */
+export interface MapGenieFilterView {
+  group: string;
+  filter: string;
+  found: number;
+  total: number;
+  tracked: boolean;
+  inPreset: boolean;
+}
+
+export interface MapGenieGameView {
+  /** The Map Genie game slug. */
+  game: string;
+  title: string | null;
+  /** ISO 8601; null before any read. */
+  lastReadAt: string | null;
+  sessionActive: boolean;
+  sessionFound: number;
+  /** Summed across the game's maps by (group, filter); sorted by group, then filter. */
+  filters: MapGenieFilterView[];
+}
+
+/** Why no read is being made, when none is. */
+export type MapGenieBlock = "signin" | "challenge" | "budget";
+
+/** A guide's Map Genie progress, from `/api/guides/<hubId>/mapgenie`: the last values read. */
+export interface MapGenieProgressResponse {
+  /** False when the server has no Map Genie account. */
+  configured: boolean;
+  blocked: MapGenieBlock | null;
+  /** The guide's Map Genie games that have been seen, in the guide's order. */
+  games: MapGenieGameView[];
+}
+
 export type XboxAuthState = "off" | "disconnected" | "connecting" | "connected" | "lost";
 
 /**

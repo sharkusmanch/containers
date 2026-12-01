@@ -12,8 +12,11 @@ import type {
   GuideMarksResponse,
   GuideProgressResponse,
   GuideWhereResponse,
+  MapGenieProgressResponse,
   NowResponse,
 } from "../src/shared/types.js";
+import { MapGenieProgress } from "../src/server/mapgenie-progress.js";
+import { mapgenieView } from "../src/server/mapgenie-view.js";
 
 const hub: GuideHub = {
   hubId: "h1",
@@ -349,6 +352,179 @@ describe("routes", () => {
         expect(body).not.toContain("needle");
       }
       await new Promise<void>((res) => s.close(() => res()));
+    });
+  });
+
+  describe("guide Map Genie progress", () => {
+    // Invented: the game, its filter and the finds.
+    const view: MapGenieProgressResponse = {
+      configured: true,
+      blocked: "budget",
+      games: [
+        {
+          game: "example-quest",
+          title: "Example Quest",
+          lastReadAt: "2026-11-05T12:30:15.000Z",
+          sessionActive: true,
+          sessionFound: 2,
+          filters: [
+            {
+              group: "Loot",
+              filter: "Chests",
+              found: 5,
+              total: 15,
+              tracked: true,
+              inPreset: false,
+            },
+          ],
+        },
+      ],
+    };
+    const base0: RouteDeps = {
+      ask: null,
+      staticDir: "/nonexistent",
+      now: () => now,
+      guides: () => ({ available: true, hubs: [hub] }),
+      hubTree: () => null,
+      refreshGuides: () => {},
+      achievements: async () => null,
+      find: async () => null,
+      marks: async () => null,
+      where: async () => null,
+      progress: async () => null,
+    };
+    const serve = async (
+      deps: RouteDeps,
+      run: (get: (path: string, init?: RequestInit) => Promise<Response>) => Promise<void>,
+    ): Promise<void> => {
+      const s = createServer((req, res) => void createHandler(deps)(req, res));
+      await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+      const origin = `http://127.0.0.1:${(s.address() as AddressInfo).port}/companion/api/guides/`;
+      try {
+        await run((path, init) => fetch(origin + path, init));
+      } finally {
+        await new Promise<void>((r) => s.close(() => r()));
+      }
+    };
+
+    it("returns the view for a known hub as uncached JSON", async () => {
+      const calls: unknown[][] = [];
+      const deps: RouteDeps = {
+        ...base0,
+        mapgenie: (...args: [string]) => {
+          calls.push(args);
+          return args[0] === "h1" ? view : null;
+        },
+      };
+      await serve(deps, async (get) => {
+        const r = await get("h1/mapgenie?refresh=1&q=anything");
+        expect(r.status).toBe(200);
+        expect(r.headers.get("content-type")).toContain("application/json");
+        expect(r.headers.get("cache-control")).toBe("no-store");
+        expect(await r.json()).toEqual(view);
+      });
+      // The hub id and nothing else, whatever the request carries.
+      expect(calls).toEqual([["h1"]]);
+    });
+
+    it("404s for an unknown hub", async () => {
+      await serve({ ...base0, mapgenie: (id) => (id === "h1" ? view : null) }, async (get) => {
+        const r = await get("nope/mapgenie");
+        expect(r.status).toBe(404);
+        expect(await r.json()).toEqual({ error: "unknown guide" });
+      });
+    });
+
+    it("404s when no Map Genie dependency is given", async () => {
+      await serve(base0, async (get) => {
+        const r = await get("h1/mapgenie");
+        expect(r.status).toBe(404);
+        expect(await r.json()).toEqual({ error: "unknown guide" });
+      });
+    });
+
+    it("answers only GET and HEAD", async () => {
+      let calls = 0;
+      const deps: RouteDeps = {
+        ...base0,
+        mapgenie: () => {
+          calls += 1;
+          return view;
+        },
+      };
+      await serve(deps, async (get) => {
+        expect((await get("h1/mapgenie", { method: "POST" })).status).toBe(405);
+      });
+      expect(calls).toBe(0);
+    });
+
+    it("hides the detail of a failure", async () => {
+      const deps: RouteDeps = {
+        ...base0,
+        mapgenie: () => {
+          throw new Error("secret detail");
+        },
+      };
+      await serve(deps, async (get) => {
+        const r = await get("h1/mapgenie");
+        expect(r.status).toBe(500);
+        expect(await r.text()).not.toContain("secret detail");
+      });
+    });
+
+    it("reads the snapshot and never the reader, the guide pages or the network", async () => {
+      const reader = { readGame: vi.fn(), mapsFor: vi.fn() };
+      const pages = { guideTexts: vi.fn() };
+      const detector = { current: vi.fn() };
+      const index = {
+        available: vi.fn(() => true),
+        lookup: vi.fn(),
+        mapGenieSlugs: vi.fn(() => ["example-quest"]),
+      };
+      const service = new MapGenieProgress({
+        detector,
+        index,
+        pages,
+        reader,
+        http: { counters: () => [], budgetExhausted: () => true, challengeBlocked: () => false },
+        account: { signInBlocked: () => false },
+        stateDir: "/nonexistent/mapgenie",
+        pollMs: 300_000,
+        finalDelayMs: 180_000,
+      });
+      const snapshot = vi.spyOn(service, "snapshot");
+      const deps: RouteDeps = {
+        ...base0,
+        // As the server wires it.
+        mapgenie: (hubId) =>
+          hubId === "h1" ? mapgenieView(service.snapshot(), index.mapGenieSlugs()) : null,
+      };
+      // The spy stands in for the global, so the test's own requests go through the real one.
+      const realFetch = globalThis.fetch;
+      const outbound = vi.spyOn(globalThis, "fetch");
+      try {
+        const s = createServer((req, res) => void createHandler(deps)(req, res));
+        await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+        try {
+          const port = (s.address() as AddressInfo).port;
+          for (let i = 0; i < 3; i += 1) {
+            const r = await realFetch(`http://127.0.0.1:${port}/companion/api/guides/h1/mapgenie`);
+            expect(r.status).toBe(200);
+            expect(await r.json()).toEqual({ configured: true, blocked: "budget", games: [] });
+          }
+        } finally {
+          await new Promise<void>((r) => s.close(() => r()));
+        }
+        expect(outbound).not.toHaveBeenCalled();
+      } finally {
+        outbound.mockRestore();
+      }
+      expect(snapshot).toHaveBeenCalledTimes(3);
+      expect(reader.readGame).not.toHaveBeenCalled();
+      expect(reader.mapsFor).not.toHaveBeenCalled();
+      expect(pages.guideTexts).not.toHaveBeenCalled();
+      expect(detector.current).not.toHaveBeenCalled();
+      expect(index.lookup).not.toHaveBeenCalled();
     });
   });
 
