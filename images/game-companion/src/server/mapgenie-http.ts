@@ -4,7 +4,7 @@ import { CHALLENGE } from "./mapgenie-parse.js";
 
 export type RequestKind = "page" | "map_data" | "user" | "login";
 export type RequestResult = "ok" | "error" | "rejected";
-export type BlockReason = "forbidden" | "budget" | "backoff" | "challenge";
+export type BlockReason = "forbidden" | "budget" | "backoff" | "challenge" | "state";
 
 /** Thrown before any request is made: reads are blocked, for the reason given. */
 export class MapGenieBlocked extends Error {
@@ -110,7 +110,9 @@ export class MapGenieHttp {
   /** Requests run strictly one at a time. */
   private queue: Promise<void> = Promise.resolve();
   /** State writes run one at a time; each saves the state as it is when it runs. */
-  private writes: Promise<void> = Promise.resolve();
+  private writes: Promise<boolean> = Promise.resolve(true);
+  /** The last state write failed: said once, until one succeeds. */
+  private writeFailing = false;
   private tempSeq = 0;
 
   constructor(opts: MapGenieHttpOptions) {
@@ -211,8 +213,8 @@ export class MapGenieHttp {
   }
 
   /** Settles when the state writes queued so far are done. */
-  settled(): Promise<void> {
-    return this.writes;
+  async settled(): Promise<void> {
+    await this.writes;
   }
 
   private today(): string {
@@ -254,8 +256,12 @@ export class MapGenieHttp {
     // The wait may have crossed midnight.
     this.rollDay();
     this.count += 1;
-    // On disk before the request goes out, so a crash cannot hand the request back.
-    await this.save();
+    // On disk before the request goes out, so a crash cannot hand the request back. If it cannot
+    // be written, a restart would forget the limits: the request is not made at all.
+    if (!(await this.save())) {
+      this.count -= 1;
+      throw new MapGenieBlocked("state");
+    }
 
     const reply = await this.send(method, path, init);
     if (reply === null) {
@@ -320,13 +326,23 @@ export class MapGenieHttp {
     }
   }
 
-  /** Queues a write of the state. A failure is logged; the state stays in memory. */
-  private save(): Promise<void> {
-    this.writes = this.writes
-      .then(() => this.write())
-      .catch(() => {
-        this.log("mapgenie state file could not be saved");
-      });
+  /**
+   * Queues a write of the state and tells whether it was written. A failure is logged once per
+   * run of failures; the state stays in memory, and the next request is refused until a write
+   * succeeds.
+   */
+  private save(): Promise<boolean> {
+    this.writes = this.writes.then(async () => {
+      try {
+        await this.write();
+      } catch {
+        if (!this.writeFailing) this.log("mapgenie state write failed");
+        this.writeFailing = true;
+        return false;
+      }
+      this.writeFailing = false;
+      return true;
+    });
     return this.writes;
   }
 

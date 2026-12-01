@@ -430,6 +430,32 @@ describe("MapGenieHttp", () => {
     expect(await readdir(stateDir)).toEqual(["state.json"]);
   });
 
+  it("makes no request while the state cannot be saved", async () => {
+    // A state directory under a plain file can never be created.
+    const blocker = join(root, "blocker");
+    await writeFile(blocker, "");
+    stateDir = join(blocker, "mapgenie");
+    const r = await rig(5);
+    expect(await blockedReason(r.http.request("GET", PAGE, "page"))).toBe("state");
+    expect(await blockedReason(r.http.request("GET", "/login", "login"))).toBe("state");
+    expect(r.fetchFn).toHaveBeenCalledTimes(0);
+    expect(r.http.remaining()).toBe(5);
+    expect(r.http.counters().every((c) => c.value === 0)).toBe(true);
+    const failures = (): number =>
+      r.log.mock.calls.filter((c) => c[0] === "mapgenie state write failed").length;
+    expect(failures()).toBe(1);
+
+    // Once it can be written, requests go out again; a later failure is said again.
+    await rm(blocker);
+    expect((await r.http.request("GET", PAGE, "page")).status).toBe(200);
+    expect(r.http.remaining()).toBe(4);
+    await rm(blocker, { recursive: true });
+    await writeFile(blocker, "");
+    expect(await blockedReason(r.http.request("GET", PAGE, "page"))).toBe("state");
+    expect(r.fetchFn).toHaveBeenCalledTimes(1);
+    expect(failures()).toBe(2);
+  });
+
   it("starts fresh from a state file it cannot use, and bounds what it reads", async () => {
     const r = await rig(5);
     await r.http.request("GET", PAGE, "page");
