@@ -16,7 +16,7 @@ import type { MapGenieReader } from "./mapgenie-reader.js";
 
 export interface MapGenieProgressOptions {
   detector: Pick<Detector, "current">;
-  index: Pick<GuideIndex, "lookup" | "mapGenieSlugs">;
+  index: Pick<GuideIndex, "available" | "lookup" | "mapGenieSlugs">;
   pages: Pick<GuidePageService, "texts">;
   reader: Pick<MapGenieReader, "readGame" | "mapsFor">;
   http: Pick<MapGenieHttp, "counters" | "budgetExhausted" | "challengeBlocked">;
@@ -152,7 +152,7 @@ const foundIn = (maps: readonly MapProgress[]): number =>
  * A session belongs to a Map Genie game slug, not to the detected platform game. All state is
  * in `<stateDir>/progress.json`, written before each read is made, so a restart neither reads
  * early nor forgets what a session has counted. Ticks run one at a time: one that finds another
- * still reading does nothing.
+ * still reading does nothing, and so does every tick before the guide index is first built.
  */
 export class MapGenieProgress {
   private readonly opts: MapGenieProgressOptions;
@@ -281,6 +281,9 @@ export class MapGenieProgress {
   }
 
   private async step(): Promise<void> {
+    // Until the guide index is first built no game has a guide, which is not the same as nobody
+    // playing: nothing is ended, started or read, so a restart during play keeps its session.
+    if (!this.opts.index.available()) return;
     const now = this.now();
     const current = this.currentSlugs();
     let changed = false;

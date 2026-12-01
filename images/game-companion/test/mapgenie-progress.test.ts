@@ -115,6 +115,8 @@ interface Harness {
   fail: Map<string, Error>;
   logs: { line: string; extra?: Record<string, string | number> }[];
   health: { signin: boolean; challenge: boolean; budget: boolean };
+  /** Whether the guide index has been built. */
+  index: { built: boolean };
   /** Ticks every 30 s from `from` to `to` inclusive, as offsets from T0. */
   run(from: number, to: number): Promise<void>;
   tickAt(offset: number): Promise<void>;
@@ -151,6 +153,7 @@ function setup(opts: Setup): Harness {
   const fail = new Map<string, Error>();
   const logs: Harness["logs"] = [];
   const health = { signin: false, challenge: false, budget: false };
+  const index = { built: true };
   const given = new Map<string, string[]>();
 
   const make = (): MapGenieProgress =>
@@ -160,6 +163,7 @@ function setup(opts: Setup): Harness {
           ({ state: playing.state, game: playing.game }) as ReturnType<Detector["current"]>,
       },
       index: {
+        available: () => index.built,
         lookup: (source, id) => (hubs[`${source}:${id}`] ?? []).map(guideHub),
         mapGenieSlugs: (hubId) => [...(all.find((h) => h.hubId === hubId)?.slugs ?? [])],
       },
@@ -221,6 +225,7 @@ function setup(opts: Setup): Harness {
     fail,
     logs,
     health,
+    index,
     async tickAt(offset) {
       clock.t = T0 + offset;
       await h.svc.tick();
@@ -633,7 +638,7 @@ describe("MapGenieProgress", () => {
             throw new Error("detector broke");
           },
         },
-        index: { lookup: () => [], mapGenieSlugs: () => [] },
+        index: { available: () => true, lookup: () => [], mapGenieSlugs: () => [] },
         pages: { texts: () => Promise.resolve(null) },
         reader: {
           mapsFor: () => Promise.resolve([]),
@@ -668,6 +673,75 @@ describe("MapGenieProgress", () => {
     (release as unknown as (maps: string[]) => void)(["town"]);
     await first;
     expect(h.calls.map((c) => c.maps)).toEqual([["town"]]);
+  });
+
+  describe("while the guide index is not built", () => {
+    it("a loaded active session stays active and nothing is read", async () => {
+      const h = setup({ dir });
+      h.found.set("example-quest", 10);
+      play(h, QUEST_STEAM);
+      await h.run(0, 270_000);
+      h.found.set("example-quest", 13);
+      await h.tickAt(300_000);
+
+      h.clock.t = T0 + 360_000;
+      await h.restart();
+      h.index.built = false;
+      const saved = await readFile(join(dir, "progress.json"), "utf8");
+      await h.run(360_000, 960_000);
+      expect(h.times("example-quest")).toEqual([0, 300_000]);
+      expect(h.game("example-quest")).toMatchObject({ sessionActive: true, sessionFound: 3 });
+      expect(await readFile(join(dir, "progress.json"), "utf8")).toBe(saved);
+    });
+
+    it("the session continues once it is built, with no reset and no early read", async () => {
+      const h = setup({ dir });
+      h.found.set("example-quest", 10);
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      h.clock.t = T0 + 60_000;
+      await h.restart();
+      h.index.built = false;
+      await h.run(60_000, 120_000);
+      h.index.built = true;
+      h.found.set("example-quest", 14);
+      await h.run(150_000, 270_000);
+      await h.tickAt(299_999);
+      expect(h.times("example-quest")).toEqual([0]);
+      expect(h.game("example-quest")).toMatchObject({ sessionActive: true, sessionFound: 0 });
+      await h.tickAt(300_000);
+      expect(h.times("example-quest")).toEqual([0, 300_000]);
+      expect(h.game("example-quest")).toMatchObject({
+        sessionActive: true,
+        sessionFound: 4,
+        guide: "Example Quest Guide",
+      });
+    });
+
+    it("a final read whose time has passed waits for the index", async () => {
+      const h = setup({ dir });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      stop(h);
+      await h.tickAt(TICK);
+      h.index.built = false;
+      await h.run(2 * TICK, HOUR);
+      expect(h.times("example-quest")).toEqual([0]);
+      h.index.built = true;
+      await h.tickAt(HOUR + TICK);
+      expect(h.times("example-quest")).toEqual([0, HOUR + TICK]);
+      await h.run(HOUR + 2 * TICK, 3 * HOUR);
+      expect(h.times("example-quest")).toEqual([0, HOUR + TICK]);
+    });
+
+    it("a game being played is not read", async () => {
+      const h = setup({ dir });
+      h.index.built = false;
+      play(h, QUEST_STEAM);
+      await h.run(0, 600_000);
+      expect(h.calls).toEqual([]);
+      expect(h.svc.snapshot().games).toEqual([]);
+    });
   });
 
   it("keeps values across a restart", async () => {
