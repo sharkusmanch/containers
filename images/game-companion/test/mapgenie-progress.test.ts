@@ -35,6 +35,8 @@ interface FakeHub {
   slugs: string[];
   /** Page texts; null for a hub the page service does not know. */
   texts: string[] | null;
+  /** False when a page of the hub failed to load, so `texts` is not all of them. Default true. */
+  complete?: boolean;
 }
 
 const QUEST_HUB: FakeHub = {
@@ -132,7 +134,7 @@ interface Setup {
   hubs?: Record<string, FakeHub[]>;
   sitemap?: Record<string, string[]>;
   mapsFor?: (slug: string, guideMaps: string[]) => Promise<string[]>;
-  texts?: (hubId: string) => Promise<PageText[] | null>;
+  guideTexts?: (hubId: string) => Promise<{ pages: PageText[]; complete: boolean } | null>;
 }
 
 const DEFAULT_HUBS: Record<string, FakeHub[]> = {
@@ -168,20 +170,24 @@ function setup(opts: Setup): Harness {
         mapGenieSlugs: (hubId) => [...(all.find((h) => h.hubId === hubId)?.slugs ?? [])],
       },
       pages: {
-        texts:
-          opts.texts ??
+        guideTexts:
+          opts.guideTexts ??
           ((hubId) => {
+            // Read at each call, so a test can change a hub's pages between ticks.
             const hub = all.find((h) => h.hubId === hubId);
             const texts = hub?.texts ?? null;
             return Promise.resolve(
               texts === null
                 ? null
-                : texts.map((text, i) => ({
-                    id: `p${i}`,
-                    title: `Page ${i}`,
-                    url: "/doc/x",
-                    text,
-                  })),
+                : {
+                    pages: texts.map((text, i) => ({
+                      id: `p${i}`,
+                      title: `Page ${i}`,
+                      url: "/doc/x",
+                      text,
+                    })),
+                    complete: hub?.complete ?? true,
+                  },
             );
           }),
       },
@@ -320,8 +326,8 @@ describe("MapGenieProgress", () => {
     ]);
   });
 
-  it("leaves the maps to the reader when the guide lists none or has no pages", async () => {
-    const bare: FakeHub = { ...QUEST_HUB, texts: null };
+  it("leaves the maps to the reader when all the guide's pages list none", async () => {
+    const bare: FakeHub = { ...QUEST_HUB, texts: ["# Overview\n\nNothing about maps here."] };
     const h = setup({
       dir,
       hubs: { "steam:4100": [bare] },
@@ -332,6 +338,101 @@ describe("MapGenieProgress", () => {
     expect(h.calls).toEqual([
       { slug: "example-quest", at: 0, guideMaps: [], maps: ["town", "isle"] },
     ]);
+  });
+
+  describe("when a page of the guide failed to load", () => {
+    // The page with the Maps: line is the one missing.
+    const partial = (): FakeHub => ({ ...QUEST_HUB });
+    const losePage = (hub: FakeHub): void => {
+      hub.texts = ["# Overview\n\nNothing about maps here."];
+      hub.complete = false;
+    };
+    const SITEMAP = { "example-quest": ["town", "caves", "isle"] };
+
+    it("reads the maps of the last complete load, never the sitemap's", async () => {
+      const hub = partial();
+      const h = setup({ dir, hubs: { "steam:4100": [hub] }, sitemap: SITEMAP });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      losePage(hub);
+      await h.tickAt(POLL);
+      expect(h.calls).toEqual([
+        { slug: "example-quest", at: 0, guideMaps: ["town", "caves"], maps: ["town", "caves"] },
+        { slug: "example-quest", at: POLL, guideMaps: ["town", "caves"], maps: ["town", "caves"] },
+      ]);
+      expect(h.logs).toEqual([]);
+    });
+
+    it("the stored list survives a restart", async () => {
+      const hub = partial();
+      const h = setup({ dir, hubs: { "steam:4100": [hub] }, sitemap: SITEMAP });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      const file = JSON.parse(await readFile(join(dir, "progress.json"), "utf8")) as {
+        games: Record<string, { guideMaps: unknown }>;
+      };
+      expect(file.games["example-quest"]?.guideMaps).toEqual(["town", "caves"]);
+      losePage(hub);
+      h.clock.t = T0 + POLL;
+      await h.restart();
+      await h.tickAt(POLL);
+      expect(h.calls.at(-1)).toEqual({
+        slug: "example-quest",
+        at: POLL,
+        guideMaps: ["town", "caves"],
+        maps: ["town", "caves"],
+      });
+    });
+
+    it.each([
+      ["a page is missing", (hub: FakeHub) => losePage(hub)],
+      ["the hub is unknown to the page service", (hub: FakeHub) => void (hub.texts = null)],
+    ])("with no stored list and %s, nothing is read", async (_name, breakHub) => {
+      const hub = partial();
+      breakHub(hub);
+      const h = setup({ dir, hubs: { "steam:4100": [hub] }, sitemap: SITEMAP });
+      play(h, QUEST_STEAM);
+      await h.run(0, POLL - TICK);
+      expect(h.calls).toEqual([]);
+      // One attempt, counted: the next comes an interval later, not at every tick.
+      expect(h.logs).toEqual([
+        { line: "mapgenie read failed", extra: { game: "example-quest", reason: "guide" } },
+      ]);
+      const file = JSON.parse(await readFile(join(dir, "progress.json"), "utf8")) as {
+        games: Record<string, { lastAttemptAt: unknown; guideMaps: unknown }>;
+      };
+      expect(file.games["example-quest"]).toMatchObject({ lastAttemptAt: T0, guideMaps: null });
+      await h.tickAt(POLL);
+      expect(h.calls).toEqual([]);
+      expect(h.logs).toHaveLength(2);
+    });
+
+    it("reads again once every page is back", async () => {
+      const hub = partial();
+      losePage(hub);
+      const h = setup({ dir, hubs: { "steam:4100": [hub] }, sitemap: SITEMAP });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      hub.texts = QUEST_HUB.texts;
+      hub.complete = true;
+      await h.tickAt(POLL);
+      expect(h.calls).toEqual([
+        { slug: "example-quest", at: POLL, guideMaps: ["town", "caves"], maps: ["town", "caves"] },
+      ]);
+    });
+
+    it("a complete load that lists none is remembered as none: the sitemap then", async () => {
+      const hub: FakeHub = { ...QUEST_HUB, texts: ["# Overview"] };
+      const h = setup({ dir, hubs: { "steam:4100": [hub] }, sitemap: SITEMAP });
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      hub.complete = false;
+      await h.tickAt(POLL);
+      expect(h.calls.map((c) => [c.guideMaps, c.maps])).toEqual([
+        [[], ["town", "caves", "isle"]],
+        [[], ["town", "caves", "isle"]],
+      ]);
+    });
   });
 
   it("stretches the interval for many maps", async () => {
@@ -605,14 +706,17 @@ describe("MapGenieProgress", () => {
       ]);
     });
 
-    it("when pages.texts throws", async () => {
-      const h = setup({ dir, texts: () => Promise.reject(new Error("guide pages unavailable")) });
+    it("when pages.guideTexts throws", async () => {
+      const h = setup({
+        dir,
+        guideTexts: () => Promise.reject(new Error("guide pages unavailable")),
+      });
       play(h, PACK);
       await expect(h.svc.tick()).resolves.toBeUndefined();
       expect(h.calls).toEqual([]);
       expect(h.logs).toEqual([
-        { line: "mapgenie read failed", extra: { game: "pack-one", reason: "error" } },
-        { line: "mapgenie read failed", extra: { game: "pack-two", reason: "error" } },
+        { line: "mapgenie read failed", extra: { game: "pack-one", reason: "guide" } },
+        { line: "mapgenie read failed", extra: { game: "pack-two", reason: "guide" } },
       ]);
     });
 
@@ -639,7 +743,7 @@ describe("MapGenieProgress", () => {
           },
         },
         index: { available: () => true, lookup: () => [], mapGenieSlugs: () => [] },
-        pages: { texts: () => Promise.resolve(null) },
+        pages: { guideTexts: () => Promise.resolve(null) },
         reader: {
           mapsFor: () => Promise.resolve([]),
           readGame: () => Promise.reject(new Error("unused")),
@@ -690,8 +794,15 @@ describe("MapGenieProgress", () => {
       const saved = await readFile(join(dir, "progress.json"), "utf8");
       await h.run(360_000, 960_000);
       expect(h.times("example-quest")).toEqual([0, 300_000]);
-      expect(h.game("example-quest")).toMatchObject({ sessionActive: true, sessionFound: 3 });
+      // The session is kept (the file still says so) but is not reported while nothing can end it.
+      expect(h.game("example-quest")).toMatchObject({ sessionActive: false, sessionFound: 3 });
+      expect(renderMapGenieMetrics(h.svc.snapshot())).toContain(
+        'game_companion_mapgenie_session_active{game="example-quest"} 0',
+      );
       expect(await readFile(join(dir, "progress.json"), "utf8")).toBe(saved);
+      expect(JSON.parse(saved)).toMatchObject({
+        games: { "example-quest": { sessionActive: true } },
+      });
     });
 
     it("the session continues once it is built, with no reset and no early read", async () => {
@@ -1003,6 +1114,26 @@ describe("MapGenieProgress", () => {
       await h.tickAt(0);
       await h.restart();
       expect(slugs(h)).toEqual(["example-quest"]);
+    });
+
+    it.each([
+      ["a list of map slugs", ["town", "caves"], ["town", "caves"]],
+      ["an empty list", [], []],
+      ["missing, as in a file of an earlier version", undefined, null],
+      ["not a list", "town", null],
+      ["a list with something that is not a map slug", ["town", "../login"], null],
+    ])("keeps the slug when guideMaps is %s", async (_name, stored, kept) => {
+      const entry = state({ sessionActive: true, lastAttemptAt: T0 - POLL });
+      if (stored !== undefined) entry.guideMaps = stored;
+      await write(JSON.stringify({ games: { "example-quest": entry } }));
+      const hub: FakeHub = { ...QUEST_HUB, complete: false };
+      const h = setup({ dir, hubs: { "steam:4100": [hub] } });
+      await h.svc.load();
+      expect(slugs(h)).toEqual(["example-quest"]);
+      play(h, QUEST_STEAM);
+      await h.tickAt(0);
+      // With a page missing, only a stored list is read from.
+      expect(h.calls.map((c) => c.guideMaps)).toEqual(kept === null ? [] : [kept]);
     });
 
     it("starts fresh from a file it cannot read", async () => {

@@ -546,6 +546,20 @@ export class GuidePageService {
     return this.pages(hubId);
   }
 
+  /**
+   * `texts`, with whether every page of the hub has text. A set still missing a page (one that
+   * failed to load, or no Outline client at all) is not complete: a line looked for in it may
+   * be on the page that is missing. Null for an unknown hub; rejects as `texts` does.
+   */
+  async guideTexts(hubId: string): Promise<{ pages: PageText[]; complete: boolean } | null> {
+    const pages = await this.pages(hubId);
+    if (pages === null) return null;
+    const refs = this.opts.index.pageRefs(hubId);
+    if (refs === null) return null;
+    const held = new Set(pages.map((p) => p.id));
+    return { pages, complete: refs.every((ref) => held.has(ref.id)) };
+  }
+
   async marks(hubId: string): Promise<GuideMarksResponse | null> {
     const pages = await this.pages(hubId);
     return pages && { missable: missableMarks(pages) };

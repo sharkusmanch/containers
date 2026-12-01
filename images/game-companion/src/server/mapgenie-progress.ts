@@ -17,7 +17,7 @@ import type { MapGenieReader } from "./mapgenie-reader.js";
 export interface MapGenieProgressOptions {
   detector: Pick<Detector, "current">;
   index: Pick<GuideIndex, "available" | "lookup" | "mapGenieSlugs">;
-  pages: Pick<GuidePageService, "texts">;
+  pages: Pick<GuidePageService, "guideTexts">;
   reader: Pick<MapGenieReader, "readGame" | "mapsFor">;
   http: Pick<MapGenieHttp, "counters" | "budgetExhausted" | "challengeBlocked">;
   account: Pick<MapGenieAccount, "signInBlocked">;
@@ -51,6 +51,17 @@ interface SlugState {
   sessionFound: number;
   /** When the one read after play stopped is due; null when none is owed. */
   finalDueAt: number | null;
+  /**
+   * The maps the guide listed for the slug when all of its pages were last loaded: empty when it
+   * listed none, null before any such load.
+   */
+  guideMaps: string[] | null;
+}
+
+/** A hub's page texts, and whether they are all of its pages. */
+interface HubTexts {
+  texts: string[];
+  complete: boolean;
 }
 
 const FILE = "progress.json";
@@ -92,6 +103,13 @@ function parseMap(v: unknown): MapProgress | null {
   };
 }
 
+/** A stored guide map list, or null when there is none or it is not a list of map slugs. */
+function parseGuideMapList(v: unknown): string[] | null {
+  if (!Array.isArray(v)) return null;
+  const list: unknown[] = v;
+  return list.every((m): m is string => typeof m === "string" && SLUG.test(m)) ? [...list] : null;
+}
+
 /**
  * One slug's state from the file, or null when a value the metrics print is missing or not a
  * finite number. A map or filter of the wrong shape is dropped and the rest kept.
@@ -115,6 +133,7 @@ function parseState(v: unknown): SlugState | null {
     baseline,
     sessionFound,
     finalDueAt,
+    guideMaps: parseGuideMapList(v.guideMaps),
   };
 }
 
@@ -129,6 +148,7 @@ const fresh = (): SlugState => ({
   baseline: null,
   sessionFound: 0,
   finalDueAt: null,
+  guideMaps: null,
 });
 
 /** Why a read failed, as one fixed word: nothing of the error's own text. */
@@ -231,15 +251,20 @@ export class MapGenieProgress {
     }
   }
 
-  /** Every slug with state, in a session or not. */
+  /**
+   * Every slug with state, in a session or not. Until the guide index is built nothing can end
+   * a session, so none is reported as active: a stored one would be exported for as long as the
+   * wiki stays out of reach.
+   */
   snapshot(): MapGenieSnapshot {
+    const indexed = this.opts.index.available();
     const games: GameSnapshot[] = [...this.games].map(([game, s]) => ({
       game,
       title: s.title,
       guide: s.guide,
       maps: [...s.maps],
       lastReadAt: s.lastReadAt,
-      sessionActive: s.sessionActive,
+      sessionActive: indexed && s.sessionActive,
       sessionFound: s.sessionFound,
     }));
     return {
@@ -321,7 +346,7 @@ export class MapGenieProgress {
     });
 
     /** Hub → its pages' texts, so two slugs of one hub ask once per tick. */
-    const texts = new Map<string, Promise<string[]>>();
+    const texts = new Map<string, Promise<HubTexts>>();
     let first = true;
     for (const [slug, s] of due) {
       // An earlier read took time, and play may have stopped or started in it. A slug whose
@@ -332,28 +357,45 @@ export class MapGenieProgress {
     }
   }
 
-  /** The maps the guide lists for the slug; none leaves the choice to the reader's sitemap. */
+  /**
+   * The maps the guide lists for the slug: none leaves the choice to the reader's sitemap, and
+   * null means the guide could not say, so nothing may be read.
+   *
+   * Only a load of all the hub's pages is believed. With a page missing, the `Map:` line may be
+   * on it, and taking that for "no line" would read every map of the sitemap, DLC maps and all.
+   * The list of the last complete load is used then; with none stored there is no read.
+   */
   private async guideMaps(
     slug: string,
     s: SlugState,
-    texts: Map<string, Promise<string[]>>,
-  ): Promise<string[]> {
+    texts: Map<string, Promise<HubTexts>>,
+  ): Promise<string[] | null> {
     const hubId = this.hubOf.get(slug);
     // After a restart the hub of a game no longer played is unknown: its last read's maps then.
     if (hubId === undefined) return s.maps.map((m) => m.map);
     let hubTexts = texts.get(hubId);
     if (!hubTexts) {
-      hubTexts = this.opts.pages.texts(hubId).then((pages) => (pages ?? []).map((p) => p.text));
+      hubTexts = this.opts.pages.guideTexts(hubId).then(
+        (loaded) => ({
+          texts: (loaded?.pages ?? []).map((p) => p.text),
+          complete: loaded?.complete === true,
+        }),
+        // Nothing of the error is kept: no pages is the same as not all of them.
+        () => ({ texts: [], complete: false }),
+      );
       texts.set(hubId, hubTexts);
     }
-    return parseGuideMaps(await hubTexts).get(slug) ?? [];
+    const loaded = await hubTexts;
+    if (!loaded.complete) return s.guideMaps;
+    s.guideMaps = parseGuideMaps(loaded.texts).get(slug) ?? [];
+    return s.guideMaps;
   }
 
   /** One read of one slug. A failure is logged and leaves the slug's values as they were. */
   private async read(
     slug: string,
     s: SlugState,
-    texts: Map<string, Promise<string[]>>,
+    texts: Map<string, Promise<HubTexts>>,
   ): Promise<void> {
     // A final read after a restart, of a game never read: with no hub and no maps to name, the
     // reader would take the sitemap's, DLC maps and all. It is dropped, and nothing is asked.
@@ -368,7 +410,12 @@ export class MapGenieProgress {
     s.finalDueAt = null;
     await this.save();
     try {
-      const maps = await this.opts.reader.mapsFor(slug, await this.guideMaps(slug, s, texts));
+      const guideMaps = await this.guideMaps(slug, s, texts);
+      if (guideMaps === null) {
+        this.log("mapgenie read failed", { game: slug, reason: "guide" });
+        return;
+      }
+      const maps = await this.opts.reader.mapsFor(slug, guideMaps);
       const read = await this.opts.reader.readGame(slug, maps);
       s.title = read.title;
       s.maps = read.maps;

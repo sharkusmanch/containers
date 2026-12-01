@@ -913,6 +913,48 @@ describe("GuidePageService", () => {
     expect(state.loads).toEqual([]);
   });
 
+  describe("guideTexts", () => {
+    it("says a hub's pages are complete when every one has text, from the same cache", async () => {
+      const { make, state } = setup();
+      const svc = make();
+      const loaded = await svc.guideTexts("h1");
+      expect(loaded?.complete).toBe(true);
+      expect(loaded?.pages).toEqual(await svc.texts("h1"));
+      expect(state.loads).toEqual(["a", "b"]);
+    });
+
+    it("says they are not complete when a page failed to load", async () => {
+      const { make, failing } = setup();
+      failing.add("b");
+      const loaded = await make().guideTexts("h1");
+      expect(loaded?.complete).toBe(false);
+      expect(loaded?.pages.map((p) => p.id)).toEqual(["a"]);
+    });
+
+    it("stays complete when a page that fails now is held from an earlier load", async () => {
+      const { make, state, failing } = setup();
+      const svc = make({ ttlMs: 60_000 });
+      await svc.guideTexts("h1");
+      failing.add("b");
+      state.clock += 60_000;
+      await svc.guideTexts("h1"); // Served from the held copy; the refresh runs behind it.
+      await Promise.resolve();
+      const loaded = await svc.guideTexts("h1");
+      expect(loaded?.complete).toBe(true);
+      expect(loaded?.pages.map((p) => p.id)).toEqual(["a", "b"]);
+    });
+
+    it("is not complete without an Outline client, null for an unknown hub, and rejects as texts does", async () => {
+      const { make, state, failing } = setup();
+      expect(await make({ source: null }).guideTexts("h1")).toEqual({ pages: [], complete: false });
+      expect(await make().guideTexts("nope")).toBeNull();
+      expect(state.loads).toEqual([]);
+      failing.add("a");
+      failing.add("b");
+      await expect(make().guideTexts("h1")).rejects.toThrow("guide pages unavailable");
+    });
+  });
+
   it("serves from the cache within the TTL and reloads after it", async () => {
     const { make, state } = setup();
     const svc = make({ ttlMs: 60_000 });
