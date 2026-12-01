@@ -50,6 +50,63 @@ describe("loadConfig", () => {
     expect(loadConfig({ ...base, XBOX_STATE_DIR: "/var/xbox" }).xboxStateDir).toBe("/var/xbox");
   });
 
+  it("keeps Map Genie off by default, with its default timings and budget", () => {
+    const c = loadConfig(base);
+    expect(c.mapgenieEmail).toBeNull();
+    expect(c.mapgeniePassword).toBeNull();
+    expect(c.mapgeniePollMs).toBe(300000);
+    expect(c.mapgenieFinalDelayMs).toBe(180000);
+    expect(c.mapgenieDailyBudget).toBe(400);
+  });
+
+  it("reads the Map Genie timings and budget, clamping the poll interval to its floor", () => {
+    const c = loadConfig({
+      ...base,
+      MAPGENIE_POLL_MS: "600000",
+      MAPGENIE_FINAL_DELAY_MS: "1000",
+      MAPGENIE_DAILY_BUDGET: "25",
+    });
+    expect(c.mapgeniePollMs).toBe(600000);
+    expect(c.mapgenieFinalDelayMs).toBe(1000);
+    expect(c.mapgenieDailyBudget).toBe(25);
+    expect(loadConfig({ ...base, MAPGENIE_POLL_MS: "60000" }).mapgeniePollMs).toBe(120000);
+    expect(loadConfig({ ...base, MAPGENIE_POLL_MS: "120000" }).mapgeniePollMs).toBe(120000);
+  });
+
+  it("takes Map Genie credentials only as a pair", () => {
+    const email = "player.one@example.invalid";
+    for (const env of [
+      { MAPGENIE_EMAIL: email },
+      { MAPGENIE_EMAIL: email, MAPGENIE_PASSWORD: "" },
+      { MAPGENIE_PASSWORD: "sample-password" },
+      { MAPGENIE_EMAIL: "   ", MAPGENIE_PASSWORD: "sample-password" },
+    ]) {
+      const c = loadConfig({ ...base, ...env });
+      expect(c.mapgenieEmail).toBeNull();
+      expect(c.mapgeniePassword).toBeNull();
+    }
+  });
+
+  it("trims the Map Genie email and keeps the password exactly as given", () => {
+    const c = loadConfig({
+      ...base,
+      MAPGENIE_EMAIL: "  player.one@example.invalid ",
+      MAPGENIE_PASSWORD: "  sample password  ",
+    });
+    expect(c.mapgenieEmail).toBe("player.one@example.invalid");
+    expect(c.mapgeniePassword).toBe("  sample password  ");
+  });
+
+  it("rejects Map Genie numbers that are not positive integers", () => {
+    expect(() => loadConfig({ ...base, MAPGENIE_DAILY_BUDGET: "0" })).toThrow(
+      /MAPGENIE_DAILY_BUDGET/,
+    );
+    expect(() => loadConfig({ ...base, MAPGENIE_POLL_MS: "fast" })).toThrow(/MAPGENIE_POLL_MS/);
+    expect(() => loadConfig({ ...base, MAPGENIE_FINAL_DELAY_MS: "-1" })).toThrow(
+      /MAPGENIE_FINAL_DELAY_MS/,
+    );
+  });
+
   it("applies defaults", () => {
     const c = loadConfig(base);
     expect(c.port).toBe(8080);

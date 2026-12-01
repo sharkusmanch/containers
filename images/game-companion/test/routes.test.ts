@@ -1353,9 +1353,10 @@ describe("metrics", () => {
   let s: Server;
   let url: string;
   let withXbox: boolean;
+  let deps: RouteDeps;
 
   beforeAll(async () => {
-    const deps: RouteDeps = {
+    deps = {
       ask: null,
       staticDir: "/nonexistent",
       now: () => now,
@@ -1417,6 +1418,43 @@ describe("metrics", () => {
         game_companion_xbox_connected: String(connected),
         game_companion_xbox_signin_lost: String(lost),
       });
+    }
+  });
+
+  it("metrics append the Map Genie text after the Xbox gauges", async () => {
+    withXbox = true;
+    state = "connected";
+    // No Map Genie text is given: the body is the Xbox gauges alone, as before.
+    const xboxOnly = await (await fetch(url)).text();
+    expect(xboxOnly).not.toContain("mapgenie");
+    expect(xboxOnly.endsWith("game_companion_xbox_signin_lost 0\n")).toBe(true);
+
+    const extra =
+      "# HELP game_companion_mapgenie_configured 1 when Map Genie progress is enabled.\n" +
+      "# TYPE game_companion_mapgenie_configured gauge\n" +
+      "game_companion_mapgenie_configured 0\n";
+    let calls = 0;
+    const withMapGenie = createServer(
+      (req, res) =>
+        void createHandler({
+          ...deps,
+          mapgenieMetrics: () => {
+            calls += 1;
+            return extra;
+          },
+        })(req, res),
+    );
+    await new Promise<void>((r) => withMapGenie.listen(0, "127.0.0.1", r));
+    try {
+      const port = (withMapGenie.address() as AddressInfo).port;
+      const r = await fetch(`http://127.0.0.1:${port}/companion/metrics`);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toBe("text/plain; version=0.0.4; charset=utf-8");
+      expect(r.headers.get("cache-control")).toBe("no-store");
+      expect(await r.text()).toBe(xboxOnly + extra);
+      expect(calls).toBe(1);
+    } finally {
+      await new Promise<void>((r) => withMapGenie.close(() => r()));
     }
   });
 

@@ -84,6 +84,11 @@ export interface RouteDeps {
      */
     set(docId: string, label: string | null): Promise<string | null>;
   };
+  /**
+   * Map Genie progress as Prometheus text, appended to the metrics after the Xbox gauges; absent
+   * adds nothing.
+   */
+  mapgenieMetrics?: () => string;
   /** Starts a timer and returns a function that cancels it. Defaults to `setTimeout`. */
   setTimer?: (fn: () => void, ms: number) => () => void;
 }
@@ -587,7 +592,8 @@ export function createHandler(
           });
         }
         const state = deps.xbox ? deps.xbox.status().state : "off";
-        return send(res, 200, "text/plain; version=0.0.4; charset=utf-8", xboxMetrics(state), {
+        const body = xboxMetrics(state) + (deps.mapgenieMetrics?.() ?? "");
+        return send(res, 200, "text/plain; version=0.0.4; charset=utf-8", body, {
           "cache-control": "no-store",
         });
       }

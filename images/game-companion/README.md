@@ -58,7 +58,7 @@ lookup never fails the list.
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.22.1
+- **Version**: v0.23.0
 
 ## Usage
 
@@ -69,7 +69,7 @@ docker run --rm -p 8080:8080 \
   -e OUTLINE_BASE_URL=https://outline.example.com \
   -e OUTLINE_API_KEY=... \
   -e OUTLINE_COLLECTION_ID=... -e OUTLINE_GUIDES_PARENT_ID=... \
-  ghcr.io/sharkusmanch/containers/game-companion:v0.22.1
+  ghcr.io/sharkusmanch/containers/game-companion:v0.23.0
 ```
 
 The page is served at `/companion/` and must be reached on the **same hostname as Outline**
@@ -92,29 +92,34 @@ nothing but an address typed on that device is ever framed.
 
 ## Environment Variables
 
-| Variable                   | Required | Description                                                                                                                                                                                |
-| -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `STEAM_API_KEY`            | Yes      | Steam Web API key                                                                                                                                                                          |
-| `STEAM_ID`                 | Yes      | SteamID64 of the account to watch                                                                                                                                                          |
-| `RA_API_KEY`               | Yes      | RetroAchievements Web API key                                                                                                                                                              |
-| `RA_ADDITIONAL_GAME_IDS`   | No       | Comma-separated positive integer RA game IDs allowed without a guide or detector history; empty by default. For Red: `724,16084,11632`. Uses the general fetch budget.                     |
-| `RA_USERNAME`              | Yes      | RetroAchievements user to watch                                                                                                                                                            |
-| `OUTLINE_BASE_URL`         | Yes      | Base URL of the Outline instance, without a trailing slash                                                                                                                                 |
-| `OUTLINE_COLLECTION_ID`    | Yes      | ID of the Outline collection that holds the guides                                                                                                                                         |
-| `OUTLINE_GUIDES_PARENT_ID` | Yes      | ID of the document whose children are the guide hubs                                                                                                                                       |
-| `OUTLINE_API_KEY`          | No       | Read-only Outline API key. Without it the guide index is disabled                                                                                                                          |
-| `OUTLINE_SCHEDULE_DOC_ID`  | No       | ID of a document whose `## Now Playing` section lists games to show first                                                                                                                  |
-| `DEFAULT_PINNED_PAGES`     | No       | Comma-separated guide page titles to pin the first time a game is opened                                                                                                                   |
-| `EDITABLE_PAGES`           | No       | Comma-separated guide page titles that stay typeable in reader mode (for example a notes page)                                                                                             |
-| `AGENT_URL`                | No       | Base URL of the Claude Code agent service (for example `http://companion-agent:8080`). Ask is on only when this and `AGENT_TOKEN` are set; otherwise `/api/now` reports `assistant: false` |
-| `AGENT_TOKEN`              | No       | Bearer token the agent service requires                                                                                                                                                    |
-| `ASSISTANT_PER_MINUTE`     | No       | Questions admitted per rolling minute, all callers together (default `10`)                                                                                                                 |
-| `ASSISTANT_PER_DAY`        | No       | Questions admitted per calendar day in `TZ` (default `150`)                                                                                                                                |
-| `COMPANION_MCP_TOKEN`      | No       | Bearer token for `POST /companion/mcp`, the guide, status and Xbox tools it serves. Without it that endpoint answers 404                                                                   |
-| `XBOX_CLIENT_ID`           | No       | Application (client) ID of your own Microsoft Entra app for Xbox Live (see **Xbox**). Without it Xbox is off                                                                               |
-| `XBOX_STATE_DIR`           | No       | Writable directory for the Xbox sign-in, each guide's last platform, the last Steam and Xbox games and the rail label cache (default `/data`); keep it on a persistent volume              |
-| `PORT`                     | No       | Listening port (default `8080`)                                                                                                                                                            |
-| `STATIC_DIR`               | No       | Directory of the built front end (default `/app/dist/web`)                                                                                                                                 |
+| Variable                   | Required | Description                                                                                                                                                                                        |
+| -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STEAM_API_KEY`            | Yes      | Steam Web API key                                                                                                                                                                                  |
+| `STEAM_ID`                 | Yes      | SteamID64 of the account to watch                                                                                                                                                                  |
+| `RA_API_KEY`               | Yes      | RetroAchievements Web API key                                                                                                                                                                      |
+| `RA_ADDITIONAL_GAME_IDS`   | No       | Comma-separated positive integer RA game IDs allowed without a guide or detector history; empty by default. For Red: `724,16084,11632`. Uses the general fetch budget.                             |
+| `RA_USERNAME`              | Yes      | RetroAchievements user to watch                                                                                                                                                                    |
+| `OUTLINE_BASE_URL`         | Yes      | Base URL of the Outline instance, without a trailing slash                                                                                                                                         |
+| `OUTLINE_COLLECTION_ID`    | Yes      | ID of the Outline collection that holds the guides                                                                                                                                                 |
+| `OUTLINE_GUIDES_PARENT_ID` | Yes      | ID of the document whose children are the guide hubs                                                                                                                                               |
+| `OUTLINE_API_KEY`          | No       | Read-only Outline API key. Without it the guide index is disabled                                                                                                                                  |
+| `OUTLINE_SCHEDULE_DOC_ID`  | No       | ID of a document whose `## Now Playing` section lists games to show first                                                                                                                          |
+| `DEFAULT_PINNED_PAGES`     | No       | Comma-separated guide page titles to pin the first time a game is opened                                                                                                                           |
+| `EDITABLE_PAGES`           | No       | Comma-separated guide page titles that stay typeable in reader mode (for example a notes page)                                                                                                     |
+| `AGENT_URL`                | No       | Base URL of the Claude Code agent service (for example `http://companion-agent:8080`). Ask is on only when this and `AGENT_TOKEN` are set; otherwise `/api/now` reports `assistant: false`         |
+| `AGENT_TOKEN`              | No       | Bearer token the agent service requires                                                                                                                                                            |
+| `ASSISTANT_PER_MINUTE`     | No       | Questions admitted per rolling minute, all callers together (default `10`)                                                                                                                         |
+| `ASSISTANT_PER_DAY`        | No       | Questions admitted per calendar day in `TZ` (default `150`)                                                                                                                                        |
+| `COMPANION_MCP_TOKEN`      | No       | Bearer token for `POST /companion/mcp`, the guide, status and Xbox tools it serves. Without it that endpoint answers 404                                                                           |
+| `XBOX_CLIENT_ID`           | No       | Application (client) ID of your own Microsoft Entra app for Xbox Live (see **Xbox**). Without it Xbox is off                                                                                       |
+| `XBOX_STATE_DIR`           | No       | Writable directory for the Xbox sign-in, each guide's last platform, the last Steam and Xbox games, the rail label cache and the Map Genie state (default `/data`); keep it on a persistent volume |
+| `MAPGENIE_EMAIL`           | No       | Email of the Map Genie account whose finds are read (see **Map Genie progress**). Map Genie is on only when this and `MAPGENIE_PASSWORD` are set                                                   |
+| `MAPGENIE_PASSWORD`        | No       | Password of that account, used exactly as given                                                                                                                                                    |
+| `MAPGENIE_POLL_MS`         | No       | Least time between two reads of one game while it is played (default `300000`; values under `120000` are raised to it)                                                                             |
+| `MAPGENIE_FINAL_DELAY_MS`  | No       | How long after play stops the one last read is made (default `180000`)                                                                                                                             |
+| `MAPGENIE_DAILY_BUDGET`    | No       | Requests to Map Genie allowed per UTC day (default `400`)                                                                                                                                          |
+| `PORT`                     | No       | Listening port (default `8080`)                                                                                                                                                                    |
+| `STATIC_DIR`               | No       | Directory of the built front end (default `/app/dist/web`)                                                                                                                                         |
 
 The Outline key needs only these scopes:
 `/api/documents.list /api/documents.info /api/collections.documents`.
@@ -125,6 +130,7 @@ The Outline key needs only these scopes:
 | ----------------------------------------------- | --------------------------------------------------------------------------- |
 | `GET /companion/`                               | The page                                                                    |
 | `GET /companion/healthz`                        | `{"ok":true}`                                                               |
+| `GET /companion/metrics`                        | Prometheus text: the Xbox sign-in gauges, then the Map Genie metrics        |
 | `GET /companion/api/now`                        | The current game, its matching guide and its live status line               |
 | `GET /companion/api/guides`                     | Every guide hub with its platform (`?refresh=1` asks for a re-index)        |
 | `GET /companion/api/guides/<hubId>`             | One hub's page tree                                                         |
@@ -220,6 +226,97 @@ Xbox Live (Xbox 360 back-compat titles) shows "No Xbox achievements list for thi
 achievement lists, friends and Xbox Cloud Gaming are not covered. A rate-limited or failing
 Xbox Live backs off (honouring `Retry-After`) and leaves Steam and RetroAchievements detection as
 it was.
+
+## Map Genie progress
+
+With a [Map Genie](https://mapgenie.io) account configured, the service reads how many of each
+map's locations the account has marked found, and publishes the counts as Prometheus metrics on
+`GET /companion/metrics`. It only reads: nothing on the account is ever marked, unmarked or
+changed, and the page itself shows none of it.
+
+**Turning it on.** Set `MAPGENIE_EMAIL` and `MAPGENIE_PASSWORD`. With either one missing nothing
+is constructed, no request is made, the log says `mapgenie disabled (no credentials)` and the
+metrics carry `game_companion_mapgenie_configured 0` alone.
+
+| Variable                  | Default  | Meaning                                                                            |
+| ------------------------- | -------- | ---------------------------------------------------------------------------------- |
+| `MAPGENIE_EMAIL`          | none     | Account email; surrounding spaces are dropped                                      |
+| `MAPGENIE_PASSWORD`       | none     | Account password, used exactly as given                                            |
+| `MAPGENIE_POLL_MS`        | `300000` | Least time between two reads of one game. Values under `120000` are raised to it   |
+| `MAPGENIE_FINAL_DELAY_MS` | `180000` | How long after play stops the one last read is made                                |
+| `MAPGENIE_DAILY_BUDGET`   | `400`    | Requests allowed per UTC day; `game_companion_mapgenie_budget_exhausted` is 1 at 0 |
+
+A value that is not a positive integer stops the service at start.
+
+**Which games.** A guide is linked to a Map Genie game by a `| Collectibles On | Map Genie … |`
+table row in the guide hub whose cell links to `https://mapgenie.io/<game>`. Map Genie is read
+only while a game with such a guide is being played, and once more `MAPGENIE_FINAL_DELAY_MS`
+after play stops. With no map-linked game running, no request is made at all. The same guide
+played on Steam and then on Xbox is one session.
+
+**Which maps.** The maps of a game are the `https://mapgenie.io/<game>/maps/<map>` links on the
+lines of the guide's pages that start `Map:` or `Maps:` (bold or not). Lines such as `DLC maps:`
+are not read, so list a map on a `Map:` line to have it counted. A game with no such line falls
+back to the maps Map Genie's `sitemap.xml` lists for it.
+
+**What is asked for.** Requests go to `https://mapgenie.io` only, and only these; anything else
+is refused before it is sent:
+
+- `GET /sitemap.xml`
+- `GET /<game>/maps/<map>`
+- `GET /api/v1/maps/<id>/data`
+- `GET /api/v1/user/map-data/<id>`
+- `GET /login` and `POST /login`
+
+**Budgets.**
+
+- At least 2 s pass between any two requests.
+- A game is read no more often than `MAPGENIE_POLL_MS`, and no more often than once per minute
+  for each of its maps (a game with eight maps is read every eight minutes at most).
+- `MAPGENIE_DAILY_BUDGET` caps the requests of a UTC day; reads stop until the next day once it
+  is used up.
+- Map pages, map data and the sitemap are kept for 24 hours, a failed lookup included, so a
+  steady read costs one account request per map.
+- A `429` or `5xx` reply backs off for 1 minute, doubling up to 30 minutes.
+- A request times out after 25 s.
+
+**Blocks.** Two conditions stop requests for 24 hours, and both survive a restart:
+
+- _Sign-in block._ A sign-in that gets any reply other than success (a wrong password, a
+  throttle, a server error) is not tried again for 24 hours, or until the credentials change. A
+  sign-in that got no reply at all (a network failure or timeout) does not block.
+  `game_companion_mapgenie_signin_blocked` is 1 meanwhile.
+- _Challenge block._ A bot check in a reply stops every read for 24 hours.
+  `game_companion_mapgenie_challenge_blocked` is 1 meanwhile.
+
+**State.** The session, the blocks, the request count, the page cache and the last counts live
+in `<XBOX_STATE_DIR>/mapgenie/` (directory mode `0700`, files `0600`); keep it on the persistent
+volume. The email, the password and the session cookies are never written to the log or the
+metrics.
+
+**Metrics.** All are prefixed `game_companion_mapgenie_`. `game` and `map` are Map Genie slugs;
+`group` and `filter` are the map's own titles. No label names the account.
+
+| Metric                        | Labels                           | Meaning                                                          |
+| ----------------------------- | -------------------------------- | ---------------------------------------------------------------- |
+| `configured`                  |                                  | 1 when Map Genie progress is enabled                             |
+| `game_info`                   | `game`, `title`, `guide`         | Always 1; names a game and the guide it belongs to               |
+| `found`                       | `game`, `map`, `group`, `filter` | Locations marked found in a filter                               |
+| `total`                       | `game`, `map`, `group`, `filter` | Locations in a filter                                            |
+| `tracked`                     | `game`, `map`, `group`, `filter` | 1 when the filter is a tracked category                          |
+| `in_preset`                   | `game`, `map`, `group`, `filter` | 1 when the filter is in the chosen preset                        |
+| `withheld`                    | `game`, `map`, `group`, `filter` | Locations in a filter that the map does not publish              |
+| `last_read_timestamp_seconds` | `game`                           | Unix time of the last successful read of a game                  |
+| `session_active`              | `game`                           | 1 while the game is being played                                 |
+| `session_found`               | `game`                           | Locations found since the current or latest session began        |
+| `requests_total`              | `kind`, `result`                 | Requests made to Map Genie (`page`, `map_data`, `user`, `login`) |
+| `signin_blocked`              |                                  | 1 while sign-in is blocked                                       |
+| `challenge_blocked`           |                                  | 1 while reads are stopped after a bot check                      |
+| `budget_exhausted`            |                                  | 1 when the daily request budget is used up                       |
+
+The chosen preset for `in_preset` is the account's preset titled `Mythic` or `Achievements`,
+optionally followed by ` (v<version>)`; the highest version wins and a tie goes to `Mythic`.
+With no such preset `in_preset` is 0 everywhere.
 
 ## Ask assistant
 

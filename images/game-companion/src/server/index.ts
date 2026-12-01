@@ -10,6 +10,11 @@ import { GuideIndex } from "./guide-index.js";
 import { GuidePageService } from "./guide-pages.js";
 import { LabelService } from "./labels.js";
 import { LastPlayedStore } from "./last-played.js";
+import { MapGenieAccount, Redactor } from "./mapgenie-account.js";
+import { MapGenieHttp } from "./mapgenie-http.js";
+import { renderMapGenieMetrics } from "./mapgenie-metrics.js";
+import { MapGenieProgress } from "./mapgenie-progress.js";
+import { MapGenieReader } from "./mapgenie-reader.js";
 import { OutlineClient } from "./outline.js";
 import { PlatformMemory } from "./platform-memory.js";
 import { AskLimiter } from "./rate-limit.js";
@@ -105,6 +110,50 @@ const labels = new LabelService({
 });
 await labels.load();
 
+// Map Genie exists only with both credentials: no request, sign-in or state directory without
+// them. It reads the account's finds while a game whose guide links a Map Genie map is played.
+async function startMapGenie(email: string, password: string) {
+  const redactor = new Redactor();
+  redactor.remember(email, password);
+  // Every Map Genie log line goes through the redactor; the extras are counts, slugs and the like.
+  const mgLog = (line: string, extra?: Record<string, string | number>): void =>
+    log(redactor.redact(line), extra);
+  const stateDir = join(config.xboxStateDir, "mapgenie");
+  const http = new MapGenieHttp({
+    stateDir,
+    dailyBudget: config.mapgenieDailyBudget,
+    log: mgLog,
+  });
+  await http.load();
+  const account = new MapGenieAccount({ http, email, password, stateDir, redactor, log: mgLog });
+  await account.load();
+  const reader = new MapGenieReader({
+    http,
+    account,
+    cacheDir: join(stateDir, "cache"),
+    log: mgLog,
+  });
+  const progress = new MapGenieProgress({
+    detector,
+    index,
+    pages,
+    reader,
+    http,
+    account,
+    stateDir,
+    pollMs: config.mapgeniePollMs,
+    finalDelayMs: config.mapgenieFinalDelayMs,
+    log: mgLog,
+  });
+  await progress.load();
+  return { http, progress };
+}
+const mapgenie =
+  config.mapgenieEmail !== null && config.mapgeniePassword !== null
+    ? await startMapGenie(config.mapgenieEmail, config.mapgeniePassword)
+    : null;
+log(mapgenie ? "mapgenie enabled" : "mapgenie disabled (no credentials)");
+
 // package.json sits two levels above dist/server in the image and in a local build.
 const { version } = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
@@ -113,6 +162,7 @@ const mcp = config.mcpToken ? { token: config.mcpToken, version } : null;
 log(mcp ? "mcp endpoint enabled" : "mcp endpoint disabled (no token)");
 
 detector.start();
+mapgenie?.progress.start();
 // While Outline stays unreachable the index retries every few seconds; log only the first
 // failure of a run, not every retry.
 let lastRefreshFailed = false;
@@ -146,6 +196,7 @@ const handler = createHandler(
     xbox: xbox
       ? { origin: new URL(config.outlineBaseUrl).origin, auth: xbox.auth, client: xbox.client }
       : null,
+    mapgenieMetrics: () => renderMapGenieMetrics(mapgenie?.progress.snapshot() ?? null),
     log,
   }),
 );
@@ -155,11 +206,12 @@ server.listen(config.port, "0.0.0.0", () => log("listening", { port: config.port
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
     detector.stop();
+    mapgenie?.progress.stop();
     index.stopAutoRefresh();
-    // Label work under way (a request, a cache write) and the last-played file's held-back write
-    // get up to 3 s to finish.
+    // Label work under way (a request, a cache write), the last-played file's held-back write and
+    // the Map Genie request count's queued writes get up to 3 s to finish.
     const labelsDone = Promise.race([
-      Promise.all([labels.close(), lastPlayed.close()]),
+      Promise.all([labels.close(), lastPlayed.close(), mapgenie?.http.settled()]),
       new Promise<void>((resolve) => setTimeout(resolve, 3000).unref()),
     ]);
     const serverClosed = new Promise<void>((resolve) => server.close(() => resolve()));

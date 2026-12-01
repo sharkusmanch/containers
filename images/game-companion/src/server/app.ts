@@ -76,6 +76,8 @@ export interface AppParts {
     origin: string;
     limiter: Pick<AskLimiter, "admit">;
   };
+  /** Map Genie progress as Prometheus text for the metrics endpoint; absent adds nothing. */
+  mapgenieMetrics?: () => string;
   /** Fixed-text log lines. */
   log?: (line: string) => void;
 }
@@ -382,6 +384,7 @@ export function buildDeps(parts: AppParts): RouteDeps {
   const renameParts = parts.rename ?? null;
   return {
     staticDir: parts.staticDir,
+    ...(parts.mapgenieMetrics ? { mapgenieMetrics: parts.mapgenieMetrics } : {}),
     now: () => {
       const snap = snapshot();
       const game = snap.game;

@@ -29,7 +29,20 @@ export interface Config {
   xboxClientId: string | null;
   /** Directory holding the Xbox refresh-token file (the only persistent state). */
   xboxStateDir: string;
+  /** Map Genie account email; null (with the password) unless both are set. Map Genie is then off. */
+  mapgenieEmail: string | null;
+  /** Map Genie account password, exactly as given. */
+  mapgeniePassword: string | null;
+  /** The least time between two reads of one Map Genie game; never under 120000 ms. */
+  mapgeniePollMs: number;
+  /** How long after play stops the one last Map Genie read is made. */
+  mapgenieFinalDelayMs: number;
+  /** Requests to Map Genie allowed per UTC day. */
+  mapgenieDailyBudget: number;
 }
+
+/** The floor of `MAPGENIE_POLL_MS`; lower values are raised to it. */
+const MAPGENIE_POLL_FLOOR_MS = 120_000;
 
 const REQUIRED = [
   "STEAM_API_KEY",
@@ -47,6 +60,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const port = Number(env.PORT ?? "8080");
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("PORT must be 1-65535");
   const need = (k: (typeof REQUIRED)[number]): string => env[k] as string;
+  // Map Genie signs in with both or not at all. The password is not trimmed: a space may be part of it.
+  const mapgenieEmail = env.MAPGENIE_EMAIL?.trim() || null;
+  const mapgeniePassword = env.MAPGENIE_PASSWORD || null;
+  const mapgenie = mapgenieEmail !== null && mapgeniePassword !== null;
   return {
     port,
     staticDir: env.STATIC_DIR ?? "dist/web",
@@ -69,6 +86,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     mcpToken: env.COMPANION_MCP_TOKEN || null,
     xboxClientId: env.XBOX_CLIENT_ID?.trim() || null,
     xboxStateDir: env.XBOX_STATE_DIR || "/data",
+    mapgenieEmail: mapgenie ? mapgenieEmail : null,
+    mapgeniePassword: mapgenie ? mapgeniePassword : null,
+    mapgeniePollMs: Math.max(positiveInt(env, "MAPGENIE_POLL_MS", 300_000), MAPGENIE_POLL_FLOOR_MS),
+    mapgenieFinalDelayMs: positiveInt(env, "MAPGENIE_FINAL_DELAY_MS", 180_000),
+    mapgenieDailyBudget: positiveInt(env, "MAPGENIE_DAILY_BUDGET", 400),
   };
 }
 
