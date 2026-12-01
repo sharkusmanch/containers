@@ -1458,6 +1458,36 @@ describe("metrics", () => {
     }
   });
 
+  it("metrics still serve the Xbox gauges when the Map Genie text throws", async () => {
+    withXbox = true;
+    state = "connected";
+    const xboxOnly = await (await fetch(url)).text();
+    let calls = 0;
+    const broken = createServer(
+      (req, res) =>
+        void createHandler({
+          ...deps,
+          mapgenieMetrics: () => {
+            calls += 1;
+            throw new Error("invented failure");
+          },
+        })(req, res),
+    );
+    await new Promise<void>((r) => broken.listen(0, "127.0.0.1", r));
+    try {
+      const port = (broken.address() as AddressInfo).port;
+      const r = await fetch(`http://127.0.0.1:${port}/companion/metrics`);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toBe("text/plain; version=0.0.4; charset=utf-8");
+      const text = await r.text();
+      expect(text).toBe(xboxOnly);
+      expect(text).not.toContain("invented failure");
+      expect(calls).toBe(1);
+    } finally {
+      await new Promise<void>((r) => broken.close(() => r()));
+    }
+  });
+
   it("metrics carry no gamertag or labels", async () => {
     withXbox = true;
     for (const name of ["connected", "lost"] as const) {

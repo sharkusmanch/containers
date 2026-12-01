@@ -592,7 +592,14 @@ export function createHandler(
           });
         }
         const state = deps.xbox ? deps.xbox.status().state : "off";
-        const body = xboxMetrics(state) + (deps.mapgenieMetrics?.() ?? "");
+        // The Map Genie text is an extra: when it cannot be made, the Xbox gauges still serve.
+        let mapgenie = "";
+        try {
+          mapgenie = deps.mapgenieMetrics?.() ?? "";
+        } catch {
+          mapgenie = "";
+        }
+        const body = xboxMetrics(state) + mapgenie;
         return send(res, 200, "text/plain; version=0.0.4; charset=utf-8", body, {
           "cache-control": "no-store",
         });
