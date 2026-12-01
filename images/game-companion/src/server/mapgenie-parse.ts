@@ -188,12 +188,14 @@ export function parseMapData(text: string): MapMarkers {
     locations.set(loc.id, loc.category_id);
   }
   const withheld = new Map<number, number>();
-  // PHP sends an empty map as [], so an empty list is fine too.
-  const pro = data.proCategoryLocationCounts ?? {};
-  const entries = isObject(pro) ? Object.entries(pro) : null;
-  if (!entries && !(Array.isArray(pro) && pro.length === 0))
+  // PHP sends an empty map as [] (the only form seen), and a count may come as a digit string.
+  // Anything empty counts as no map at all: null, false, 0 and "" as well as [] and {}.
+  const pro = data.proCategoryLocationCounts;
+  const none = !pro || (Array.isArray(pro) && pro.length === 0);
+  if (!none && !isObject(pro))
     throw new MapGenieShapeError("the map data's proCategoryLocationCounts is not an object");
-  for (const [key, count] of entries ?? []) {
+  for (const [key, value] of none ? [] : Object.entries(pro as Record<string, unknown>)) {
+    const count = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
     if (!/^\d+$/.test(key) || !isInt(count))
       throw new MapGenieShapeError(
         "the map data's proCategoryLocationCounts is not {category id: count}",

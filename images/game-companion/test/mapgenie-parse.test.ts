@@ -235,6 +235,50 @@ describe("parseMapData", () => {
     expect(parseMapData('{"locations": []}').withheld.size).toBe(0);
   });
 
+  it.each([
+    ["an empty list, as PHP sends an empty map", []],
+    ["an empty object", {}],
+    ["null", null],
+    ["false", false],
+    ["0", 0],
+    ["an empty string", ""],
+  ])("takes proCategoryLocationCounts that is %s as nothing withheld", (_name, value) => {
+    const text = JSON.stringify({
+      locations: [{ id: 100, category_id: 1 }],
+      proCategoryLocationCounts: value,
+    });
+    const data = parseMapData(text);
+    expect(data.withheld.size).toBe(0);
+    expect([...data.locations]).toEqual([[100, 1]]);
+  });
+
+  it("takes withheld counts that are digit strings as well as integers", () => {
+    const text = JSON.stringify({
+      locations: [],
+      proCategoryLocationCounts: { "3": "12", "4": 5, "6": "0" },
+    });
+    expect([...parseMapData(text).withheld]).toEqual([
+      [3, 12],
+      [4, 5],
+      [6, 0],
+    ]);
+  });
+
+  it.each([
+    ["a count that is not digits", { "3": "12a" }],
+    ["a negative count string", { "3": "-1" }],
+    ["a fractional count", { "3": 1.5 }],
+    ["an empty count string", { "3": "" }],
+    ["a count that is a list", { "3": [12] }],
+    ["a key that is not a category id", { chests: 12 }],
+    ["a list that is not empty", [12]],
+    ["a number", 7],
+    ["a string", "12"],
+  ])("throws a shape error for proCategoryLocationCounts with %s", (_name, value) => {
+    const text = JSON.stringify({ locations: [], proCategoryLocationCounts: value });
+    expect(() => parseMapData(text)).toThrow(MapGenieShapeError);
+  });
+
   it("throws a shape error for a location without an integer category_id", () => {
     const text = JSON.stringify({ locations: [{ id: 100, category_id: "1" }] });
     expect(() => parseMapData(text)).toThrow(MapGenieShapeError);
