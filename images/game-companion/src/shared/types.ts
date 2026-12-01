@@ -212,6 +212,27 @@ export interface MapGenieFilterView {
   inPreset: boolean;
 }
 
+/** A Map Genie filter one row of a guide's Filters for Achievements table counts, on one map. */
+export interface MapGenieNeedFilter {
+  map: string;
+  group: string;
+  filter: string;
+}
+
+/** One row of a guide's Filters for Achievements table that the map can count. */
+export interface MapGenieNeedView {
+  /** The achievement's name, without a `100%:` prefix. */
+  achievement: string;
+  /** `100%` for a row of the 100% completion list, else `achievement`. */
+  scope: "achievement" | "100%";
+  /** The row's Needs text, at most 120 characters. */
+  needs: string;
+  /** The count needed when Needs is a plain count of the row's markers; else null. */
+  need: number | null;
+  /** Sorted by map, group, then filter; empty when the cell names none of the game's filters. */
+  filters: MapGenieNeedFilter[];
+}
+
 export interface MapGenieGameView {
   /** The Map Genie game slug. */
   game: string;
