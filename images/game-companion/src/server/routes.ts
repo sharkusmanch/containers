@@ -92,7 +92,8 @@ export interface RouteDeps {
   mapgenieMetrics?: () => string;
   /**
    * A guide's Map Genie progress, from what is held in memory: it must not ask Map Genie for
-   * anything. Null for an unknown hub. Absent: the route answers as for an unknown hub.
+   * anything. Null for an unknown hub. Absent: the route answers as for an unknown hub. While
+   * `guides().available` is false it is not called: the route answers 503.
    */
   mapgenie?: (hubId: string) => MapGenieProgressResponse | null;
   /** Starts a timer and returns a function that cancels it. Defaults to `setTimeout`. */
@@ -129,6 +130,8 @@ const HISTORY_MAX = 10;
  */
 const KEEPALIVE_MS = 15000;
 const PING = `${JSON.stringify({ type: "ping" } satisfies AskEvent)}\n`;
+/** The Retry-After of a Map Genie progress request made before the guide index is built. */
+const GUIDES_RETRY_AFTER_SEC = 5;
 /** The Retry-After of a question the agent was too busy to take. */
 const AGENT_BUSY_RETRY_SEC = 30;
 
@@ -656,6 +659,17 @@ export function createHandler(
           return progress ? json(res, 200, progress) : json(res, 404, { error: "unknown guide" });
         }
         if (subMatch[2] === "mapgenie") {
+          // Before the guide index is first built (just after a start) no guide is known: that
+          // is "ask again", not "unknown guide", which the page would take as its final answer.
+          if (deps.mapgenie !== undefined && !deps.guides().available) {
+            return send(
+              res,
+              503,
+              "application/json; charset=utf-8",
+              JSON.stringify({ error: "guides not loaded" }),
+              { "cache-control": "no-store", "retry-after": String(GUIDES_RETRY_AFTER_SEC) },
+            );
+          }
           // From memory only: the dependency never asks Map Genie for anything.
           const view = deps.mapgenie?.(hubId) ?? null;
           return view ? json(res, 200, view) : json(res, 404, { error: "unknown guide" });

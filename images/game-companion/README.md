@@ -252,7 +252,9 @@ whether to show the button, and again every 60 seconds and on wake while the pan
 nothing is asked while it is closed. The one exception: a guide whose first request failed or was
 refused is asked about again on the next wake or sign-in, until the server has answered once.
 The route answers the last values the service read, from memory: it never triggers a request to
-Map Genie, so the panel is only as fresh as the reads described below.
+Map Genie, so the panel is only as fresh as the reads described below. Just after a start, until
+the guides are first loaded, it answers 503 with `Retry-After: 5` rather than 404; the page keeps
+what it shows and asks again.
 
 **Turning it on.** Set `MAPGENIE_EMAIL` and `MAPGENIE_PASSWORD`. With either one missing nothing
 is constructed, no request is made, the log says `mapgenie disabled (no credentials)` and the

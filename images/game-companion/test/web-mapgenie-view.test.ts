@@ -11,6 +11,7 @@ import {
   saveFilterSet,
   type MapGenieViewOptions,
 } from "../src/web/mapgenie-view.js";
+import { ApiError } from "../src/web/api.js";
 import type {
   MapGenieFilterView,
   MapGenieGameView,
@@ -178,14 +179,29 @@ describe("filtersFor", () => {
 });
 
 describe("lastReadText", () => {
-  it("counts whole minutes since the read", () => {
-    expect(lastReadText("2026-11-30T11:53:10.000Z", NOW)).toBe("Last read 6 min ago");
-    expect(lastReadText("2026-11-30T11:59:30.000Z", NOW)).toBe("Last read 0 min ago");
-    expect(lastReadText("2026-11-30T10:00:00.000Z", NOW)).toBe("Last read 120 min ago");
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+  const ago = (ms: number): string => lastReadText(new Date(NOW - ms).toISOString(), NOW);
+
+  it.each([
+    [0, "Last read just now"],
+    [MIN - 1, "Last read just now"],
+    [MIN, "Last read 1 min ago"],
+    [6 * MIN + 50_000, "Last read 6 min ago"],
+    [90 * MIN - 1, "Last read 89 min ago"],
+    [90 * MIN, "Last read 1 h ago"],
+    [2 * HOUR - 1, "Last read 1 h ago"],
+    [2 * HOUR, "Last read 2 h ago"],
+    [48 * HOUR - 1, "Last read 47 h ago"],
+    [48 * HOUR, "Last read 2 days ago"],
+    [72 * HOUR, "Last read 3 days ago"],
+    [4320 * MIN + 5 * HOUR, "Last read 3 days ago"],
+  ])("%i ms after the read says %s", (ms, text) => {
+    expect(ago(ms)).toBe(text);
   });
 
-  it("never counts below zero for a clock that runs behind the server", () => {
-    expect(lastReadText("2026-11-30T12:03:00.000Z", NOW)).toBe("Last read 0 min ago");
+  it("says just now for a clock that runs behind the server", () => {
+    expect(lastReadText("2026-11-30T12:03:00.000Z", NOW)).toBe("Last read just now");
   });
 
   it("says so before any read, or when the time is unreadable", () => {
@@ -237,6 +253,16 @@ describe("createMapGenieView: rendering", () => {
   it("adds the finds of an active session", () => {
     const view = rendered(response({ games: [game({ sessionActive: true, sessionFound: 4 })] }));
     expect(texts(view.element, ".mg-session")).toEqual(["+4 this session"]);
+  });
+
+  it("shows a session that lost finds with a minus sign, never +-", () => {
+    const view = rendered(response({ games: [game({ sessionActive: true, sessionFound: -2 })] }));
+    expect(texts(view.element, ".mg-session")).toEqual(["\u22122 this session"]);
+  });
+
+  it("shows nothing for an active session with no change", () => {
+    const view = rendered(response({ games: [game({ sessionActive: true, sessionFound: 0 })] }));
+    expect(view.element.querySelector(".mg-session")).toBeNull();
   });
 
   it("leaves a finished session's finds out", () => {
@@ -739,6 +765,45 @@ describe("createMapGenieView: requests", () => {
     expect(view.available()).toBe(true);
     expect(texts(view.element, ".mg-title")).toEqual(["Example Quest"]);
     expect(texts(view.element, ".mg-read")).toEqual(["Last read 8 min ago"]);
+  });
+
+  it("keeps the button and its values when a refresh answers 503, and wakes still ask", async () => {
+    let unavailable = false;
+    const { view, calls, changes, running } = harness(() => {
+      if (unavailable) throw new ApiError(503);
+      return response();
+    });
+    view.setGuide("hub-one");
+    await flush();
+    view.setOpen(true);
+    await flush();
+    unavailable = true;
+    running()[0]?.fn();
+    await flush();
+    expect(view.available()).toBe(true);
+    expect(changes).toEqual([true]);
+    expect(texts(view.element, ".mg-title")).toEqual(["Example Quest"]);
+    expect(texts(view.element, ".mg-count")).toEqual(["3 / 12", "8 / 8"]);
+    view.wake();
+    await flush();
+    expect(view.available()).toBe(true);
+    expect(calls).toHaveLength(4);
+  });
+
+  it("takes a 503 for a guide's first read as no answer, and asks again on wake", async () => {
+    let unavailable = true;
+    const { view, calls } = harness(() => {
+      if (unavailable) throw new ApiError(503);
+      return response();
+    });
+    view.setGuide("hub-one");
+    await flush();
+    expect(view.available()).toBe(false);
+    unavailable = false;
+    view.wake();
+    await flush();
+    expect(calls).toHaveLength(2);
+    expect(view.available()).toBe(true);
   });
 
   it("becomes unavailable when a refresh finds no game any more", async () => {

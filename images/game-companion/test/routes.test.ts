@@ -435,6 +435,29 @@ describe("routes", () => {
       });
     });
 
+    it("answers 503 with a retry time while the guides are not loaded, never 404", async () => {
+      let calls = 0;
+      const deps: RouteDeps = {
+        ...base0,
+        guides: () => ({ available: false, hubs: [] }),
+        mapgenie: () => {
+          calls += 1;
+          return null;
+        },
+      };
+      await serve(deps, async (get) => {
+        for (const id of ["h1", "nope"]) {
+          const r = await get(`${id}/mapgenie`);
+          expect(r.status).toBe(503);
+          expect(r.headers.get("retry-after")).toBe("5");
+          expect(r.headers.get("cache-control")).toBe("no-store");
+          expect(await r.json()).toEqual({ error: "guides not loaded" });
+        }
+      });
+      // No guide is known yet, so there is nothing to look up.
+      expect(calls).toBe(0);
+    });
+
     it("404s when no Map Genie dependency is given", async () => {
       await serve(base0, async (get) => {
         const r = await get("h1/mapgenie");

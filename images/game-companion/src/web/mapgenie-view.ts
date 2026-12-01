@@ -58,11 +58,27 @@ export function filtersFor(
   return { set: "all", filters: game.filters };
 }
 
-/** "Last read N min ago" in whole minutes, never below zero; "Not read yet" without a time. */
+/**
+ * How long ago a game was read, in whole units rounded down: "just now" under a minute (and for
+ * a time ahead of this clock), minutes under 90 minutes, hours under 48 hours, days after that.
+ * "Not read yet" without a time.
+ */
 export function lastReadText(lastReadAt: string | null, now: number): string {
   const at = lastReadAt === null ? Number.NaN : Date.parse(lastReadAt);
   if (Number.isNaN(at)) return "Not read yet";
-  return `Last read ${Math.max(0, Math.floor((now - at) / 60_000))} min ago`;
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return "Last read just now";
+  if (minutes < 90) return `Last read ${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `Last read ${hours} h ago`;
+  return `Last read ${Math.floor(hours / 24)} days ago`;
+}
+
+/** "+3 this session", "−2 this session" (finds can be unmarked); null when nothing changed. */
+export function sessionText(found: number): string | null {
+  if (found > 0) return `+${found} this session`;
+  if (found < 0) return `\u2212${-found} this session`;
+  return null;
 }
 
 /** Whether a guide has Map Genie counts to show: an account on the server and a game linked. */
@@ -173,9 +189,8 @@ export function createMapGenieView(doc: Document, opts: MapGenieViewOptions): Ma
     head.append(el("h2", "mg-title", game.title ?? game.game));
     const status = el("p", "mg-status");
     status.append(el("span", "mg-read", lastReadText(game.lastReadAt, now)));
-    if (game.sessionActive) {
-      status.append(el("span", "mg-session", `+${game.sessionFound} this session`));
-    }
+    const session = game.sessionActive ? sessionText(game.sessionFound) : null;
+    if (session !== null) status.append(el("span", "mg-session", session));
     head.append(status);
     section.append(head);
 
