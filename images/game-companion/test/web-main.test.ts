@@ -7985,6 +7985,37 @@ describe("Map Genie panel", () => {
     expect($(".ach")?.hidden).toBe(false);
   });
 
+  it("shows the 🗺 button for a game with no read yet; the panel says so", async () => {
+    await start({
+      map: {
+        configured: true,
+        blocked: null,
+        games: [
+          {
+            game: "example-quest",
+            title: null,
+            lastReadAt: null,
+            sessionActive: false,
+            sessionFound: 0,
+            filters: [],
+          },
+        ],
+      },
+    });
+    expect(mapButton().hidden).toBe(false);
+    mapButton().click();
+    await flush();
+    expect(mapPanel().hidden).toBe(false);
+    expect($(".mg-title")?.textContent).toBe("example-quest");
+    expect($(".mg-read")?.textContent).toBe("Not read yet");
+    expect($(".mg-row")).toBeNull();
+    expect($(".mg-using")).toBeNull();
+    // The switch still works with nothing to list.
+    document.querySelectorAll<HTMLButtonElement>(".mg-set")[2]?.click();
+    expect($(".mg-read")?.textContent).toBe("Not read yet");
+    expect($(".mg-row")).toBeNull();
+  });
+
   it("asks once per guide and never again while the panel is closed", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

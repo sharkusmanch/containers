@@ -232,7 +232,7 @@ export interface MapGenieProgressResponse {
   /** False when the server has no Map Genie account. */
   configured: boolean;
   blocked: MapGenieBlock | null;
-  /** The guide's Map Genie games that have been seen, in the guide's order. */
+  /** The guide's Map Genie games, in the guide's order; one not read yet has no filters. */
   games: MapGenieGameView[];
 }
 

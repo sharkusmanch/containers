@@ -510,7 +510,20 @@ describe("routes", () => {
           for (let i = 0; i < 3; i += 1) {
             const r = await realFetch(`http://127.0.0.1:${port}/companion/api/guides/h1/mapgenie`);
             expect(r.status).toBe(200);
-            expect(await r.json()).toEqual({ configured: true, blocked: "budget", games: [] });
+            expect(await r.json()).toEqual({
+              configured: true,
+              blocked: "budget",
+              games: [
+                {
+                  game: "example-quest",
+                  title: null,
+                  lastReadAt: null,
+                  sessionActive: false,
+                  sessionFound: 0,
+                  filters: [],
+                },
+              ],
+            });
           }
         } finally {
           await new Promise<void>((r) => s.close(() => r()));

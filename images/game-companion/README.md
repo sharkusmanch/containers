@@ -138,6 +138,7 @@ The Outline key needs only these scopes:
 | `GET /companion/api/guides/<hubId>/marks`       | Names the hub's pages mark as missable                                      |
 | `GET /companion/api/guides/<hubId>/where`       | Guide headings that match the status line of the game being played          |
 | `GET /companion/api/guides/<hubId>/progress`    | Ticked and total checkboxes per page (`?refresh=1` re-reads the wiki)       |
+| `GET /companion/api/guides/<hubId>/mapgenie`    | The guide's Map Genie counts as last read; never asks Map Genie             |
 | `GET /companion/api/achievements/<source>/<id>` | Achievements for a game that has a guide or is being played                 |
 | `GET /companion/api/xbox`                       | The Xbox sign-in: state, and the code, gamertag or expiry that goes with it |
 | `POST /companion/api/xbox/<action>`             | `connect`, `cancel` or `disconnect` the Xbox sign-in; answers the new state |
@@ -232,7 +233,23 @@ it was.
 With a [Map Genie](https://mapgenie.io) account configured, the service reads how many of each
 map's locations the account has marked found, and publishes the counts as Prometheus metrics on
 `GET /companion/metrics`. It only reads: nothing on the account is ever marked, unmarked or
-changed, and the page itself shows none of it.
+changed. The page shows the counts of the open guide in the 🗺 panel.
+
+**The 🗺 panel.** A guide linked to a Map Genie game gets a 🗺 button in the sidebar, after 💬. It
+opens a panel that lists, for each of the guide's Map Genie games, the filters under their groups
+with found / total and a bar, complete ones dimmed, and above them when the game was last read
+("Not read yet" before the first read) and the finds of the session in progress. A notice says so
+when sign-in failed, Map Genie asked for a challenge or the day's budget is used. The Preset /
+Tracked / All switch picks the filters listed: those in the newest Mythic or Achievements preset,
+those tracked, or all of them; the choice is kept per device, and a game with none in the chosen
+set shows the next set and says which. The panel scrolls on its own, opens over the stage like
+Ask (beside the page with two panes), and a page or 🏆 closes it.
+
+The page asks `GET /companion/api/guides/<hub>/mapgenie` once when the guide changes, to decide
+whether to show the button, and again every 60 seconds and on wake while the panel is open;
+nothing is asked while it is closed. The route answers the last values the service read, from
+memory: it never triggers a request to Map Genie, so the panel is only as fresh as the reads
+described below.
 
 **Turning it on.** Set `MAPGENIE_EMAIL` and `MAPGENIE_PASSWORD`. With either one missing nothing
 is constructed, no request is made, the log says `mapgenie disabled (no credentials)` and the

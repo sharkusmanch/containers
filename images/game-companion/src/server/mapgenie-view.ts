@@ -59,6 +59,16 @@ const gameView = (game: GameSnapshot): MapGenieGameView => ({
   filters: filtersOf(game),
 });
 
+/** A game no read has been made of yet. */
+const unread = (slug: string): MapGenieGameView => ({
+  game: slug,
+  title: null,
+  lastReadAt: null,
+  sessionActive: false,
+  sessionFound: 0,
+  filters: [],
+});
+
 function blockOf(snapshot: MapGenieSnapshot): MapGenieBlock | null {
   if (snapshot.signinBlocked) return "signin";
   if (snapshot.challengeBlocked) return "challenge";
@@ -67,9 +77,10 @@ function blockOf(snapshot: MapGenieSnapshot): MapGenieBlock | null {
 }
 
 /**
- * A guide's Map Genie progress as the page is given it: the games of `slugs`, in that order, that
- * the snapshot holds. A null snapshot is a server with no Map Genie account. It only reshapes what
- * it is handed; nothing here reads Map Genie.
+ * A guide's Map Genie progress as the page is given it: every game of `slugs`, in that order. A
+ * game the snapshot does not hold yet (no read so far) is listed empty, so the page can show the
+ * guide has Map Genie counts before the first read. A null snapshot is a server with no Map Genie
+ * account, and lists no game. It only reshapes what it is handed; nothing here reads Map Genie.
  */
 export function mapgenieView(
   snapshot: MapGenieSnapshot | null,
@@ -77,10 +88,9 @@ export function mapgenieView(
 ): MapGenieProgressResponse {
   if (snapshot === null) return { configured: false, blocked: null, games: [] };
   const bySlug = new Map(snapshot.games.map((g) => [g.game, g]));
-  const games: MapGenieGameView[] = [];
-  for (const slug of slugs) {
+  const games = slugs.map((slug) => {
     const game = bySlug.get(slug);
-    if (game) games.push(gameView(game));
-  }
+    return game ? gameView(game) : unread(slug);
+  });
   return { configured: true, blocked: blockOf(snapshot), games };
 }

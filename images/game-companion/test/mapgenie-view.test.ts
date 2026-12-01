@@ -191,12 +191,41 @@ describe("mapgenieView", () => {
     });
   });
 
-  it("lists the given slugs in their order, leaving out one the snapshot lacks", () => {
+  it("lists every given slug in order, with an empty entry for one the snapshot lacks", () => {
     const view = mapgenieView(
       snapshot([game("pack-one"), game("example-quest"), game("pack-two")]),
       ["pack-two", "never-read", "pack-one"],
     );
-    expect(view.games.map((g) => g.game)).toEqual(["pack-two", "pack-one"]);
+    expect(view.games.map((g) => g.game)).toEqual(["pack-two", "never-read", "pack-one"]);
+    expect(view.games[1]).toEqual({
+      game: "never-read",
+      title: null,
+      lastReadAt: null,
+      sessionActive: false,
+      sessionFound: 0,
+      filters: [],
+    });
+  });
+
+  it("lists a guide's game before anything was read at all", () => {
+    expect(mapgenieView(snapshot([]), ["example-quest"])).toEqual({
+      configured: true,
+      blocked: null,
+      games: [
+        {
+          game: "example-quest",
+          title: null,
+          lastReadAt: null,
+          sessionActive: false,
+          sessionFound: 0,
+          filters: [],
+        },
+      ],
+    });
+  });
+
+  it("lists no game without a snapshot, whatever the slugs", () => {
+    expect(mapgenieView(null, ["example-quest"]).games).toEqual([]);
   });
 
   it("lists no game for a guide with no slugs", () => {
