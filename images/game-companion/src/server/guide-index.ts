@@ -24,6 +24,7 @@ const RA_ROW = /^\|[ \t]*(?:\*\*RA Game ID\*\*|RA Game ID)[ \t]*\|([^\n]*)$/gm;
 const STEAM_ROW = /^\|[ \t]*(?:\*\*(?:Steam )?App ID\*\*|(?:Steam )?App ID)[ \t]*\|([^\n]*)$/gm;
 const XBOX_ROW = /^\|[ \t]*(?:\*\*Xbox Title ID\*\*|Xbox Title ID)[ \t]*\|([^\n]*)$/gm;
 const TRACKED_ROW = /^\|[ \t]*(?:\*\*Tracked on\*\*|Tracked on)[ \t]*\|([^\n]*)$/gm;
+const COLLECTIBLES_ROW = /^\|[ \t]*(?:\*\*Collectibles On\*\*|Collectibles On)[ \t]*\|([^\n]*)$/gm;
 const RA_LINK = /retroachievements\.org\/game\/(\d{1,10})(?!\d)/;
 const STEAM_LINK = /store\.steampowered\.com\/app\/(\d{1,10})(?!\d)/;
 
@@ -70,6 +71,42 @@ function trackedOn(text: string): "steam" | "xbox" | null {
     if (value === "steam" || value === "xbox") return value;
   }
   return null;
+}
+
+/**
+ * The Map Genie games the first `Collectibles On` row links to, by the first path segment of
+ * each link, deduped and in order. Empty unless that row's value cell starts with `Map Genie`.
+ */
+export function parseMapGenieSlugs(text: string): string[] {
+  const row = text.replace(/\r\n/g, "\n").matchAll(COLLECTIBLES_ROW).next().value;
+  if (!row) return [];
+  const cell = (row[1] as string).split("|")[0] as string;
+  if (!cell.replace(/\*\*/g, "").trim().startsWith("Map Genie")) return [];
+  const slugs = [...cell.matchAll(/https:\/\/(?:www\.)?mapgenie\.io\/([a-z0-9-]+)/g)];
+  return [...new Set(slugs.map((m) => m[1] as string))];
+}
+
+// A line that starts `Map:` or `Maps:`, bold or not. Case-sensitive, so `DLC maps:` is no match.
+const MAPS_LINE = /^(?:\*\*)?Maps?:/;
+const MAP_LINK = /https:\/\/(?:www\.)?mapgenie\.io\/([a-z0-9-]+)\/maps\/([a-z0-9-]+)/g;
+
+/**
+ * The Map Genie maps the pages' `Map:`/`Maps:` lines link to: game slug to its map slugs,
+ * deduped and in order of appearance.
+ */
+export function parseGuideMaps(texts: string[]): Map<string, string[]> {
+  const maps = new Map<string, string[]>();
+  for (const text of texts) {
+    for (const line of text.split(/\r?\n/)) {
+      if (!MAPS_LINE.test(line)) continue;
+      for (const m of line.matchAll(MAP_LINK)) {
+        const list = maps.get(m[1] as string) ?? [];
+        if (!list.includes(m[2] as string)) list.push(m[2] as string);
+        maps.set(m[1] as string, list);
+      }
+    }
+  }
+  return maps;
 }
 
 export function parseHubIdentity(text: string): HubIdentity | null {
@@ -148,6 +185,8 @@ interface Entry {
   title: string;
   url: string;
   identity: HubIdentity | null;
+  /** The Map Genie games the hub's `Collectibles On` row links to. */
+  mapGenieSlugs: string[];
   nowPlaying: boolean;
   pages: GuidePage[];
   refs: PageRef[];
@@ -331,6 +370,11 @@ export class GuideIndex {
     return entry ? [...entry.refs] : null;
   }
 
+  /** The Map Genie games a hub's `Collectibles On` row links to; none for an unknown hub. */
+  mapGenieSlugs(hubId: string): string[] {
+    return [...(this.entries.find((e) => e.hubId === hubId)?.mapGenieSlugs ?? [])];
+  }
+
   /** The hub with its platforms: its rows, plus an Xbox title remembered from a detection. */
   private hubOf(entry: Entry): GuideHub {
     const identity = entry.identity;
@@ -397,6 +441,7 @@ export class GuideIndex {
           title: d.title,
           url: d.url,
           identity: parseHubIdentity(d.text),
+          mapGenieSlugs: parseMapGenieSlugs(d.text),
           nowPlaying: playing.has(normaliseTitle(d.title)),
           pages: node ? toPages(node.children) : [],
           refs: node ? toRefs(node.children) : [],

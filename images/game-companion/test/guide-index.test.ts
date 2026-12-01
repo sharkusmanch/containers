@@ -4,7 +4,9 @@ import {
   GuideIndex,
   isSafeGuideUrl,
   normaliseTitle,
+  parseGuideMaps,
   parseHubIdentity,
+  parseMapGenieSlugs,
   parseNowPlaying,
   platformLabel,
   type GuideSource,
@@ -831,5 +833,131 @@ describe("Xbox play IDs", () => {
     await idx.refresh();
     expect(idx.lookup("xbox", "300", "Sample Remake")).toEqual([]);
     expect(idx.lookup("xbox", "200", "Other").map((h) => h.hubId)).toEqual(["tied"]);
+  });
+});
+
+describe("parseMapGenieSlugs", () => {
+  it("reads the game from a bold row", () => {
+    expect(
+      parseMapGenieSlugs(
+        "| **Steam App ID** | 1000004 |\n| **Collectibles On** | **Map Genie**: [Example Quest](https://mapgenie.io/example-quest) |\n",
+      ),
+    ).toEqual(["example-quest"]);
+  });
+
+  it("reads every game once from a plain row, in order", () => {
+    expect(
+      parseMapGenieSlugs(
+        "| Collectibles On | Map Genie: [A](https://mapgenie.io/game-a), [Town](https://www.mapgenie.io/game-a/maps/town), [B](https://mapgenie.io/game-b) |\r\n",
+      ),
+    ).toEqual(["game-a", "game-b"]);
+  });
+
+  it("is empty for an Outline checklist", () => {
+    expect(
+      parseMapGenieSlugs(
+        "| **Collectibles On** | **Outline checklist** (see [the map](https://mapgenie.io/example-quest)) |\n",
+      ),
+    ).toEqual([]);
+  });
+
+  it("is empty for a Tracked on row and with no row", () => {
+    expect(
+      parseMapGenieSlugs("| Tracked on | Map Genie: [A](https://mapgenie.io/example-quest) |\n"),
+    ).toEqual([]);
+    expect(parseMapGenieSlugs("See [the map](https://mapgenie.io/example-quest).\n")).toEqual([]);
+    expect(parseMapGenieSlugs("")).toEqual([]);
+  });
+
+  it("ignores a link in a later cell of the row", () => {
+    expect(
+      parseMapGenieSlugs(
+        "| Collectibles On | Map Genie: [A](https://mapgenie.io/game-a) | [B](https://mapgenie.io/game-b) |\n",
+      ),
+    ).toEqual(["game-a"]);
+    expect(
+      parseMapGenieSlugs("| Collectibles On | Map Genie | [B](https://mapgenie.io/game-b) |\n"),
+    ).toEqual([]);
+  });
+
+  it("uses the first row only", () => {
+    expect(
+      parseMapGenieSlugs(
+        "| Collectibles On | Outline checklist |\n| Collectibles On | Map Genie: [A](https://mapgenie.io/game-a) |\n",
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("parseGuideMaps", () => {
+  const entries = (texts: string[]) => [...parseGuideMaps(texts)];
+
+  it("reads a Map: line and a Maps: line", () => {
+    expect(
+      entries([
+        "Map: [Harbour](https://mapgenie.io/example-quest/maps/harbour) — the main story\n",
+      ]),
+    ).toEqual([["example-quest", ["harbour"]]]);
+    expect(
+      entries([
+        "Maps: [North Vale](https://mapgenie.io/example-quest/maps/north-vale) · [Old Mine](https://www.mapgenie.io/example-quest/maps/old-mine)\r\n",
+      ]),
+    ).toEqual([["example-quest", ["north-vale", "old-mine"]]]);
+  });
+
+  it("ignores a DLC maps line and links on other lines", () => {
+    expect(
+      entries([
+        "DLC maps (not in the Mythic): [Sky Fort](https://mapgenie.io/example-quest/maps/sky-fort) — The Add-on\nSee [Harbour](https://mapgenie.io/example-quest/maps/harbour).\n",
+      ]),
+    ).toEqual([]);
+  });
+
+  it("counts a bold label", () => {
+    expect(
+      entries(["**Maps:** [Harbour](https://mapgenie.io/example-quest/maps/harbour)\n"]),
+    ).toEqual([["example-quest", ["harbour"]]]);
+  });
+
+  it("splits links to two games by slug", () => {
+    expect(
+      entries([
+        "Maps: [A](https://mapgenie.io/game-a/maps/town) · [B](https://mapgenie.io/game-b/maps/cave) · [C](https://mapgenie.io/game-a/maps/keep)\n",
+      ]),
+    ).toEqual([
+      ["game-a", ["town", "keep"]],
+      ["game-b", ["cave"]],
+    ]);
+  });
+
+  it("lists a map on two pages once", () => {
+    expect(
+      entries([
+        "Map: [Town](https://mapgenie.io/game-a/maps/town)\n",
+        "Intro\n\nMaps: [Town](https://mapgenie.io/game-a/maps/town) · [Keep](https://mapgenie.io/game-a/maps/keep)\n",
+      ]),
+    ).toEqual([["game-a", ["town", "keep"]]]);
+  });
+});
+
+describe("GuideIndex.mapGenieSlugs", () => {
+  it("gives a known hub's games, and none for other hubs", async () => {
+    const idx = new GuideIndex({
+      ...base,
+      source: source({
+        listChildren: async () => [
+          {
+            ...(docs[0] as OutlineDoc),
+            text: "| **Steam App ID** | 10 |\n| **Collectibles On** | **Map Genie**: [Example Quest](https://mapgenie.io/example-quest) |\n",
+          },
+          ...docs.slice(1),
+        ],
+      }),
+    });
+    expect(idx.mapGenieSlugs("h1")).toEqual([]);
+    await idx.refresh();
+    expect(idx.mapGenieSlugs("h1")).toEqual(["example-quest"]);
+    expect(idx.mapGenieSlugs("h2")).toEqual([]);
+    expect(idx.mapGenieSlugs("nope")).toEqual([]);
   });
 });
