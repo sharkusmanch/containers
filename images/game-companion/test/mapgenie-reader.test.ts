@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -376,6 +376,51 @@ describe("MapGenieReader", () => {
     calls = [];
     await reader().readGame("example-quest", ["town"]);
     expect(publicReads()).toEqual([`page ${TOWN_PAGE}`]);
+  });
+
+  it("keeps reading from memory when the cache cannot be written", async () => {
+    // A cache directory under a regular file: nothing can be created there.
+    await writeFile(join(dir, "blocker"), "");
+    const r = new MapGenieReader({
+      http,
+      account,
+      cacheDir: join(dir, "blocker", "cache"),
+      now: () => now,
+      log: (line) => logs.push({ line }),
+    });
+    for (let i = 0; i < 4; i++) {
+      const read = await r.readGame("example-quest", ["town"]);
+      expect(read.maps).toEqual([TOWN]);
+      now += 5 * MINUTE;
+    }
+    expect(publicReads()).toEqual([`page ${TOWN_PAGE}`, `map_data ${TOWN_DATA}`]);
+    expect(logs).toEqual([{ line: "mapgenie cache write failed" }]);
+
+    // The memory copy ages out like a file would.
+    now = T0 + DAY + 1000;
+    await r.readGame("example-quest", ["town"]);
+    expect(publicReads()).toHaveLength(4);
+  });
+
+  it("keeps reading from memory when an expired cache file cannot be replaced", async () => {
+    await reader().readGame("example-quest", ["town"]);
+    // A directory where each temp file would go, so every later write fails and the old files stay.
+    for (const path of [TOWN_PAGE, TOWN_DATA]) {
+      for (let seq = 1; seq <= 8; seq++) {
+        await mkdir(join(dir, `${cacheName(path)}.${process.pid}.${seq}.tmp`));
+      }
+    }
+    calls = [];
+    now = T0 + DAY + 1000;
+    const r = reader();
+    for (let i = 0; i < 4; i++) {
+      const read = await r.readGame("example-quest", ["town"]);
+      expect(read.maps).toEqual([TOWN]);
+      now += 5 * MINUTE;
+    }
+    expect(publicReads()).toEqual([`page ${TOWN_PAGE}`, `map_data ${TOWN_DATA}`]);
+    expect(logs).toEqual([{ line: "mapgenie cache write failed" }]);
+    expect((await stat(join(dir, cacheName(TOWN_PAGE)))).mtimeMs).toBe(T0);
   });
 
   it("prunes old cache files", async () => {

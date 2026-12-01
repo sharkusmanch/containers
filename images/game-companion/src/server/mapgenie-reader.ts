@@ -163,10 +163,11 @@ export class MapGenieReader {
       () => null,
     );
 
-    // The memo stands in for the file while the file is the one it came from, and when there is
-    // no file at all: a cache that cannot be written must not turn into a fetch per read.
+    // A fresh memo wins unless the disk holds something newer. That covers a cache that cannot
+    // be written, with no file or with an expired one left behind: it must not turn into a fetch
+    // per read.
     const memo = this.parsed.get(path);
-    if (memo && this.fresh(memo.mtimeMs) && (onDisk === null || onDisk === memo.mtimeMs)) {
+    if (memo && this.fresh(memo.mtimeMs) && (onDisk === null || onDisk <= memo.mtimeMs)) {
       return memo.value as T;
     }
     if (onDisk !== null && this.fresh(onDisk)) {
