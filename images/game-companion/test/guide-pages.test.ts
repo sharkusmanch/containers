@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   checkboxProgress,
   findInPages,
@@ -952,6 +952,54 @@ describe("GuidePageService", () => {
       failing.add("a");
       failing.add("b");
       await expect(make().guideTexts("h1")).rejects.toThrow("guide pages unavailable");
+    });
+  });
+
+  describe("onLoad", () => {
+    type Seen = [hubId: string, ids: string[], complete: boolean];
+    const listener = (seen: Seen[]) => (hubId: string, pages: PageText[], complete: boolean) => {
+      seen.push([hubId, pages.map((p) => p.id), complete]);
+    };
+
+    it("is told of each load of a hub's pages, and not of an answer from the cache", async () => {
+      const { make, state } = setup();
+      const seen: Seen[] = [];
+      const svc = make({ ttlMs: 60_000, onLoad: listener(seen) });
+      await svc.texts("h1");
+      await svc.marks("h1");
+      expect(seen).toEqual([["h1", ["a", "b"], true]]);
+      state.clock += 60_000;
+      await svc.texts("h1"); // The held copy; the reload runs behind it.
+      await vi.waitFor(() => expect(seen).toHaveLength(2));
+      expect(seen[1]).toEqual(["h1", ["a", "b"], true]);
+    });
+
+    it("is told when a page is missing", async () => {
+      const { make, failing } = setup();
+      failing.add("b");
+      const seen: Seen[] = [];
+      await make({ onLoad: listener(seen) }).texts("h1");
+      expect(seen).toEqual([["h1", ["a"], false]]);
+    });
+
+    it("is not told of a load that got no page at all", async () => {
+      const { make, failing } = setup();
+      failing.add("a");
+      failing.add("b");
+      const seen: Seen[] = [];
+      await expect(make({ onLoad: listener(seen) }).texts("h1")).rejects.toThrow();
+      expect(seen).toEqual([]);
+    });
+
+    it("keeps the load when the listener throws", async () => {
+      const { make } = setup();
+      const svc = make({
+        onLoad: () => {
+          throw new Error("listener broke");
+        },
+      });
+      expect((await svc.texts("h1"))?.map((p) => p.id)).toEqual(["a", "b"]);
+      expect((await svc.guideTexts("h1"))?.complete).toBe(true);
     });
   });
 

@@ -478,6 +478,11 @@ export interface GuidePageServiceOptions {
   progressTtlMs?: number;
   /** Younger than this, a held copy is not reloaded even when `progress` is asked to refresh. Default five seconds. */
   refreshMinAgeMs?: number;
+  /**
+   * Told of each load that stored a hub's pages, with whether they are all of them (as
+   * `guideTexts` says). Not told of an answer from the cache. A listener that throws is ignored.
+   */
+  onLoad?: (hubId: string, pages: PageText[], complete: boolean) => void;
 }
 
 interface CacheEntry {
@@ -676,6 +681,11 @@ export class GuidePageService {
           ttlMs: complete ? this.ttlMs : this.partialTtlMs,
           chars: pages.reduce((n, p) => n + p.text.length, 0),
         });
+        try {
+          this.opts.onLoad?.(hubId, [...pages], complete);
+        } catch {
+          // A broken listener must not cost the load.
+        }
         return pages;
       })
       .finally(() => this.inFlight.delete(hubId));
