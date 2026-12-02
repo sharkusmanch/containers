@@ -4,7 +4,7 @@
 ARG CHANGEDETECTION_MCP_COMMIT=68c1bdec4f1b8f888bebe41f583dbf363b89acf7
 
 # renovate: datasource=github-releases depName=sparfenyuk/mcp-proxy
-ARG MCP_PROXY_VERSION=v0.15.1
+ARG MCP_PROXY_VERSION=v0.15.2
 
 # Held at 1.x ON PURPOSE. mcp-proxy 0.12.0 declares `mcp>=1.17.0` with no upper
 # bound, but mcp 2.x dropped `mcp.server.lowlevel.server.request_ctx`, which
