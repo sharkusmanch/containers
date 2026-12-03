@@ -44,3 +44,7 @@ See [upstream documentation](https://github.com/Fabbi/autoshift#configuration) f
 - Multi-stage build for smaller image size
 - Alpine-based instead of Debian
 - Runs as non-root user (UID 10000)
+- `patches/browser-headers.patch`: sends a browser User-Agent and an `Accept: text/html`
+  header. SHiFT's WAF answers `403 Forbidden` to httpx's defaults, so without it every
+  key fails with "Could not retrieve Token" and nothing is redeemed (upstream #73; the
+  unreleased upstream fix #74 sends only the User-Agent, which no longer passes).

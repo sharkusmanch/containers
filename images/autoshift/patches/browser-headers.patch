@@ -1,0 +1,46 @@
+Local fix: send browser-like request headers so SHiFT's WAF stops answering 403.
+
+Since ~2026-10 shift.gearboxsoftware.com sits behind an AWS WAF (awselb) that returns
+`403 Forbidden` to the httpx client before any page renders. Every run then logs
+"no token" / "Could not retrieve Token" for every key and redeems nothing (upstream
+issue Fabbi/autoshift#73). The re-login path cannot recover: it needs the CSRF token
+from /home, which is also 403'd.
+
+Measured 2026-12-03: a browser User-Agent alone is not enough (still 403); page
+routes (/home, /rewards) additionally require an Accept header naming text/html.
+httpx's default `Accept: */*` is refused there. The XHR/JSON endpoints
+(/entitlement_offer_codes, /code_redemptions/...) accept `*/*` and
+`application/json`, so the per-request `accept: application/json` on the
+status poll keeps working.
+
+Upstream master has a UA-only fix (PR #74, unreleased) that no longer suffices.
+Drop this patch once a release ships both headers: it stops applying then.
+--- a/autoshift/shift.py
++++ b/autoshift/shift.py
+@@ -35,7 +35,15 @@
+ 
+ base_url = "https://shift.gearboxsoftware.com"
+ 
++# SHiFT sits behind an AWS WAF that answers 403 Forbidden to non-browser clients:
++# it needs a browser User-Agent and, on page routes (/home, /rewards), an Accept
++# header naming text/html. httpx's defaults (python-httpx UA, Accept: */*) fail both.
++browser_headers = {
++    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
++    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
++}
+ 
++
+ def json_headers(token: str) -> dict[str, str]:
+     return {"x-csrf-token": token, "x-requested-with": "XMLHttpRequest"}
+ 
+@@ -86,7 +94,9 @@
+     def __init__(self):
+         # try to load cookies. Query for login data if not present
+         self.cookies = self.__load_cookie()
+-        self.client = httpx.Client(follow_redirects=True, cookies=self.cookies)
++        self.client = httpx.Client(
++            follow_redirects=True, cookies=self.cookies, headers=browser_headers
++        )
+ 
+     def login(self, user: str | None = None, pw: str | None = None):
+         if self.cookies:

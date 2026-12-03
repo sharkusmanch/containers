@@ -25,6 +25,14 @@ WORKDIR /build
 RUN wget -qO- "https://github.com/Fabbi/autoshift/archive/refs/tags/${AUTOSHIFT_VERSION}.tar.gz" \
     | tar xz --strip-components=1
 
+# Apply local patches (see each patches/*.patch header). A patch that fails to apply
+# fails the build: that is the signal upstream shipped the fix and the patch can go.
+RUN --mount=type=cache,target=/var/cache/apk \
+    apk add --no-cache patch
+COPY patches/ /build/patches/
+RUN for p in /build/patches/*.patch; do echo "== applying $p =="; patch -p1 < "$p" || exit 1; done \
+    && rm -rf /build/patches
+
 # Install dependencies with caching
 ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
