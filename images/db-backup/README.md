@@ -1,7 +1,8 @@
 # db-backup
 
 Database dump toolbox for backup CronJobs. Bakes the PostgreSQL, MariaDB and
-MongoDB client tools (plus `curl` and `jq` for OpenBao raft snapshots) into a
+MongoDB client tools (plus `curl` and `jq` for OpenBao raft snapshots, and `age`
+for encrypting dumps to a public recipient) into a
 pinned Alpine image, replacing per-run `apk add` in the cluster's `db-backup`
 CronJob.
 The backup script itself is not in the image — it stays a GitOps-managed
@@ -9,17 +10,18 @@ ConfigMap in the cluster repo.
 
 ## Upstream
 
-- **Repository**: [Alpine Linux packages](https://pkgs.alpinelinux.org/) — `postgresql18-client`, `mariadb-client`, `mongodb-tools`, `curl`, `jq`
-- **Version**: 1.1.0 (curated; tools track the pinned Alpine branch at build time)
+- **Repository**: [Alpine Linux packages](https://pkgs.alpinelinux.org/) — `postgresql18-client`, `mariadb-client`, `mongodb-tools`, `curl`, `jq`, `age`
+- **Version**: 1.2.0 (curated; tools track the pinned Alpine branch at build time)
 
 ## Usage
 
 ```bash
 # The consuming CronJob mounts its backup script and runs it directly:
-docker run --rm -v ./backup.sh:/scripts/backup.sh ghcr.io/sharkusmanch/containers/db-backup:1.1.0 /scripts/backup.sh
+docker run --rm -v ./backup.sh:/scripts/backup.sh ghcr.io/sharkusmanch/containers/db-backup:1.2.0 /scripts/backup.sh
 
 # Tools available: pg_dump, pg_restore, psql, mysqldump/mariadb-dump, mysql,
-#                  mongodump, mongorestore, mongoexport/mongoimport, bsondump, curl, jq
+#                  mongodump, mongorestore, mongoexport/mongoimport, bsondump, curl, jq,
+#                  age, age-keygen (>= 1.3: hybrid post-quantum recipients)
 ```
 
 ## Environment Variables
