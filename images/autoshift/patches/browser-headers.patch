@@ -8,16 +8,21 @@ from /home, which is also 403'd.
 
 Measured 2026-12-03: a browser User-Agent alone is not enough (still 403); page
 routes (/home, /rewards) additionally require an Accept header naming text/html.
-httpx's default `Accept: */*` is refused there. The XHR/JSON endpoints
-(/entitlement_offer_codes, /code_redemptions/...) accept `*/*` and
-`application/json`, so the per-request `accept: application/json` on the
-status poll keeps working.
+httpx's default `Accept: */*` is refused there. So the client default becomes a
+browser UA + browser Accept.
 
-Upstream master has a UA-only fix (PR #74, unreleased) that no longer suffices.
-Drop this patch once a release ships both headers: it stops applying then.
+The XHR endpoints (/entitlement_offer_codes, the redemption status poll) must keep
+`Accept: */*`, which the WAF allows there: with text/html, SHiFT answers a rate
+limit with a 302 to /rewards instead of a 429, so redeem() logs the page as
+Status.UNKNOWN and keeps going instead of pausing 60s (Status.SLOWDOWN). json_headers()
+therefore pins `accept: */*`.
+
+Upstream master has a UA-only fix (PR #74, unreleased) that no longer suffices;
+both headers are proposed in Fabbi/autoshift#75. Drop this patch once a release
+ships them: it stops applying then.
 --- a/autoshift/shift.py
 +++ b/autoshift/shift.py
-@@ -35,7 +35,15 @@
+@@ -35,9 +35,24 @@
  
  base_url = "https://shift.gearboxsoftware.com"
  
@@ -31,9 +36,19 @@ Drop this patch once a release ships both headers: it stops applying then.
  
 +
  def json_headers(token: str) -> dict[str, str]:
-     return {"x-csrf-token": token, "x-requested-with": "XMLHttpRequest"}
+-    return {"x-csrf-token": token, "x-requested-with": "XMLHttpRequest"}
++    # XHR endpoints keep `*/*` (the WAF allows it there): with text/html a rate
++    # limit comes back as a 302 to /rewards instead of a 429, and redeem() never
++    # sees Status.SLOWDOWN.
++    return {
++        "x-csrf-token": token,
++        "x-requested-with": "XMLHttpRequest",
++        "accept": "*/*",
++    }
  
-@@ -86,7 +94,9 @@
+ 
+ # filthy enum hack with auto convert
+@@ -86,7 +101,9 @@
      def __init__(self):
          # try to load cookies. Query for login data if not present
          self.cookies = self.__load_cookie()

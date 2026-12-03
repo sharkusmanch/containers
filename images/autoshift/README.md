@@ -48,3 +48,4 @@ See [upstream documentation](https://github.com/Fabbi/autoshift#configuration) f
   header. SHiFT's WAF answers `403 Forbidden` to httpx's defaults, so without it every
   key fails with "Could not retrieve Token" and nothing is redeemed (upstream #73; the
   unreleased upstream fix #74 sends only the User-Agent, which no longer passes).
+  XHR lookups keep `Accept: */*` so rate limits still arrive as 429 (see the patch header).
