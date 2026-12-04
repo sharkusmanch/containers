@@ -236,6 +236,15 @@ def same_identity(conn, game_id: int) -> frozenset[int]:
     return _identity(game_id, _identity_maps(conn))
 
 
+def same_identities(conn, game_ids: Iterable[int]) -> frozenset[int]:
+    """The union of each game's `same_identity`, reading the identity maps once for all of them."""
+    game_ids = list(game_ids)
+    if not game_ids:
+        return frozenset()
+    maps = _identity_maps(conn)
+    return frozenset().union(*(_identity(g, maps) for g in game_ids))
+
+
 def candidates(conn, game_ids: Iterable[int] | None = None) -> list[Candidate]:
     sql = "SELECT id, name, release_year FROM game WHERE id IN (SELECT game_id FROM alias)"
     args: tuple = ()

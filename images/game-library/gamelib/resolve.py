@@ -59,7 +59,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from .games import (BUNDLE_LINKS, DLC_SQL, DLC_TYPES, STUB_WHERE, add_bundle_contents, candidates, game_child_sql,
-                    is_stub, provisional_game, record_type, same_identity, stub_igdb_ids, upsert_igdb_game)
+                    is_stub, provisional_game, record_type, same_identities, stub_igdb_ids, upsert_igdb_game)
 from .igdb import IgdbError
 from .match.rules import match_title
 from .normalize import norm
@@ -250,10 +250,7 @@ def _by_id(conn, igdb, source_id: str, ids: tuple[tuple[int, ...], str], now: da
 
 
 def _by_title(conn, igdb, title: str, now: datetime) -> _Decision:
-    found = _upsert_named(conn, igdb.search(title), now)
-    pool: set[int] = set()
-    for gid in found:
-        pool |= same_identity(conn, gid)
+    pool = same_identities(conn, _upsert_named(conn, igdb.search(title), now))
     result = match_title(title, candidates(conn, game_ids=pool) if pool else [])
     listed = tuple(result.candidates)
     if result.outcome == "match":

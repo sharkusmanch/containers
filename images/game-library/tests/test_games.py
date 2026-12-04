@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from gamelib.db import connect, migrate
 from gamelib.games import (STUB_WHERE, add_bundle_contents, candidates, is_stub, link_relations,
-                           provisional_game, same_identity, stub_igdb_ids, upsert_igdb_game)
+                           provisional_game, same_identities, same_identity, stub_igdb_ids, upsert_igdb_game)
 from gamelib.match.signature import signature
 from gamelib.normalize import norm
 
@@ -329,3 +329,21 @@ def test_provisional_rejects_blank_title(conn):
 def test_provisional_game_is_not_a_stub(conn):
     gid = provisional_game(conn, "xbox", "k", "Title", NOW)
     assert not is_stub(conn.execute("SELECT * FROM game WHERE id = ?", (gid,)).fetchone())
+
+
+def test_same_identities_is_the_union_of_each_family_from_one_scan(conn):
+    """Minor (final review): the resolver's candidate pool reads the identity maps once, not once per result."""
+    base = upsert_igdb_game(conn, rec(1, "Base"), NOW)
+    e1 = upsert_igdb_game(conn, rec(2, "Base Deluxe", version_parent=1), NOW)
+    upsert_igdb_game(conn, rec(3, "Base Gold", version_parent=1), NOW)
+    dlc = upsert_igdb_game(conn, rec(4, "Base DLC", parent_game=1), NOW)
+    other = upsert_igdb_game(conn, rec(5, "Other"), NOW)
+    lone = upsert_igdb_game(conn, rec(6, "Lone", version_parent=99), NOW)
+    ids = [e1, dlc, other, lone, base]
+    scans = []
+    conn.set_trace_callback(lambda sql: scans.append(sql) if "version_parent IS NOT NULL" in sql else None)
+    pool = same_identities(conn, ids)
+    conn.set_trace_callback(None)
+    assert pool == frozenset().union(*(same_identity(conn, g) for g in ids))
+    assert len(scans) == 1
+    assert same_identities(conn, []) == frozenset()
