@@ -16,7 +16,8 @@ For one entry (`resolve_one`):
 1. An ignored entry is skipped: no IGDB call; its resolution is marked `ignored` so it is not revisited
    until the override or the basis changes.
 2. Id lookup when `ids_for` gives ids: `by_external`, then the game record itself (`games`). An id IGDB has
-   no named record for counts as a miss (a stub is never resolved to). Hit: `resolved`, method
+   no named record for counts as a miss (a stub is never resolved to), and so does a store id IGDB maps to
+   more than one game (`by_external` leaves it out). Hit: `resolved`, method
    `id:<store>`, confidence 1.0. A DLC-type game resolved by id, or a bundle whose contents are all DLC,
    makes the entry's effective kind `dlc` (`EFFECTIVE_KIND`); the entry's own `kind` column is not changed.
 3. Title: `search(effective title)`; the named results are upserted, and they plus each one's

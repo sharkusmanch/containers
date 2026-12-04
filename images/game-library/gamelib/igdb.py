@@ -283,10 +283,12 @@ class Igdb:
             conn.close()
 
     def by_external(self, source_ids: tuple[int, ...], uids: list[str]) -> dict[str, int]:
+        """uid -> IGDB game id. A uid whose rows name more than one game is left out: picking one would be a
+        guess reported at confidence 1.0, so the title path decides instead."""
         if not source_ids or not uids:
             return {}
         sources = ",".join(str(int(s)) for s in source_ids)
-        out: dict[str, int] = {}
+        found: dict[str, set[int]] = {}
         for i in range(0, len(uids), _BATCH):
             listing = ",".join(_quote(u) for u in uids[i:i + _BATCH])
             body = (f"fields game,uid,external_game_source; where uid = ({listing}) & "
@@ -294,8 +296,8 @@ class Igdb:
             for r in self.query("external_games", body):
                 game = r.get("game")
                 if isinstance(game, int) and r.get("uid") is not None:
-                    out.setdefault(str(r["uid"]), game)
-        return out
+                    found.setdefault(str(r["uid"]), set()).add(game)
+        return {uid: next(iter(games)) for uid, games in found.items() if len(games) == 1}
 
     def games(self, ids: list[int]) -> list[dict]:
         out: list[dict] = []

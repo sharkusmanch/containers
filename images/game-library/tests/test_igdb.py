@@ -276,10 +276,15 @@ def test_by_external_batches_of_100_and_merges(rig):
     assert out == {str(i): 1000 + i for i in range(250)}
 
 
-def test_by_external_first_row_wins(rig):
+def test_by_external_a_uid_naming_two_games_is_a_miss(rig):
+    """I5: one store id, two IGDB games: which one is a guess, so neither is an id hit (the title path decides).
+    The same game under both Microsoft sources is still a hit."""
     c, tr, _ = rig
-    tr.api = [(200, b'[{"game": 1, "uid": "a"}, {"game": 2, "uid": "a"}]')]
-    assert c.by_external((1,), ["a"]) == {"a": 1}
+    tr.api = [(200, json.dumps([{"game": 1, "uid": "a", "external_game_source": 11},
+                                {"game": 2, "uid": "a", "external_game_source": 54},
+                                {"game": 3, "uid": "b", "external_game_source": 11},
+                                {"game": 3, "uid": "b", "external_game_source": 54}]).encode())]
+    assert c.by_external((11, 54), ["a", "b"]) == {"b": 3}
 
 
 def test_by_external_empty_makes_no_request(rig):
