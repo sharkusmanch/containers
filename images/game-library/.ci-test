@@ -14,8 +14,8 @@ work=$(mktemp -d)
 image="game-library-test:${GITHUB_RUN_ID:-local}-$$"
 container=""
 cleanup() {
-  [ -n "$container" ] && docker rm -f -v "$container" >/dev/null 2>&1
-  docker image rm "$image" >/dev/null 2>&1
+  [ -n "$container" ] && docker rm -f -v "$container" >/dev/null 2>&1 || true
+  docker image rm "$image" >/dev/null 2>&1 || true
   rm -rf "$work"
   return 0
 }
@@ -67,9 +67,10 @@ if [ "$code" != 200 ]; then
 fi
 
 # Backups read the database as another user: it must be created world-readable.
-mode=$(docker exec "$container" stat -c '%a' /data/library.sqlite)
+mode=$(docker exec "$container" stat -c '%a' /data/library.sqlite 2>/dev/null || true)
 if [ "$mode" != 644 ]; then
-  echo "smoke test: /data/library.sqlite has mode ${mode}, expected 644"
+  echo "smoke test: /data/library.sqlite has mode '${mode}', expected 644"
+  docker logs "$container" || true
   exit 1
 fi
 
