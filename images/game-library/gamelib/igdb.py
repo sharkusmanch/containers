@@ -32,6 +32,7 @@ GAME_FIELDS = ("name,slug,game_type,first_release_date,version_parent,version_ti
 # (confirm against IGDB's game_types endpoint in Task 9)
 SEARCH_TYPES = (0, 3, 4, 8, 9, 10, 11)
 _BATCH = 100
+_MAX_TOKEN_TTL = 86400 * 60
 
 
 class IgdbError(Exception):
@@ -150,7 +151,9 @@ class Igdb:
             payload = json.loads(data)
             token, ttl = payload["access_token"], float(payload.get("expires_in", 3600))
         except (ValueError, KeyError, TypeError, AttributeError):
-            pass
+            token = None
+        if token is not None and not (math.isfinite(ttl) and 0 < ttl <= _MAX_TOKEN_TTL):
+            token = None
         if token is None:
             raise IgdbError("IGDB token response unreadable", 60)
         self._token = token
@@ -176,7 +179,14 @@ class Igdb:
                 raise self._fail(what, None)
             status, data, hdrs = resp
             if status == 200:
-                return data.decode("utf-8", "replace")
+                text = None
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    pass
+                if text is None:
+                    raise IgdbError(f"IGDB {what} returned undecodable text", 60)
+                return text
             if status == 401 and attempt == 0:
                 self._token = None
                 continue
@@ -200,10 +210,13 @@ class Igdb:
                 except ValueError:
                     pass  # unreadable cache row: refetch
             text = self._fetch(endpoint, body)
+            result = None
             try:
                 result = json.loads(text)
             except ValueError:
-                raise IgdbError(f"IGDB /{endpoint} returned unreadable JSON", 60) from None
+                pass
+            if result is None:
+                raise IgdbError(f"IGDB /{endpoint} returned unreadable JSON", 60)
             if not isinstance(result, list):
                 raise IgdbError(f"IGDB /{endpoint} returned an unexpected shape", 60)
             conn.execute("INSERT OR REPLACE INTO igdb_cache (request_hash, endpoint, body, fetched_at) "

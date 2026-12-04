@@ -396,3 +396,35 @@ def test_transport_truncated_body_raises_oserror(server):
 def test_transport_connection_refused_raises_oserror():
     with pytest.raises(OSError):
         urllib_transport(2)("POST", "http://127.0.0.1:1/", b"x", {})
+
+
+def test_invalid_utf8_is_an_error_and_not_cached(rig):
+    c, tr, _ = rig
+    tr.api = [(200, b'[{"name": "\xff\xfe"}]')]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.retry_after == 60
+    assert e.value.__context__ is None and e.value.__cause__ is None
+    conn = c._conn_factory()
+    assert conn.execute("SELECT COUNT(*) FROM igdb_cache").fetchone()[0] == 0
+    conn.close()
+
+
+def test_unreadable_json_has_no_context(rig):
+    c, tr, _ = rig
+    tr.api = [(200, b"not json")]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.retry_after == 60
+    assert e.value.__context__ is None and e.value.__cause__ is None
+
+
+@pytest.mark.parametrize("ttl", ["Infinity", "NaN", "-5", "0", "1e12"])
+def test_bad_expires_in_is_a_bad_token_response(rig, ttl):
+    c, tr, _ = rig
+    tr.token = [(200, f'{{"access_token": "{TOKEN}", "expires_in": {ttl}}}'.encode())]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.retry_after == 60
+    assert e.value.__context__ is None and e.value.__cause__ is None
+    assert TOKEN not in str(e.value)
