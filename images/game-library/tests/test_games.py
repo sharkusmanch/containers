@@ -67,7 +67,7 @@ def _relations(conn):
 def test_relations_are_order_independent(conn, tmp_path):
     base = rec(1, "Halo", remasters=[{"id": 2}])
     remaster = rec(2, "Halo Anniversary", game_type=9, version_parent=1)
-    upsert_igdb_game(conn, base, NOW)
+    base_id = upsert_igdb_game(conn, base, NOW)
     upsert_igdb_game(conn, remaster, NOW)
     other = connect(str(tmp_path / "o.sqlite"))
     migrate(other)
@@ -78,7 +78,7 @@ def test_relations_are_order_independent(conn, tmp_path):
     assert rows(conn, "SELECT COUNT(*) FROM game") == [(2,)]
     assert rows(other, "SELECT name, game_type FROM game ORDER BY igdb_id") == [
         ("Halo", "main_game"), ("Halo Anniversary", "remaster")]
-    link_relations(conn, 1, base, NOW)  # idempotent
+    link_relations(conn, base_id, base, NOW)  # idempotent
     assert _relations(conn) == expect
 
 
@@ -230,12 +230,86 @@ def test_provisional_retitle_replaces_source_alias(conn):
     assert rows(conn, "SELECT alias_norm, kind FROM alias WHERE game_id = ?", a) == [("new title", "source")]
 
 
-def test_alias_clash_keeps_stronger_kind(conn):
+def test_igdb_alias_clash_keeps_stronger_igdb_kind(conn):
     gid = upsert_igdb_game(conn, rec(1, "Halo", alternative_names=[{"name": "HALO"}, {"name": "Ce"}],
                                      game_localizations=[{"name": "ce"}]), NOW)
     assert rows(conn, "SELECT alias_norm, kind FROM alias WHERE game_id = ? ORDER BY rowid", gid) == [
         ("halo", "name"), ("ce", "alternative")]
+
+
+def _aliases(conn, gid):
+    return sorted(rows(conn, "SELECT alias_norm, kind FROM alias WHERE game_id = ?", gid))
+
+
+def test_manual_alias_survives_igdb_adding_and_dropping_the_same_text(conn):
+    gid = upsert_igdb_game(conn, rec(1, "Halo"), NOW)
     conn.execute("INSERT INTO alias VALUES (?, 'zed', 'manual')", (gid,))
     upsert_igdb_game(conn, rec(1, "Halo", game_localizations=[{"name": "Zed"}]), NOW)
-    assert ("zed", "localization") in rows(conn, "SELECT alias_norm, kind FROM alias WHERE game_id = ?", gid)
-    assert ("zed", "manual") not in rows(conn, "SELECT alias_norm, kind FROM alias WHERE game_id = ?", gid)
+    assert _aliases(conn, gid) == [("halo", "name"), ("zed", "localization"), ("zed", "manual")]
+    upsert_igdb_game(conn, rec(1, "Halo"), NOW)
+    assert _aliases(conn, gid) == [("halo", "name"), ("zed", "manual")]
+
+
+def test_source_alias_survives_igdb_rename(conn):
+    gid = upsert_igdb_game(conn, rec(1, "Halo"), NOW)
+    conn.execute("INSERT INTO alias VALUES (?, 'halo ce', 'source')", (gid,))
+    upsert_igdb_game(conn, rec(1, "Halo CE"), NOW)
+    upsert_igdb_game(conn, rec(1, "Halo Combat Evolved"), NOW)
+    assert _aliases(conn, gid) == [("halo ce", "source"), ("halo combat evolved", "name")]
+
+
+def test_candidates_collapse_each_text_to_its_strongest_kind(conn):
+    gid = upsert_igdb_game(conn, rec(1, "Halo", game_localizations=[{"name": "Zed"}, {"name": "Ce"}]), NOW)
+    conn.execute("INSERT INTO alias VALUES (?, 'zed', 'manual')", (gid,))
+    conn.execute("INSERT INTO alias VALUES (?, 'ce', 'source')", (gid,))
+    conn.execute("INSERT INTO alias VALUES (?, 'only manual', 'manual')", (gid,))
+    (c,) = candidates(conn)
+    assert dict(c.aliases) == {"halo": "name", "zed": "localization", "ce": "source", "only manual": "manual"}
+    assert len(c.aliases) == 4
+
+
+def test_nameless_record_does_not_relink(conn):
+    gid = upsert_igdb_game(conn, rec(2, "Ed", version_parent=1), NOW)
+    before = dump(conn)
+    assert upsert_igdb_game(conn, {"id": 2, "version_parent": 7, "remasters": [8]}, NOW) == gid
+    assert dump(conn) == before
+
+
+def test_standalone_failure_leaves_no_open_transaction(conn):
+    assert not conn.in_transaction
+    try:
+        upsert_igdb_game(conn, rec(1, "X", alternative_names=[3]), NOW)
+    except AttributeError:
+        pass
+    assert not conn.in_transaction
+    assert rows(conn, "SELECT COUNT(*) FROM game") == [(0,)]
+    upsert_igdb_game(conn, rec(1, "X"), NOW)
+    assert not conn.in_transaction  # committed
+
+
+def test_nested_failure_keeps_callers_transaction(conn):
+    conn.execute("BEGIN IMMEDIATE")
+    upsert_igdb_game(conn, rec(1, "Kept"), NOW)
+    try:
+        upsert_igdb_game(conn, rec(2, "Lost", alternative_names=[3]), NOW)
+    except AttributeError:
+        pass
+    assert conn.in_transaction
+    conn.execute("ROLLBACK")
+    assert rows(conn, "SELECT COUNT(*) FROM game") == [(0,)]
+
+
+def test_provisional_rejects_blank_title(conn):
+    for bad in ("", "   "):
+        try:
+            provisional_game(conn, "xbox", "k", bad, NOW)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("expected ValueError")
+    assert rows(conn, "SELECT COUNT(*) FROM game") == [(0,)]
+
+
+def test_provisional_game_is_not_a_stub(conn):
+    gid = provisional_game(conn, "xbox", "k", "Title", NOW)
+    assert not is_stub(conn.execute("SELECT * FROM game WHERE id = ?", (gid,)).fetchone())

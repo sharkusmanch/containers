@@ -38,28 +38,32 @@ _IGDB_ALIAS_KINDS = ("name", "alternative", "localization")
 _STRENGTH = {"name": 0, "source": 1, "alternative": 2, "localization": 3, "manual": 4}  # lower wins
 
 # SQL for "this game row is a stub": an IGDB id a record mentioned, not yet fetched. (A real game
-# always has a name.)
-STUB_WHERE = "name = ''"
+# always has a name, and a provisional game has no IGDB id.)
+STUB_WHERE = "name = '' AND igdb_id IS NOT NULL"
 _EPOCH = fmt_ts(datetime(1970, 1, 1, tzinfo=timezone.utc))
 
 
 def is_stub(row_or_name) -> bool:
-    """True for a stub game: pass the game's name, or a row/dict with a `name`."""
-    name = row_or_name if isinstance(row_or_name, str) else row_or_name["name"]
-    return name == ""
+    """True for a stub game (see `STUB_WHERE`): a game row/dict, or just a name (then only the name is checked)."""
+    if isinstance(row_or_name, str):
+        return row_or_name == ""
+    return row_or_name["name"] == "" and row_or_name["igdb_id"] is not None
 
 
 @contextmanager
 def _atomic(conn, name: str):
-    conn.execute(f"SAVEPOINT {name}")
+    """All-or-nothing: its own transaction when none is open, else a SAVEPOINT in the caller's."""
+    own = not conn.in_transaction
+    conn.execute("BEGIN IMMEDIATE" if own else f"SAVEPOINT {name}")
     try:
         yield
     except BaseException:
-        conn.execute(f"ROLLBACK TO {name}")
-        conn.execute(f"RELEASE {name}")
+        if conn.in_transaction:  # a dead transaction (disk full, I/O error) must not mask the cause
+            conn.execute("ROLLBACK" if own else f"ROLLBACK TO {name}")
+            if not own:
+                conn.execute(f"RELEASE {name}")
         raise
-    conn.execute(f"RELEASE {name}")
-
+    conn.execute("COMMIT" if own else f"RELEASE {name}")
 
 
 def _id(value) -> int | None:
@@ -89,16 +93,20 @@ def _local_id(conn, igdb_id: int) -> int:
 
 
 def _add_alias(conn, game_id: int, text: str | None, kind: str) -> None:
-    """Store one alias per (game, normalised text); on a clash the stronger kind stays."""
+    """Store an alias. Among the IGDB-owned kinds one row per (game, text) stays, the stronger kind; a
+    `source` or `manual` row is the user's and is never replaced or deleted for an IGDB kind."""
     n = norm(text or "")
     if not n:
         return
-    row = conn.execute("SELECT kind FROM alias WHERE game_id = ? AND alias_norm = ?", (game_id, n)).fetchone()
-    if row:
-        if _STRENGTH[row["kind"]] <= _STRENGTH[kind]:
-            return
-        conn.execute("DELETE FROM alias WHERE game_id = ? AND alias_norm = ?", (game_id, n))
-    conn.execute("INSERT INTO alias (game_id, alias_norm, kind) VALUES (?, ?, ?)", (game_id, n, kind))
+    if kind in _IGDB_ALIAS_KINDS:
+        held = conn.execute("SELECT kind FROM alias WHERE game_id = ? AND alias_norm = ? AND kind IN (?, ?, ?)",
+                            (game_id, n, *_IGDB_ALIAS_KINDS)).fetchone()
+        if held:
+            if _STRENGTH[held["kind"]] <= _STRENGTH[kind]:
+                return
+            conn.execute("DELETE FROM alias WHERE game_id = ? AND alias_norm = ? AND kind = ?",
+                         (game_id, n, held["kind"]))
+    conn.execute("INSERT OR IGNORE INTO alias (game_id, alias_norm, kind) VALUES (?, ?, ?)", (game_id, n, kind))
 
 
 def _relate(conn, game_id: int, kind: str, other_id: int) -> None:
@@ -110,19 +118,20 @@ def _relate(conn, game_id: int, kind: str, other_id: int) -> None:
 def upsert_igdb_game(conn, record: dict, now) -> int:
     with _atomic(conn, "gl_upsert"):
         gid = _local_id(conn, record["id"])
-        if record.get("name"):  # a nameless record never turns a game into a real one
-            parent = _id(record.get("version_parent"))
-            conn.execute(
-                "UPDATE game SET name = ?, slug = ?, game_type = ?, release_year = ?, version_parent = ?, "
-                "updated_at = ? WHERE id = ?",
-                (record["name"], record.get("slug"), _game_type(record), _release_year(record),
-                 _local_id(conn, parent) if parent is not None else None, fmt_ts(now), gid))
-            conn.execute("DELETE FROM alias WHERE game_id = ? AND kind IN (?, ?, ?)", (gid, *_IGDB_ALIAS_KINDS))
-            _add_alias(conn, gid, record["name"], "name")
-            for alt in record.get("alternative_names") or ():
-                _add_alias(conn, gid, alt.get("name"), "alternative")
-            for loc in record.get("game_localizations") or ():
-                _add_alias(conn, gid, loc.get("name"), "localization")
+        if not record.get("name"):  # a nameless record changes nothing: no fields, aliases or relations
+            return gid
+        parent = _id(record.get("version_parent"))
+        conn.execute(
+            "UPDATE game SET name = ?, slug = ?, game_type = ?, release_year = ?, version_parent = ?, "
+            "updated_at = ? WHERE id = ?",
+            (record["name"], record.get("slug"), _game_type(record), _release_year(record),
+             _local_id(conn, parent) if parent is not None else None, fmt_ts(now), gid))
+        conn.execute("DELETE FROM alias WHERE game_id = ? AND kind IN (?, ?, ?)", (gid, *_IGDB_ALIAS_KINDS))
+        _add_alias(conn, gid, record["name"], "name")
+        for alt in record.get("alternative_names") or ():
+            _add_alias(conn, gid, alt.get("name"), "alternative")
+        for loc in record.get("game_localizations") or ():
+            _add_alias(conn, gid, loc.get("name"), "localization")
         link_relations(conn, gid, record, now)
         return gid
 
@@ -156,6 +165,8 @@ def add_bundle_contents(conn, bundle_game_id: int, children: list[dict], now) ->
 
 
 def provisional_game(conn, source_id: str, source_key: str, title: str, now) -> int:
+    if not title or not title.strip():
+        raise ValueError("a provisional game needs a title")
     with _atomic(conn, "gl_provisional"):
         row = conn.execute("SELECT id FROM game WHERE provisional_source = ? AND provisional_key = ?",
                            (source_id, source_key)).fetchone()
@@ -214,10 +225,12 @@ def candidates(conn, game_ids: Iterable[int] | None = None) -> list[Candidate]:
         args = (json.dumps(sorted(set(game_ids))),)
     rows = conn.execute(sql + " ORDER BY id", args).fetchall()
     wanted = [r["id"] for r in rows]
-    aliases: dict[int, list[tuple[str, str]]] = {}
+    aliases: dict[int, dict[str, str]] = {}
     for a in conn.execute("SELECT game_id, alias_norm, kind FROM alias WHERE game_id IN "
                           "(SELECT value FROM json_each(?)) ORDER BY rowid", (json.dumps(wanted),)):
-        aliases.setdefault(a["game_id"], []).append((a["alias_norm"], a["kind"]))
+        held = aliases.setdefault(a["game_id"], {})  # one entry per text, its strongest kind
+        if a["alias_norm"] not in held or _STRENGTH[a["kind"]] < _STRENGTH[held[a["alias_norm"]]]:
+            held[a["alias_norm"]] = a["kind"]
     maps = _identity_maps(conn)
-    return [Candidate(r["id"], r["name"], tuple(aliases[r["id"]]), r["release_year"], _identity(r["id"], maps))
+    return [Candidate(r["id"], r["name"], tuple(aliases[r["id"]].items()), r["release_year"], _identity(r["id"], maps))
             for r in rows]
