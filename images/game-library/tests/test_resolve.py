@@ -891,3 +891,20 @@ def test_each_worker_pass_logs_one_info_line_with_its_counts(db_path, caplog):
         "resolver pass: resolved=0 needs_review=0 local=0 deferred=0 waiting=0 failed=0 skipped=0 stubs_filled=0; "
         "next pass in 300 s"]
     assert not any("Secret" in r.getMessage() for r in caplog.records)
+
+
+def test_due_stubs_left_over_keep_the_worker_busy(db_path):
+    """Back-fill that leaves due stubs behind (budget spent) is more work: the next pass comes after BUSY_DELAY."""
+    c = connect(db_path)
+    upsert_igdb_game(c, rec(1, "Hub", remasters=[11, 12, 13]), NOW)
+    c.close()
+    igdb = FakeIgdb(records=[rec(11, "A"), rec(12, "B"), rec(13, "C")])
+    w, _ = make_worker(db_path, igdb, budget=2)
+    assert w.run_once() == BUSY_DELAY  # 11 and 12 filled, 13 still due
+    assert w.run_once() == IDLE_DELAY  # 13 filled, nothing due
+    _ingest_at(db_path, "xbox-ta", [ta("a", "Alpha"), ta("b", "Bravo")])
+    c = connect(db_path)
+    upsert_igdb_game(c, rec(2, "Hub Two", remasters=[21]), NOW)
+    c.close()
+    assert w.run_once() == BUSY_DELAY  # the whole budget went on entries; stub 21 is still due
+    assert w.run_once() == IDLE_DELAY

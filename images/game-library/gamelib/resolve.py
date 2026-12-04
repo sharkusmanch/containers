@@ -414,7 +414,7 @@ def _back_fill(conn, igdb, now: datetime, limit: int) -> int:
 class _Pass:
     counts: dict[str, int]
     retry_after: float | None  # set when IGDB failed transiently
-    more: bool  # entries still wait for a pass
+    more: bool  # entries or due stubs still wait for a pass
 
 
 def _pass(conn, igdb, now: datetime, budget: int, stop: threading.Event | None = None) -> _Pass:
@@ -466,6 +466,8 @@ def _pass(conn, igdb, now: datetime, budget: int, stop: threading.Event | None =
         except IgdbError as e:
             log.info("IGDB unavailable during stub back-fill, resolver waits %s s", e.retry_after)
             return _Pass(counts, e.retry_after, more)
+    # stubs still due (the budget ran out, or entries added new ones) are more work: the next pass comes soon
+    more = more or bool(stub_igdb_ids(conn, 1, older_than=now - STUB_RETRY))
     return _Pass(counts, None, more)
 
 
@@ -478,8 +480,8 @@ def resolve_pending(conn, igdb, now: datetime, budget: int = 50) -> dict[str, in
 
 
 class Worker:
-    """Background resolver: a pass, then a wait of BUSY_DELAY while entries remain, IDLE_DELAY when none
-    do, or the IGDB `retry_after` after an outage.
+    """Background resolver: a pass, then a wait of BUSY_DELAY while entries or due stubs remain, IDLE_DELAY
+    when none do, or the IGDB `retry_after` after an outage.
 
     It opens its own connection per pass through `conn_factory` and makes its one `Igdb` with
     `igdb_factory` on first use, so nothing is shared with other threads. `sleep` defaults to the stop
