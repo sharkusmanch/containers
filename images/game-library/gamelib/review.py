@@ -12,9 +12,12 @@ before it.
   orphaned provisional game: `answers.game_row`).
 - `pin_igdb`: upserts a fetched IGDB record (and a bundle's contents), then `pin_game`s it.
 - `keep_local`: the entry stays its own provisional game, state `local`. It needs a title.
-- `ignore`: the existing ignore override (`overrides.set_ignored`), so `/v1/titles`, readiness and answers
-  honour it exactly as `PUT /v1/entries/{source}/{key}/ignore`; the resolution is recorded `ignored` as the
-  resolver records it, not pinned, so lifting the override sends the entry back to the resolver.
+- `ignore`: the existing ignore override (`overrides.set_ignored`) and nothing else, so `/v1/titles`,
+  readiness and answers honour it exactly as `PUT /v1/entries/{source}/{key}/ignore`, and lifting the override
+  finds the entry's resolution as it was.
+
+An entry with an active ignore override cannot be pinned or kept local (`Ignored`): the override would hide
+the decision. Lift it first.
 """
 
 from __future__ import annotations
@@ -44,6 +47,10 @@ class UnknownGame(LookupError):
 
 class Untitled(ValueError):
     pass
+
+
+class Ignored(ValueError):
+    """The entry has an active ignore override."""
 
 
 def pending_count(conn: sqlite3.Connection, sources: Collection[str]) -> int:
@@ -76,7 +83,8 @@ def _transaction(conn):
 
 
 def _entry(conn, source_id: str, key: str) -> sqlite3.Row:
-    row = conn.execute(f"SELECT {EFFECTIVE_TITLE} AS title, e.fields FROM entry e LEFT JOIN entry_override o "
+    row = conn.execute(f"SELECT {EFFECTIVE_TITLE} AS title, e.fields, COALESCE(o.ignored, 0) AS ignored "
+                       "FROM entry e LEFT JOIN entry_override o "
                        "ON o.source_id = e.source_id AND o.source_key = e.source_key "
                        "WHERE e.source_id = ? AND e.source_key = ?", (source_id, key)).fetchone()
     if row is None:
@@ -84,9 +92,17 @@ def _entry(conn, source_id: str, key: str) -> sqlite3.Row:
     return row
 
 
-def require_entry(conn: sqlite3.Connection, source_id: str, key: str) -> None:
-    """UnknownEntry when the entry was never delivered."""
-    _entry(conn, source_id, key)
+def _decidable(conn, source_id: str, key: str) -> sqlite3.Row:
+    """The entry, or UnknownEntry / Ignored."""
+    row = _entry(conn, source_id, key)
+    if row["ignored"]:
+        raise Ignored(f"{source_id}/{key}")
+    return row
+
+
+def require_decidable(conn: sqlite3.Connection, source_id: str, key: str) -> None:
+    """UnknownEntry when the entry was never delivered, Ignored when it has an active ignore override."""
+    _decidable(conn, source_id, key)
 
 
 def _write(conn, source_id: str, key: str, *, state: str, game_id: int | None, method: str, pinned: bool,
@@ -111,7 +127,7 @@ def _decided(conn, source_id: str, key: str) -> dict:
 
 
 def _pin_game(conn, source_id: str, key: str, game_id: int, now: datetime) -> None:
-    _entry(conn, source_id, key)
+    _decidable(conn, source_id, key)
     try:
         game_row(conn, game_id)
     except KeyError as e:
@@ -129,7 +145,7 @@ def pin_igdb(conn: sqlite3.Connection, source_id: str, key: str, record: dict, c
              now: datetime) -> dict:
     """`record` is a named IGDB game record the caller fetched; `children` its bundle contents, if any."""
     with _transaction(conn):
-        _entry(conn, source_id, key)
+        _decidable(conn, source_id, key)
         game_id = upsert_igdb_game(conn, record, now)
         if children is not None:
             add_bundle_contents(conn, game_id, children, now)
@@ -139,7 +155,7 @@ def pin_igdb(conn: sqlite3.Connection, source_id: str, key: str, record: dict, c
 
 def keep_local(conn: sqlite3.Connection, source_id: str, key: str, now: datetime) -> dict:
     with _transaction(conn):
-        title = _entry(conn, source_id, key)["title"]
+        title = _decidable(conn, source_id, key)["title"]
         if not title:
             raise Untitled(f"{source_id}/{key}")
         game_id = provisional_game(conn, source_id, key, title, now)
@@ -148,7 +164,10 @@ def keep_local(conn: sqlite3.Connection, source_id: str, key: str, now: datetime
 
 
 def ignore(conn: sqlite3.Connection, source_id: str, key: str, now: datetime) -> dict:
+    """Sets the ignore override; the resolution row is left as it is (a pin stays, for after un-ignoring)."""
     with _transaction(conn):
         set_ignored(conn, source_id, key, True, now)
-        _write(conn, source_id, key, state="ignored", game_id=None, method="override", pinned=False, now=now)
-        return _decided(conn, source_id, key)
+        held = conn.execute("SELECT pinned FROM resolution WHERE source_id = ? AND source_key = ?",
+                            (source_id, key)).fetchone()
+        return {"source": source_id, "key": key, "state": "ignored",
+                "pinned": bool(held is not None and held["pinned"]), "game": None}

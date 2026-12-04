@@ -59,6 +59,7 @@ the match. Every exact hit in the query's style counts as a rival, even one held
 from __future__ import annotations
 
 import difflib
+import threading
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -133,8 +134,26 @@ def _acronym(q: Signature, t: Signature) -> bool:
     return any(initials(t.base, n) == qw[0] and tw[n:] == rest for n in range(2, len(tw) + 1))
 
 
+_MATCHERS = threading.local()  # per thread: set_seq1 mutates a matcher
+_MAX_MATCHERS = 65536
+
+
+def _matcher(seq2: str) -> difflib.SequenceMatcher:
+    """A SequenceMatcher with `seq2` fixed, kept per title: analysing seq2 is the costly part, and a title is
+    compared with every query. `set_seq1` then gives exactly `SequenceMatcher(None, seq1, seq2)`."""
+    cache = getattr(_MATCHERS, "cache", None)
+    if cache is None or len(cache) >= _MAX_MATCHERS:
+        cache = _MATCHERS.cache = {}
+    m = cache.get(seq2)
+    if m is None:
+        m = cache[seq2] = difflib.SequenceMatcher(None, "", seq2)
+    return m
+
+
 def _sorted_ratio(a: str, b: str) -> float:
-    return difflib.SequenceMatcher(None, " ".join(sorted(a.split())), " ".join(sorted(b.split()))).ratio()
+    m = _matcher(" ".join(sorted(b.split())))
+    m.set_seq1(" ".join(sorted(a.split())))
+    return m.ratio()
 
 
 def _close_words(a: str, b: str) -> bool:
@@ -147,7 +166,15 @@ def _close_words(a: str, b: str) -> bool:
     aw, bw = a.split(), b.split()
     only_a = "".join(w for w in aw if w not in bw)
     only_b = "".join(w for w in bw if w not in aw)
-    return difflib.SequenceMatcher(None, only_a, only_b).ratio() >= ACCEPT if only_a or only_b else True
+    if not (only_a or only_b):
+        return True
+    # ratio() <= quick_ratio() <= real_quick_ratio(): the cheap upper bounds decide every pair they rule out.
+    # real_quick_ratio() is 2 * min(len) / (sum of lens), computed here before building a matcher.
+    la, lb = len(only_a), len(only_b)
+    if 2.0 * min(la, lb) / (la + lb) < ACCEPT:
+        return False
+    m = difflib.SequenceMatcher(None, only_a, only_b)
+    return m.quick_ratio() >= ACCEPT and m.ratio() >= ACCEPT
 
 
 def _compare(q: Signature, q_style: str | None, t: Signature, text: str, kind: str,

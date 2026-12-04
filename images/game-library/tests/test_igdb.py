@@ -490,3 +490,56 @@ def test_observer_hears_ok_cached_and_error(tmp_path, T):
     with pytest.raises(IgdbError):
         client.query("games", "c;")
     assert heard == ["ok", "cached", "error", "error"]
+
+
+from gamelib.igdb import Throttle  # noqa: E402
+from gamelib.timeutil import parse_ts  # noqa: E402
+
+T_NOW = parse_ts("2026-12-04T00:00:00Z")
+
+
+def _two_clients_from_two_threads(tmp_path, throttle_for, interval):
+    """Two clients, each queried 4 times from its own thread; the monotonic times the API requests left."""
+    import time
+    path = str(tmp_path / "shared.sqlite")
+    c0 = connect(path)
+    migrate(c0)
+    c0.close()
+    sent, lock = [], threading.Lock()
+
+    def transport(method, url, body, headers):
+        if "twitch" in url:
+            return 200, json.dumps({"access_token": TOKEN, "expires_in": 3600}).encode(), {}
+        with lock:
+            sent.append(time.monotonic())
+        return 200, b"[]", {}
+
+    clients = [Igdb(lambda: connect(path), "cid", SECRET, transport, lambda: T_NOW, time.sleep,
+                    min_interval=interval, throttle=throttle_for(i)) for i in range(2)]
+    start = threading.Barrier(2)
+
+    def run(i):
+        start.wait()
+        for n in range(4):
+            clients[i].query("games", f"client {i} query {n};")
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    sent.sort()
+    return [b - a for a, b in zip(sent, sent[1:])]
+
+
+def test_a_shared_throttle_spaces_two_clients_in_two_threads(tmp_path):
+    shared = Throttle()
+    gaps = _two_clients_from_two_threads(tmp_path, lambda i: shared, 0.1)
+    assert len(gaps) == 7
+    # 2 ms allows for the moment between taking the turn and the transport's own clock reading
+    assert min(gaps) >= 0.1 - 0.002, gaps
+
+
+def test_without_a_shared_throttle_each_client_spaces_only_itself(tmp_path):
+    gaps = _two_clients_from_two_threads(tmp_path, lambda i: None, 0.1)
+    assert min(gaps) < 0.05, gaps  # the two clients' requests interleave closely

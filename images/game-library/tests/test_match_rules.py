@@ -415,3 +415,60 @@ def test_no_candidates():
 def test_an_empty_query_matches_nothing():
     assert match_title("", [C(1, "Celeste")]).outcome == "none"
     assert match_title("™", [C(1, "Celeste")]).outcome == "none"
+
+
+# ---------------------------------------------------------------- the speed-ups change nothing (Task 8 fix round)
+
+def _sorted_ratio_reference(a: str, b: str) -> float:
+    """rules._sorted_ratio before the cached matchers."""
+    import difflib
+    return difflib.SequenceMatcher(None, " ".join(sorted(a.split())), " ".join(sorted(b.split()))).ratio()
+
+
+def _close_words_reference(a: str, b: str) -> bool:
+    """rules._close_words before the early exits."""
+    import difflib
+    aw, bw = a.split(), b.split()
+    only_a = "".join(w for w in aw if w not in bw)
+    only_b = "".join(w for w in bw if w not in aw)
+    return difflib.SequenceMatcher(None, only_a, only_b).ratio() >= ACCEPT if only_a or only_b else True
+
+
+_CORPUS = ["Assassin's Creed IV Black Flag", "Assassin's Creed Rogue", "Assassin's Creed Rogue Remastered",
+           "Dark Souls", "Dark Souls II", "Dark Souls III", "Dark Souls Remastered", "Final Fantasy VII",
+           "Final Fantasy VIII", "Final Fantasy X", "The Witcher 3: Wild Hunt",
+           "The Witcher 3: Wild Hunt - Complete Edition", "The Outer Worlds", "The Outer Wilds", "Celeste",
+           "Ori and the Blind Forest", "Ori and the Will of the Wisps", "Forza Horizon 4", "Forza Horizon 5",
+           "Forza Motorsport 7", "Halo: The Master Chief Collection", "Halo Infinite", "Halo 5: Guardians",
+           "Gears of War 4", "Gears 5", "Sea of Thieves", "Persona 5", "Persona 5 Royal", "Persona 4 Golden",
+           "Mass Effect Legendary Edition", "Mass Effect: Andromeda", "Doom", "Doom Eternal", "Space Hall",
+           "Space Hall (2008)", "Space Hall 2", "Track Master 7", "Track Master 7 Ultimate Edition",
+           "Hollow Knight", "Hollow Knight: Silksong", "Tales of Arise", "Tales of Vesperia: Definitive Edition",
+           "Yakuza 0", "Yakuza Kiwami 2", "Like a Dragon: Ishin!", "Pokémon Red", "Pokemon Blue", "Fable II",
+           "Fable Anniversary", "Metro Exodus", "Metro 2033 Redux", "Hitman 3", "Hitman: World of Assassination",
+           "Minecraft Dungeons", "Minecraft Dungeons: Jungle Awakens", "Stardew Valley", "Firewatch"]
+
+
+def _queries():
+    out = []
+    for t in _CORPUS:
+        out += [t, t[:-1], t + "s", t.replace("o", "0", 1), "The " + t, t.split(":")[0], t.lower().replace(" ", "")]
+    return out + ["AC IV: Black Flag", "FF7", "Celest", "Forrest", "Halo MCC", "Witcher 3", "Outer World"]
+
+
+def test_the_cached_ratio_and_early_exits_give_identical_results(monkeypatch):
+    from gamelib.match import rules
+    cands = [C(i, t, (t + " GOTY", "alternative"), year=2000 + i % 20, same=(i ^ 1,))
+             for i, t in enumerate(_CORPUS)]
+    queries = _queries()
+    fast = [match_title(q, cands) for q in queries]
+    monkeypatch.setattr(rules, "_sorted_ratio", _sorted_ratio_reference)
+    monkeypatch.setattr(rules, "_close_words", _close_words_reference)
+    slow = [match_title(q, cands) for q in queries]
+    assert fast == slow
+    assert {r.outcome for r in fast} == {"match", "uncertain", "none"}  # the corpus reaches every outcome
+    monkeypatch.undo()
+    for a in [norm(q) for q in queries[:80]]:
+        for b in [norm(t) for t in _CORPUS]:
+            assert rules._sorted_ratio(a, b) == _sorted_ratio_reference(a, b)
+            assert rules._close_words(a, b) == _close_words_reference(a, b)

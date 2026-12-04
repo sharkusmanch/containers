@@ -17,12 +17,21 @@ with two linked candidates).
 game whose entry is in `needs_review` ranks below a resolved IGDB game of the same title. When the rule's
 uncertain result is a tie of exactly that pair (the provisional title is an exact alias of the IGDB game, and an
 entry attaches to the IGDB game: a bare family member does not count), the IGDB game wins if `match_title`
-matches it once the provisional game is left out. Any other tie stays uncertain. `match_spellings` adds a caller's own spellings of one title (POST `/v1/match` aliases).
+matches it once the provisional game is left out, and the review entry's provisional game is carried along
+(`Found.via_review`, ruling I14) so its copies are not lost. Any other tie stays uncertain. `match_spellings`
+adds a caller's own spellings of one title (POST `/v1/match` aliases); spellings that agree give the strongest
+rule, then the highest confidence.
 
-**Answers** (`answer`): for a match, `answers.answer_for` of the matched game and of every game that is one
-identity with it (each in the other's `same_identity`: editions of one game, never a DLC and its base). A copy
-or wishlist entry that belongs to another edition than the matched game carries `via_edition` = that game's
-id. Without a match the verdict is `uncertain` or `none`, nothing is owned, and `related` lists the games the
+**Answers** (`answer`), for a match (ruling I13, editions fold upwards only):
+
+- the matched game's own copies and wishlist entries, and those of its editions (games whose `version_parent`
+  is the matched game) count: an edition owned answers for its base;
+- every other game that is one identity with it (each in the other's `same_identity`: its base, sibling
+  editions; never a DLC and its base) is listed with `via_edition` = that game's id but counts for nothing;
+  `edition_owned` says whether any `via_edition` copy is owned ("you own another edition");
+- the provisional game of a review entry the tie-break passed over is listed with `via_review` and counts.
+
+Without a match the verdict is `uncertain` or `none`, nothing is owned, and `related` lists the games the
 query reached only through a distinct-release marker ("Assassin's Creed Rogue" against its remaster).
 """
 
@@ -41,6 +50,7 @@ from .resolve import DLC_ONLY_BUNDLE, EFFECTIVE_KIND
 from .titles import ACTIVE, ATTACHED, ENTRY_FROM
 
 KINDS = ("game", "dlc")
+_RULE_ORDER = {"exact-alias": 0, "acronym": 1, "edition-subset": 2, "scored": 3}
 DISAGREE = "aliases-disagree"  # the rule reported when a caller's spellings match different games
 
 _IN_SOURCES = "e.source_id IN (SELECT value FROM json_each(?))"
@@ -115,49 +125,58 @@ def _merged(*listings: Sequence[dict], first: int | None = None) -> tuple[dict, 
     return tuple(rows)
 
 
-def _prefer_resolved(index: Index, title: str, result: MatchResult) -> MatchResult:
+@dataclass(frozen=True)
+class Found:
+    """A match result, and the provisional game of a review entry the tie-break passed over (ruling I14)."""
+    result: MatchResult
+    via_review: int | None = None
+
+
+def _prefer_resolved(index: Index, title: str, result: MatchResult) -> Found:
     tied = [row["game_id"] for row in result.candidates if row["rule"] == result.rule]
     if len(tied) != 2:
-        return result
+        return Found(result)
     review = [g for g in tied if g in index.in_review]
     igdb = [g for g in tied if index.igdb_ids.get(g) is not None and g in index.held]
     if len(review) != 1 or len(igdb) != 1:
-        return result
+        return Found(result)
     p, h = review[0], igdb[0]
     same = match_title(index.by_id[p].name, [index.by_id[h]])
     if same.outcome != "match" or same.rule != "exact-alias":
-        return result
+        return Found(result)
     rest = match_title(title, [c for c in index.candidates if c.game_id != p])
     if rest.outcome != "match" or rest.game_id != h:
-        return result
-    return replace(rest, candidates=_merged(rest.candidates, result.candidates, first=h))
+        return Found(result)
+    return Found(replace(rest, candidates=_merged(rest.candidates, result.candidates, first=h)), via_review=p)
 
 
-def match(index: Index, title: str) -> MatchResult:
+def match(index: Index, title: str) -> Found:
     result = match_title(title, index.candidates)
     if result.outcome == "uncertain":
-        result = _prefer_resolved(index, title, result)
-    return result
+        return _prefer_resolved(index, title, result)
+    return Found(result)
 
 
-def match_spellings(index: Index, title: str, aliases: Sequence[str] = ()) -> MatchResult:
+def match_spellings(index: Index, title: str, aliases: Sequence[str] = ()) -> Found:
     """The title and the caller's own spellings of it. Matches that agree (one game, or one identity) give
-    the most confident of them; matches that disagree are uncertain, listing every candidate; with no match
-    the most confident uncertain result wins over none."""
-    results = [match(index, s) for s in (title, *aliases)]
-    if len(results) == 1:
-        return results[0]
-    hits = [r for r in results if r.outcome == "match"]
+    the one reached by the strongest rule (exact-alias, acronym, edition-subset, scored), then the most
+    confident, then the first spelling; matches that disagree are uncertain, listing every candidate; with no
+    match the most confident uncertain result wins over none."""
+    found = [match(index, s) for s in (title, *aliases)]
+    if len(found) == 1:
+        return found[0]
+    hits = [f for f in found if f.result.outcome == "match"]
     if hits:
-        ids = sorted({r.game_id for r in hits})
+        ids = sorted({f.result.game_id for f in hits})
         if all(_linked(index, a, b) for i, a in enumerate(ids) for b in ids[i + 1:]):
-            return max(hits, key=lambda r: r.confidence)
-        related = tuple(dict.fromkeys(g for r in results for g in r.related))
-        return MatchResult("uncertain", None, None, DISAGREE, _merged(*(r.candidates for r in results)), related)
-    unsure = [r for r in results if r.outcome == "uncertain"]
+            return min(hits, key=lambda f: (_RULE_ORDER[f.result.rule], -f.result.confidence))
+        related = tuple(dict.fromkeys(g for f in found for g in f.result.related))
+        return Found(MatchResult("uncertain", None, None, DISAGREE,
+                                 _merged(*(f.result.candidates for f in found)), related))
+    unsure = [f for f in found if f.result.outcome == "uncertain"]
     if unsure:
-        return max(unsure, key=lambda r: r.confidence or 0.0)
-    return results[0]
+        return max(unsure, key=lambda f: f.result.confidence or 0.0)
+    return found[0]
 
 
 def one_identity(index: Index, game_id: int) -> list[int]:
@@ -179,34 +198,48 @@ def _game_ref(a: GameAnswer) -> dict:
     return dict(a.game)
 
 
-def answer(conn: sqlite3.Connection, index: Index, query: str, result: MatchResult,
-           sources: Collection[str]) -> dict:
+def _editions_of(conn, game_id: int) -> set[int]:
+    return {r[0] for r in conn.execute("SELECT id FROM game WHERE version_parent = ?", (game_id,))}
+
+
+def answer(conn: sqlite3.Connection, index: Index, query: str, found: Found, sources: Collection[str]) -> dict:
     """The `/v1/match` body for one query, without the source fields the API adds."""
+    result = found.result
     out = {"query": query, "verdict": result.outcome if result.outcome != "match" else "none",
-           "in_library": False, "in_wishlist": False, "in_library_or_wishlist": False,
+           "in_library": False, "in_wishlist": False, "in_library_or_wishlist": False, "edition_owned": False,
            "confidence": result.confidence, "rule": result.rule, "game": None,
            "owned": [], "wishlisted": [], "related": [], "candidates": [dict(c) for c in result.candidates]}
     related: dict[int, dict] = {}
     members: list[int] = []
     if result.outcome == "match":
-        members = one_identity(index, result.game_id)
-        found = [(g, a) for g in members if (a := _answer(conn, g, sources)) is not None]
-        main = next((a for g, a in found if g == result.game_id), None)
+        asked = result.game_id
+        members = one_identity(index, asked)
+        counting = {asked} | (_editions_of(conn, asked) & set(members))
+        # (game, its answer, via_edition, via_review): the identity first, then the passed-over review entry
+        parts = [(g, a, None if g == asked else g, None) for g in members if (a := _answer(conn, g, sources))]
+        if found.via_review is not None and (a := _answer(conn, found.via_review, sources)) is not None:
+            parts.append((found.via_review, a, None, found.via_review))
+            counting.add(found.via_review)
+        main = next((a for g, a, _, review in parts if g == asked and review is None), None)
         if main is not None:
             out["game"] = _game_ref(main)
             present: set[str] = set()
-            for g, a in found:
-                via = None if g == result.game_id else g
-                out["owned"] += [{**asdict(c), "platforms": list(c.platforms), "via_edition": via} for c in a.owned]
-                out["wishlisted"] += [{**w, "via_edition": via} for w in a.wishlisted]
-                present |= {c.status for c in a.owned} | ({"wishlisted"} if a.wishlisted else set())
+            in_library = in_wishlist = edition_owned = False
+            for g, a, via, review in parts:
+                out["owned"] += [{**asdict(c), "platforms": list(c.platforms), "via_edition": via,
+                                  "via_review": review} for c in a.owned]
+                out["wishlisted"] += [{**w, "via_edition": via, "via_review": review} for w in a.wishlisted]
+                edition_owned |= via is not None and any(c.status == "owned" for c in a.owned)
+                if g in counting:
+                    present |= {c.status for c in a.owned} | ({"wishlisted"} if a.wishlisted else set())
+                    in_library |= any(c.status == "owned" for c in a.owned)
+                    in_wishlist |= bool(a.wishlisted)
                 for rel in a.related:
-                    if rel["id"] not in members:
+                    if rel["id"] not in members and rel["id"] != found.via_review:
                         related.setdefault(rel["id"], dict(rel))
-            in_library = any(c["status"] == "owned" for c in out["owned"])
-            in_wishlist = bool(out["wishlisted"])
             out.update(verdict=next((v for v in VERDICTS if v in present), "none"), in_library=in_library,
-                       in_wishlist=in_wishlist, in_library_or_wishlist=in_library or in_wishlist)
+                       in_wishlist=in_wishlist, in_library_or_wishlist=in_library or in_wishlist,
+                       edition_owned=edition_owned)
         else:  # cannot happen for an indexed candidate; never report a match without its answer
             out.update(verdict="uncertain", confidence=None)
     for gid in result.related:
@@ -227,12 +260,13 @@ def _summary(a: GameAnswer) -> dict:
 
 
 def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | None = None,
-               lists: Collection[str] = (), statuses: Collection[str] = (), kinds: Collection[str] = ("game",),
+               lists: Collection[str] = (), statuses: Collection[str] = (), platforms: Collection[str] = (),
+               formats: Collection[str] = (), kinds: Collection[str] = ("game",),
                limit: int = 50, offset: int = 0) -> tuple[int, list[dict]]:
     """(total, one page) of indexed games, by name. `q` matches a substring of the normalised name or of any
-    alias; `lists` keeps games with a copy (`library`) or a wishlist entry (`wishlist`); `statuses` keeps
-    games with a copy of one of those statuses. Stubs, orphans and games no entry attaches to are never
-    listed."""
+    alias; `lists` keeps games with a copy (`library`) or a wishlist entry (`wishlist`). `statuses`,
+    `platforms` and `formats` keep games with one copy that meets all of them (a status, a platform and a
+    format among those given). Stubs, orphans and games no entry attaches to are never listed."""
     ids = json.dumps(sorted(indexed_game_ids(conn, sources, kinds)))
     sql = "SELECT id, name FROM game WHERE id IN (SELECT value FROM json_each(?))"
     args: list = [ids]
@@ -242,12 +276,18 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
         args += [needle, needle]
     rows = sorted(conn.execute(sql, args).fetchall(), key=lambda r: (r["name"].casefold(), r["id"]))
 
+    wanted_platforms = set(platforms)
+
+    def fits(c) -> bool:
+        return ((not statuses or c.status in statuses) and (not formats or c.format in formats)
+                and (not wanted_platforms or bool(wanted_platforms & set(c.platforms))))
+
     def keep(a: GameAnswer) -> bool:
         if lists and not (("library" in lists and a.owned) or ("wishlist" in lists and a.wishlisted)):
             return False
-        return not statuses or any(c.status in statuses for c in a.owned)
+        return not (statuses or formats or platforms) or any(fits(c) for c in a.owned)
 
-    if not lists and not statuses:
+    if not (lists or statuses or platforms or formats):
         page = [a for r in rows[offset:offset + limit] if (a := _answer(conn, r["id"], sources)) is not None]
         return len(rows), [_summary(a) for a in page]
     kept = [a for r in rows if (a := _answer(conn, r["id"], sources)) is not None and keep(a)]

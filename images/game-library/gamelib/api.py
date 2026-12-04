@@ -16,7 +16,7 @@ from . import lookup, review
 from .config import Settings
 from .db import connect, migrate
 from .games import record_type
-from .igdb import Igdb, IgdbError, Transport, urllib_transport
+from .igdb import Igdb, IgdbError, Throttle, Transport, urllib_transport
 from .ingest import IngestRefused, apply_snapshot, report_failed_attempt
 from .metrics import IgdbStats, render as render_metrics
 from .overrides import UnknownEntry, set_ignored, set_title
@@ -37,7 +37,7 @@ FORMATS = ("digital", "disc", "disc-to-digital", "cartridge", "rom", "unknown")
 TITLE_QUERY_KEYS = {"list", "status", "exclude_format", "require"}
 MATCH_QUERY_KEYS = {"title", "require", "kind"}
 MATCH_BODY_KEYS = {"titles", "aliases", "require", "kind"}
-GAMES_QUERY_KEYS = {"q", "list", "status", "kind", "limit", "offset"}
+GAMES_QUERY_KEYS = {"q", "list", "status", "platform", "format", "kind", "limit", "offset"}
 REVIEW_QUERY_KEYS = {"source", "limit", "offset"}
 MAX_MATCH_TITLES = 200
 MAX_MATCH_ALIASES = 200  # spellings added by `aliases`, over the whole batch
@@ -177,13 +177,16 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
                igdb_transport: Transport | None = None) -> FastAPI:
     """With IGDB credentials the app holds one `Igdb` client for review imports (used under a lock) and,
     when `settings.resolver` is on, runs the resolver `Worker` (its own `Igdb` and connections) from start-up
-    to shutdown. Both report to one `IgdbStats` for `/metrics`; both share the SQLite response cache."""
+    to shutdown. Both report to one `IgdbStats` for `/metrics`, share the SQLite response cache, and space
+    their requests through one `Throttle`, so together they stay at the 2 requests a second the service
+    allows itself."""
     stats = IgdbStats(clock)
+    throttle = Throttle()
     transport = igdb_transport if igdb_transport is not None else (urllib_transport() if settings.has_igdb else None)
 
     def new_igdb() -> Igdb:
         return Igdb(lambda: connect(settings.db_path), settings.igdb_client_id, settings.igdb_client_secret,
-                    transport, clock, time.sleep, observer=stats.observe)
+                    transport, clock, time.sleep, observer=stats.observe, throttle=throttle)
 
     review_igdb = new_igdb() if settings.has_igdb else None
     review_igdb_lock = threading.Lock()
@@ -410,6 +413,7 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
     @app.get("/v1/games")
     def get_games(request: Request, who: Principal = Depends(who), q: list[str] | None = Query(None),
                   list_: list[str] | None = Query(None, alias="list"), status: list[str] | None = Query(None),
+                  platform: list[str] | None = Query(None), format_: list[str] | None = Query(None, alias="format"),
                   kind: list[str] | None = Query(None), limit: list[str] | None = Query(None),
                   offset: list[str] | None = Query(None)):
         who.require_read()
@@ -422,6 +426,13 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
         bad = [x for x in statuses if x not in STATUSES]
         if bad or (status is not None and not statuses):
             raise _bad_query("bad_status", f"unknown status {bad or status!r}")
+        platforms = _values(platform) or []
+        if platform is not None and not platforms:
+            raise _bad_query("bad_platform", "platform needs a value")
+        formats = _values(format_) or []
+        bad = [x for x in formats if x not in FORMATS]
+        if bad or (format_ is not None and not formats):
+            raise _bad_query("bad_format", f"unknown format {bad or format_!r}")
         if q is not None and len(q) != 1:
             raise _bad_query("bad_query", "give q at most once")
         lim, off = _page(limit, offset)
@@ -429,7 +440,8 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
             conn.execute("BEGIN")
             try:
                 total, games = lookup.list_games(conn, enabled, q=q[0] if q else None, lists=lists,
-                                                 statuses=statuses, kinds=_kinds(kind), limit=lim, offset=off)
+                                                 statuses=statuses, platforms=platforms, formats=formats,
+                                                 kinds=_kinds(kind), limit=lim, offset=off)
             finally:
                 conn.execute("COMMIT")
         return {"total": total, "limit": lim, "offset": off, "games": games}
@@ -476,7 +488,7 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
                     return review.keep_local(conn, source_id, key, now)
                 if action == "ignore":
                     return review.ignore(conn, source_id, key, now)
-                review.require_entry(conn, source_id, key)  # no IGDB call for an unknown entry
+                review.require_decidable(conn, source_id, key)  # no IGDB call for an unknown or ignored entry
                 record, children = fetch_igdb_game(value)
                 return review.pin_igdb(conn, source_id, key, record, children, now)
             except UnknownEntry as e:
@@ -485,6 +497,9 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
                 raise HTTPException(404, {"error": "unknown_game"}) from e
             except review.Untitled as e:
                 raise _invalid("the entry has no title to keep as a local game") from e
+            except review.Ignored as e:
+                raise HTTPException(409, {"error": "entry_ignored",
+                                          "message": "lift the entry's ignore override before deciding it"}) from e
 
     def fetch_igdb_game(igdb_id: int) -> tuple[dict, list[dict] | None]:
         """The named IGDB record (and a bundle's contents), fetched before any write transaction."""

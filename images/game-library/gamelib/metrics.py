@@ -86,8 +86,10 @@ def render(conn: sqlite3.Connection, now: datetime, sources: frozenset[str] | No
     add("game_library_unmapped_status_total", "counter", "Ownership or media labels with no mapping.",
         one(lambda s: int(unmapped.get(s.id, 0))))
     resolutions = {(r[0], r[1]): r[2] for r in conn.execute(
-        "SELECT e.source_id, COALESCE(r.state, 'pending'), COUNT(*) FROM entry e LEFT JOIN resolution r "
-        "ON r.source_id = e.source_id AND r.source_key = e.source_key WHERE e.gone_at IS NULL GROUP BY 1, 2")}
+        "SELECT e.source_id, CASE WHEN COALESCE(o.ignored, 0) = 1 THEN 'ignored' ELSE COALESCE(r.state, 'pending') "
+        "END, COUNT(*) FROM entry e LEFT JOIN resolution r ON r.source_id = e.source_id AND r.source_key = e.source_key "
+        "LEFT JOIN entry_override o ON o.source_id = e.source_id AND o.source_key = e.source_key "
+        "WHERE e.gone_at IS NULL GROUP BY 1, 2")}
     add("game_library_resolution_entries", "gauge", "Present entries by resolution state.",
         lambda s: [(f',state="{st}"', resolutions.get((s.id, st), 0)) for st in RESOLUTION_STATES])
 

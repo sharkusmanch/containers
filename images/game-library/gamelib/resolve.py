@@ -146,12 +146,30 @@ def _own_game(conn, source_id: str, key: str, title: str, now: datetime) -> int 
     return provisional_game(conn, source_id, key, title, now) if title and title.strip() else None
 
 
+def _follow_title(conn, source_id: str, key: str, row, now: datetime) -> None:
+    """A pinned entry kept as its own provisional game (`local`) takes the source's new title: the game's name
+    and source alias follow it, so the entry stays findable under its own title. The pin, state and basis
+    are left alone."""
+    if row["state"] != "local" or row["ignored"] or not row["title"].strip():
+        return
+    held = conn.execute("SELECT 1 FROM resolution r JOIN game g ON g.id = r.game_id WHERE r.source_id = ? "
+                        "AND r.source_key = ? AND g.provisional_source = r.source_id AND g.provisional_key = "
+                        "r.source_key AND g.name <> ?", (source_id, key, row["title"])).fetchone()
+    if held is not None:
+        provisional_game(conn, source_id, key, row["title"], now)
+
+
 def mark_changed(conn, source_id: str, key: str, now: datetime) -> None:
     """Make the entry's resolution `pending`, pointing at its provisional game (none when the entry is
-    untitled or ignored), when it has none or its basis changed; a pinned one is left alone. Runs in the caller's transaction (ingest's); no network."""
+    untitled or ignored), when it has none or its basis changed; a pinned one keeps its decision (a
+    pinned `local` entry's provisional game takes the new title, `_follow_title`). Runs in the caller's
+    transaction (ingest's); no network."""
     row = conn.execute(_ENTRY_SQL + " WHERE e.source_id = ? AND e.source_key = ?", (source_id, key)).fetchone()
     basis = basis_of(source_id, row["title"], json.loads(row["fields"]))
-    if row["has_row"] and (row["pinned"] or row["basis"] == basis):
+    if row["has_row"] and row["pinned"]:
+        _follow_title(conn, source_id, key, row, now)
+        return
+    if row["has_row"] and row["basis"] == basis:
         return
     # an ignored entry gets no game: the resolver would orphan it, and a title lookup would find the entry
     game_id = None if row["ignored"] else _own_game(conn, source_id, key, row["title"], now)

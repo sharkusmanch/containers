@@ -271,9 +271,23 @@ def test_a_review_entry_ranks_below_a_resolved_game_of_the_same_title(client, pa
     resolve(path, "xbox-microsoft", "HALO1", h)
     resolve(path, "xbox-ta", "h", None, state="needs_review")
     body = match(client, "Halo").json()
+    p = provisional(path, "xbox-ta", "h")
     assert (body["verdict"], body["game"]["id"]) == ("owned", h)
-    assert [c["source"] for c in body["owned"]] == ["xbox-microsoft"]
-    assert provisional(path, "xbox-ta", "h") in [c["game_id"] for c in body["candidates"]]
+    assert [(c["source"], c["via_review"]) for c in body["owned"]] == [("xbox-microsoft", None), ("xbox-ta", p)]
+    assert p in [c["game_id"] for c in body["candidates"]]
+
+
+def test_the_review_tie_break_keeps_the_review_entrys_copies(client, path):
+    """Ruling I14: TA owns "Doom" (in review), the Steam wishlist holds it resolved to IGDB "Doom"."""
+    load(path, xbox_ta=[ta("d", "Doom")], steam_wishlist=[wl("379720", "Doom")])
+    doom = game(path, 7351, "Doom")
+    resolve(path, "steam-wishlist", "379720", doom)
+    resolve(path, "xbox-ta", "d", None, state="needs_review")
+    p = provisional(path, "xbox-ta", "d")
+    body = match(client, "Doom").json()
+    assert (body["verdict"], body["in_library"], body["in_wishlist"], body["game"]["id"]) == ("owned", True, True, doom)
+    assert [(c["source"], c["status"], c["via_review"]) for c in body["owned"]] == [("xbox-ta", "owned", p)]
+    assert [(w["source"], w["via_review"]) for w in body["wishlisted"]] == [("steam-wishlist", None)]
 
 
 def test_the_review_tie_break_needs_exactly_that_pair(client, path):
@@ -317,6 +331,7 @@ def test_an_edition_owned_answers_for_its_base_game(client, path):
     resolve(path, "xbox-ta", "w", goty)
     body = match(client, "The Witcher 3: Wild Hunt").json()
     assert (body["verdict"], body["game"]["id"], body["rule"]) == ("owned", base, "exact-alias")
+    assert (body["in_library"], body["edition_owned"]) == (True, True)
     assert [(c["source"], c["via_edition"]) for c in body["owned"]] == [("xbox-ta", goty)]
     # the same edition, not linked to its base by IGDB: one candidate reached by an edition word is uncertain
     load(path, xbox_microsoft=[ms("CE1", "The Witcher 3: Wild Hunt - Complete Edition")])
@@ -326,6 +341,45 @@ def test_an_edition_owned_answers_for_its_base_game(client, path):
     with closing_db(path) as c:
         c.execute("DELETE FROM resolution WHERE source_id = 'xbox-ta'")
     assert match(client, "The Witcher 3: Wild Hunt").json()["verdict"] == "uncertain"
+
+
+def test_a_base_game_owned_does_not_own_its_edition(client, path):
+    """Ruling I13: folding goes upwards only."""
+    load(path, xbox_ta=[ta("w", "The Witcher 3: Wild Hunt")])
+    base = game(path, 1942, "The Witcher 3: Wild Hunt")
+    ce = game(path, 55000, "The Witcher 3: Wild Hunt - Complete Edition", version_parent=1942)
+    resolve(path, "xbox-ta", "w", base)
+    body = match(client, "The Witcher 3: Wild Hunt - Complete Edition").json()
+    assert body["game"]["id"] == ce
+    assert (body["verdict"], body["in_library"], body["in_library_or_wishlist"], body["edition_owned"]) == (
+        "none", False, False, True)
+    assert [(c["source"], c["status"], c["via_edition"]) for c in body["owned"]] == [("xbox-ta", "owned", base)]
+
+
+def test_a_sibling_edition_owned_does_not_own_another(client, path):
+    load(path, xbox_ta=[ta("g", "The Witcher 3: Wild Hunt - Game of the Year Edition")])
+    game(path, 1942, "The Witcher 3: Wild Hunt")
+    goty = game(path, 22439, "The Witcher 3: Wild Hunt - Game of the Year Edition", version_parent=1942)
+    ce = game(path, 55000, "The Witcher 3: Wild Hunt - Complete Edition", version_parent=1942)
+    resolve(path, "xbox-ta", "g", goty)
+    body = match(client, "The Witcher 3: Wild Hunt - Complete Edition").json()
+    assert body["game"]["id"] == ce
+    assert (body["verdict"], body["in_library"], body["edition_owned"]) == ("none", False, True)
+    assert [(c["source"], c["via_edition"]) for c in body["owned"]] == [("xbox-ta", goty)]
+
+
+@pytest.mark.parametrize("owned, asked, verdict, edition_owned", [
+    ("Persona 5", "Persona 5 Royal", "none", True),   # the base owned: Royal is not
+    ("Persona 5 Royal", "Persona 5", "owned", True),   # Royal owned: it counts for its base
+])
+def test_persona_5_and_royal_fold_upwards_only(client, path, owned, asked, verdict, edition_owned):
+    load(path, xbox_ta=[ta("p", owned)])
+    p5 = game(path, 5000, "Persona 5")
+    royal = game(path, 5001, "Persona 5 Royal", version_parent=5000)
+    resolve(path, "xbox-ta", "p", p5 if owned == "Persona 5" else royal)
+    body = match(client, asked).json()
+    assert body["game"]["id"] == (royal if asked == "Persona 5 Royal" else p5)
+    assert (body["verdict"], body["in_library"], body["edition_owned"]) == (verdict, verdict == "owned", edition_owned)
 
 
 def test_a_game_owned_through_a_bundle_is_owned_via_the_bundle(client, path):
@@ -404,6 +458,13 @@ def test_batch_aliases_that_disagree_are_uncertain(client, path):
                     headers=R)
     res = r.json()["results"][0]
     assert (res["verdict"], res["game"]["id"], res["confidence"]) == ("owned", fh4, 0.95)
+    # a scored hit more confident than an exact alias still loses to it: rule order first
+    typo = match(client, "Forza Horizn 4").json()
+    assert (typo["verdict"], typo["rule"]) == ("owned", "scored") and typo["confidence"] > 0.95
+    r = client.post("/v1/match", json={"titles": ["Forza Horizn 4"], "aliases": {"Forza Horizn 4": ["Forza Horizon 4"]}},
+                    headers=R)
+    res = r.json()["results"][0]
+    assert (res["game"]["id"], res["rule"], res["confidence"]) == (fh4, "exact-alias", 0.95)
 
 
 @pytest.mark.parametrize("body", [
@@ -430,7 +491,8 @@ def test_match_never_calls_igdb(path, app):
 
 def library_of_five(path):
     load(path, xbox_ta=[ta("1", "Alpha"), ta("2", "Bravo", ownership="Xbox Game Pass Ultimate"),
-                        ta("3", "Charlie"), ta("4", "Delta Force", ownership="No longer have")],
+                        ta("3", "Charlie", media="Disc", platform="xbox-360"),
+                        ta("4", "Delta Force", ownership="No longer have", media="Disc")],
          steam_wishlist=[wl("5", "Echo")])
     ids = {}
     for n, (src, key, name) in enumerate([("xbox-ta", "1", "Alpha"), ("xbox-ta", "2", "Bravo"),
@@ -458,8 +520,15 @@ def test_games_paging_and_filters(client, path):
     assert [g["name"] for g in get(list="library", status="owned").json()["games"]] == ["Alpha", "Charlie"]
     assert [g["name"] for g in get(status="subscription,no_longer_have").json()["games"]] == ["Bravo", "Delta Force"]
     assert get(limit=2, offset=4, status="owned").json()["games"] == []
+    names = lambda **p: [g["name"] for g in get(**p).json()["games"]]
+    assert names(platform="xbox-one") == ["Alpha", "Bravo", "Delta Force"]
+    assert names(platform="xbox-360,switch") == ["Charlie"]
+    assert names(format="disc") == ["Charlie", "Delta Force"]
+    assert names(format="disc", status="owned") == ["Charlie"]  # one copy must meet every copy filter
+    assert names(format="disc", platform="xbox-one", status="owned") == []
+    assert get(format="disc").json()["total"] == 2
     for bad in ({"limit": 0}, {"limit": 501}, {"offset": -1}, {"list": "nope"}, {"status": "Owned"}, {"foo": 1},
-                {"limit": "x"}):
+                {"limit": "x"}, {"format": "dics"}, {"format": "Disc"}, {"platform": ""}, {"format": ""}):
         assert get(**bad).status_code == 400, bad
 
 
@@ -588,9 +657,40 @@ def test_review_keep_local_and_ignore(client, path):
     rows = client.get("/v1/titles", params={"list": "wishlist"}, headers=R).json()["rows"]
     assert rows == []  # the ignore override: /v1/titles honours it
     assert match(client, "Wanted Game").json()["verdict"] == "none"
+    assert resolution(path, "steam-wishlist", "7")["state"] == "needs_review"  # the override only
     load(path, steam_wishlist=[wl("7", "Wanted Game"), wl("8", "Other")])
     assert client.get("/v1/review", headers=R).json()["total"] == 1  # still ignored after a re-import
     assert resolution(path, "xbox-ta", "r2")["pinned"] == 1
+    assert client.put("/v1/entries/steam-wishlist/7/ignore", json={"ignored": False}, headers=A).status_code == 200
+    row = resolution(path, "steam-wishlist", "7")
+    assert (row["state"], row["pinned"], row["game_id"]) == ("needs_review", 0, provisional(path, "steam-wishlist", "7"))
+    assert "7" in [e["key"] for e in client.get("/v1/review", headers=R).json()["entries"]]
+    assert match(client, "Wanted Game").json()["verdict"] == "wishlisted"
+
+
+def test_decisions_on_an_ignored_entry_are_refused(path, app):
+    review_library(path)  # r3 carries an ignore override
+    h = game(path, 900, "Halo")
+    before = resolution(path, "xbox-ta", "r3")
+    tr = FakeTransport(records=[{"id": 4242, "name": "Ignored Thing", "game_type": 0}])
+    with app(creds=True, resolver=False, transport=tr) as client:
+        for body in ({"game_id": h}, {"keep_local": True}, {"igdb_id": 4242}):
+            r = post_review(client, "xbox-ta", "r3", body)
+            assert (r.status_code, r.json()["error"]) == (409, "entry_ignored"), body
+    assert resolution(path, "xbox-ta", "r3") == before
+    assert tr.calls == []  # refused before asking IGDB
+
+
+def test_a_pinned_local_entry_follows_its_new_title(client, path):
+    review_library(path)
+    own = provisional(path, "xbox-ta", "r2")
+    assert post_review(client, "xbox-ta", "r2", {"keep_local": True}).status_code == 200
+    load(path, xbox_ta=[ta("r1", "Halo"), ta("r2", "Brand New Name"), ta("r3", "Ignored Thing"), ta("ok", "Fine")])
+    body = match(client, "Brand New Name").json()
+    assert (body["verdict"], body["game"]["id"], body["game"]["name"]) == ("owned", own, "Brand New Name")
+    assert match(client, "Mystery Game").json()["verdict"] == "none"
+    row = resolution(path, "xbox-ta", "r2")
+    assert (row["state"], row["pinned"], row["game_id"]) == ("local", 1, own)
 
 
 def test_review_refusals(client, path):
@@ -704,7 +804,8 @@ def test_resolver_metrics_are_present_from_start_up(client, path):
     assert "# TYPE game_library_igdb_requests_total counter" in m
     review_library(path)
     m = client.get("/metrics").text
-    assert metric(m, "game_library_resolution_entries", source="xbox-ta", state="needs_review") == 2
+    assert metric(m, "game_library_resolution_entries", source="xbox-ta", state="needs_review") == 1
+    assert metric(m, "game_library_resolution_entries", source="xbox-ta", state="ignored") == 1  # r3, overridden
     assert metric(m, "game_library_resolution_entries", source="xbox-ta", state="pending") == 1
     assert metric(m, "game_library_resolution_entries", source="xbox-ta", state="local") == 1
 

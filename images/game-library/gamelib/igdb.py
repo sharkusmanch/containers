@@ -10,6 +10,7 @@ from email.utils import parsedate_to_datetime
 import json
 import logging
 import re
+import threading
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -46,6 +47,15 @@ class IgdbError(Exception):
         super().__init__(message)
         self.retry_after = retry_after
         self.transient = transient
+
+
+class Throttle:
+    """Request spacing shared by several `Igdb` clients (threads): the lock is held while a client waits
+    for its turn, so no two of them send requests closer than their `min_interval`."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.last: float | None = None  # monotonic time of the latest request any sharer sent
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -104,9 +114,10 @@ class Igdb:
                  clock: Callable[[], datetime], sleep: Callable[[float], None],
                  min_interval: float = 0.5, cache_days: int = 30,
                  monotonic: Callable[[], float] = time.monotonic,
-                 observer: Callable[[str], None] | None = None):
+                 observer: Callable[[str], None] | None = None, throttle: Throttle | None = None):
         """`observer`, when given, hears every `query`'s outcome: `ok` (IGDB answered), `cached` (served
-        from the cache) or `error` (an `IgdbError` was raised)."""
+        from the cache) or `error` (an `IgdbError` was raised). `throttle`, when given, spaces this client's
+        requests together with every other client sharing it; without it the client spaces only its own."""
         self._conn_factory = conn_factory
         self._client_id = client_id
         self._client_secret = client_secret
@@ -120,6 +131,7 @@ class Igdb:
         self._monotonic = monotonic
         self._last_request: float | None = None
         self._observer = observer
+        self._shared = throttle
 
     def __repr__(self) -> str:
         return "Igdb()"
@@ -178,6 +190,14 @@ class Igdb:
         return token
 
     def _throttle(self) -> None:
+        if self._shared is not None:
+            with self._shared.lock:
+                if self._shared.last is not None:
+                    wait = self._min_interval - (self._monotonic() - self._shared.last)
+                    if wait > 0:
+                        self._sleep(min(wait, self._min_interval))
+                self._shared.last = self._monotonic()
+            return
         if self._last_request is not None:
             wait = self._min_interval - (self._monotonic() - self._last_request)
             if wait > 0:
