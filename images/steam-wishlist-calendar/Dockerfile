@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Pinned to a commit of the steam-wishlist-tools source (pure-Python; no output-commit churn)
-ARG SWC_COMMIT=9a4f28b9b36eb5072ce0b4d631b4c68fced73423
+ARG SWC_COMMIT=c3c7a753419c580c6a68aeea385c0430a9a0f4f6
 
 # renovate: datasource=docker depName=python versioning=docker
 ARG PYTHON_VERSION=3.15
