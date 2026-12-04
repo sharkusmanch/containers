@@ -13,7 +13,8 @@ Gates, for each (query, title) pair:
 - Distinct-release markers must be equal sets; otherwise the pair is out, and the candidate is listed
   under `related` when the bases are equal ("Assassin's Creed Rogue" against its remaster). A
   candidate whose *name* carries a marker the query lacks is out whatever its aliases say, so an
-  alternative name of a remaster never makes it its original.
+  alternative name of a remaster never makes it its original. Likewise an alias carrying a marker
+  its game's name lacks is ignored ("Dark Souls Remastered" on "Dark Souls").
 - Ambiguous edition words that differ: only the edition-subset rule can make such a pair a match.
 
 Rules, in order; the first rule that any candidate reaches decides, and lower rules are not consulted:
@@ -30,6 +31,11 @@ Rules, in order; the first rule that any candidate reaches decides, and lower ru
    `same_identity`): the query title then names that identity, whichever of its editions it spells.
    A single game reached this way is uncertain, whatever its `same_identity` holds: "Mass Effect"
    reaching only "Mass Effect: Andromeda Deluxe Edition" (an edition of Andromeda) proves nothing.
+   Identity says the candidates are one game, not that the query names it, so the differing words
+   must also look like an edition's (ruling I4): the query has no word the title lacks, and words
+   only the title has sit in a subtitle of its text, with a sequel number or year shared by both.
+   Otherwise the pair is at most uncertain ("Doom" never reaches "DOOM Eternal" and its Deluxe
+   Edition; "Hollow Knight: Silksong" never reaches "Hollow Knight" and its GOTY Edition).
 4. `scored`: `difflib` ratio of the token-sorted bases; a match at >= ACCEPT with a MARGIN over the
    best other game, uncertain at >= UNCERTAIN, none below. Pairs related by rule 3 never get here.
    A match also needs the words only one side has to be near-identical (ratio >= ACCEPT between
@@ -39,15 +45,18 @@ A rule that reaches two games which are not one identity is uncertain (rule 6 of
 `exact-alias` only, the numeral style breaks that tie (ruling I3): "Modern Warfare 2" (2009) and
 "Modern Warfare II" (2022) have equal signatures, so when exactly one of the games is reached by a
 title that writes its sequel number in the query's style (both arabic or both roman), that game is
-the match.
+the match. Every exact hit in the query's style counts as a rival, even one held back by a year
+(ruling I5), and the game that wins must be reached by a confirmed hit.
 """
 
 from __future__ import annotations
 
 import difflib
+import re
 from dataclasses import dataclass
 from typing import Sequence
 
+from gamelib.match.signature import _ROMAN as _ROMAN_VALUE
 from gamelib.match.signature import Signature, initials, same_number, signature
 from gamelib.normalize import norm
 
@@ -62,7 +71,8 @@ _ACRONYM_CONFIDENCE = 0.88
 _SUBSET_CONFIDENCE = 0.80
 _MAX_LISTED = 5
 
-_ROMAN = "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split()
+_ROMAN_OF = {value: roman for roman, value in _ROMAN_VALUE.items()}
+_SUBTITLE = re.compile(r"\s+-\s+|\s*[:：–—]\s*")
 
 
 @dataclass(frozen=True)
@@ -104,7 +114,7 @@ def _style(text: str, sig: Signature) -> str | None:
     if not sig.numeral.isdigit():
         return "roman"  # a single-letter roman keeps its letter
     words = set(norm(text).split())
-    arabic, roman = sig.numeral in words, sig.number <= len(_ROMAN) and _ROMAN[sig.number - 1] in words
+    arabic, roman = sig.numeral in words, _ROMAN_OF.get(sig.number) in words
     if arabic != roman:
         return "arabic" if arabic else "roman"
     return None
@@ -135,9 +145,29 @@ def _close_words(a: str, b: str) -> bool:
     return difflib.SequenceMatcher(None, only_a, only_b).ratio() >= ACCEPT if only_a or only_b else True
 
 
-def _compare(q: Signature, q_style: str | None, text: str, kind: str, cand: Candidate) -> tuple[_Hit | None, bool]:
+def _edition_words(q: Signature, t: Signature, text: str) -> bool:
+    """Ruling I4: whether the words that differ between the bases can be an edition's, not a new game's.
+
+    The query may not have words the title lacks ("Hollow Knight: Silksong" is not "Hollow Knight").
+    Words only the title has must all sit in a subtitle of `text` (after ":" or a dash), and the query
+    must carry a sequel number or a year the title shares: "The Witcher 3" against "The Witcher 3: Wild
+    Hunt", but not "Mass Effect" against "Mass Effect: Andromeda" (no number) nor "Doom" against "DOOM
+    Eternal" (no subtitle). A normalised alias has no subtitle, so only names with one qualify.
+    """
+    qw, tw = set(q.base.split()), set(t.base.split())
+    if qw - tw:
+        return False
+    extra = tw - qw
+    if not extra:
+        return True
+    head = set(norm(_SUBTITLE.split(text, maxsplit=1)[0]).split())
+    shared = q.number is not None or (q.year is not None and q.year == t.year)  # the gates checked the number
+    return shared and not extra & head
+
+
+def _compare(q: Signature, q_style: str | None, t: Signature, text: str, kind: str,
+             cand: Candidate) -> tuple[_Hit | None, bool]:
     """(the hit, or None when a gate keeps the pair out; whether the pair makes the candidate related)."""
-    t = signature(text)
     if not same_number(q, t):
         return None, False
     if q.year is not None and t.year is not None and q.year != t.year:
@@ -155,7 +185,7 @@ def _compare(q: Signature, q_style: str | None, text: str, kind: str, cand: Cand
     if _acronym(q, t):
         return _Hit(_ACRONYM, _ACRONYM_CONFIDENCE, capped or not same_ambiguous), False
     if qw < tw or tw < qw or (qw == tw and not same_ambiguous):
-        return _Hit(_SUBSET, _SUBSET_CONFIDENCE, capped,
+        return _Hit(_SUBSET, _SUBSET_CONFIDENCE, capped or not _edition_words(q, t, text),
                     distance=(len(qw ^ tw), len(q.ambiguous ^ t.ambiguous))), False
     return _Hit(_SCORED, round(_sorted_ratio(q.base, t.base), 3),
                 capped or not same_ambiguous or not _close_words(q.base, t.base)), False
@@ -172,23 +202,27 @@ def _one_game(cands: Sequence[Candidate]) -> bool:
 def match_title(query: str, candidates: Sequence[Candidate]) -> MatchResult:
     q = signature(query)
     q_style = _style(query, q)
-    best: list[tuple[Candidate, _Hit, bool]] = []  # (candidate, its best hit, a same-style confirmed exact hit)
+    # (candidate, its best hit, its best exact hit in the query's numeral style, capped or not)
+    best: list[tuple[Candidate, _Hit, _Hit | None]] = []
     related: list[int] = []
     for cand in candidates:
-        titles = [(cand.name, "name"), *cand.aliases]
         name_sig = signature(cand.name)
-        if name_sig.markers - q.markers:
-            titles = titles[:1]  # the name's marker keeps the candidate out; only "related" is left to learn
+        titles = [(cand.name, "name", name_sig)]
+        if not name_sig.markers - q.markers:  # a marker on the name keeps the candidate out (only "related")
+            for text, kind in cand.aliases:
+                t = signature(text)
+                # an alias may not add a marker its game's name lacks: "Dark Souls Remastered" on "Dark Souls"
+                if not t.markers - name_sig.markers:
+                    titles.append((text, kind, t))
         hits, is_related = [], False
-        for text, kind in titles:
-            hit, rel = _compare(q, q_style, text, kind, cand)
+        for text, kind, t in titles:
+            hit, rel = _compare(q, q_style, t, text, kind, cand)
             is_related |= rel
             if hit is not None:
                 hits.append(hit)
         if hits:
-            top = min(hits, key=_Hit.key)
-            styled = any(h.level == _EXACT and not h.capped and h.same_style for h in hits)
-            best.append((cand, top, styled))
+            styled = [h for h in hits if h.level == _EXACT and h.same_style]
+            best.append((cand, min(hits, key=_Hit.key), min(styled, key=_Hit.key) if styled else None))
         elif is_related and cand.game_id not in related:
             related.append(cand.game_id)
 
@@ -210,9 +244,12 @@ def match_title(query: str, candidates: Sequence[Candidate]) -> MatchResult:
 
     chosen = decide(reached)
     if chosen is None and level == _EXACT and not _one_game([c for c, _, _ in reached]):
-        # Ruling I3. Known limitation: when only one of two such games is a candidate ("Modern Warfare
-        # 2" asked with only "Modern Warfare II" present), that one matches whatever the style.
-        chosen = decide([r for r in reached if r[2]])
+        # Rulings I3 and I5: the games reached in the query's numeral style, by any exact hit, capped
+        # or not ("Space Hall 2 (2008)" is a rival of "Space Hall 2"); a match only when they are one
+        # game and its hit is confirmed. Known limitation: when only one of two such games is a
+        # candidate ("Modern Warfare 2" asked with only "Modern Warfare II" present), that one matches
+        # whatever the style.
+        chosen = decide([(c, s, None) for c, _, s in reached if s is not None])
     if chosen is None:
         return MatchResult("uncertain", None, max(h.confidence for _, h, _ in reached), _RULE[level],
                            listed, tuple(related))

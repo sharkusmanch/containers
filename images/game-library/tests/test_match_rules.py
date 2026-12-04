@@ -1,3 +1,5 @@
+import pytest
+
 from gamelib.match.rules import ACCEPT, MARGIN, UNCERTAIN, Candidate, MatchResult, match_title
 from gamelib.normalize import norm
 
@@ -96,6 +98,49 @@ def test_edition_subset_against_one_game_alone_is_uncertain():
     assert match_title("Mass Effect", [deluxe]).outcome == "uncertain"
 
 
+def _family(first, second):
+    return [C(1, first, same={2}), C(2, second, same={1})]
+
+
+@pytest.mark.parametrize("query, first, second", [
+    ("Hollow Knight: Silksong", "Hollow Knight", "Hollow Knight Game of the Year Edition"),
+    ("Doom", "DOOM Eternal", "DOOM Eternal Deluxe Edition"),
+    ("Mass Effect", "Mass Effect: Andromeda", "Mass Effect: Andromeda Deluxe Edition"),
+    ("Halo", "Halo Infinite", "Halo Infinite Ultimate Edition"),
+    ("Elden Ring", "Elden Ring Nightreign", "Elden Ring Nightreign Deluxe Edition"),
+])
+def test_a_linked_family_does_not_prove_the_query_names_it(query, first, second):
+    # ruling I4: identity links the candidates to each other, not to the query
+    r = match_title(query, _family(first, second))
+    assert (r.outcome, r.game_id) == ("uncertain", None)
+
+
+def test_an_edition_subtitle_with_a_shared_number_matches():
+    r = match_title("Dark Souls 3", _family("Dark Souls III: The Fire Fades Edition", "Dark Souls III"))
+    assert (r.outcome, r.game_id) == ("match", 2)
+
+
+def test_an_edition_subtitle_without_the_exact_game_matches_on_subset():
+    cands = _family("The Witcher 3: Wild Hunt", "The Witcher 3: Wild Hunt – Complete Edition")
+    r = match_title("The Witcher 3", cands)
+    assert (r.outcome, r.game_id, r.rule) == ("match", 1, "edition-subset")
+
+
+def test_a_year_shared_with_the_query_verifies_an_edition_subtitle():
+    cands = _family("Space Hall (2008): Wild Hunt", "Space Hall (2008): Wild Hunt – Complete Edition")
+    assert match_title("Space Hall (2008)", cands).game_id == 1
+    # without the year (and no number) nothing ties the query to the family
+    assert match_title("Space Hall", _family("Space Hall: Wild Hunt",
+                                             "Space Hall: Wild Hunt – Complete Edition")).outcome == "uncertain"
+
+
+def test_an_alias_has_no_subtitle_to_verify_an_edition():
+    cands = [C(1, "Space Hall 2", ("Space Hall 2 Wild Hunt", "alternative"), same={2}),
+             C(2, "Space Hall 2 Wild Hunt Complete Edition", same={1})]
+    r = match_title("Space Hall 2 Wild", cands)
+    assert r.outcome == "uncertain"
+
+
 def test_an_exact_hit_wins_over_an_edition_subset():
     r = match_title("The Witcher 3: Wild Hunt – Complete Edition", _witcher(linked=True))
     assert (r.outcome, r.game_id, r.rule) == ("match", 2, "exact-alias")
@@ -155,6 +200,13 @@ def test_a_remaster_alias_without_the_marker_does_not_match_the_original_name():
     r = match_title("Okami", [okami_hd])
     assert (r.outcome, r.related) == ("none", (6,))
     assert match_title("Okami HD", [okami_hd]).game_id == 6
+
+
+def test_an_alias_cannot_add_a_marker_its_name_lacks():
+    dark_souls = C(1, "Dark Souls", ("Dark Souls Remastered", "alternative"))
+    r = match_title("Dark Souls Remastered", [dark_souls])
+    assert (r.outcome, r.game_id, r.related) == ("none", None, (1,))
+    assert match_title("Dark Souls", [dark_souls]).game_id == 1
 
 
 def test_related_lists_only_the_same_base():
@@ -235,6 +287,12 @@ def test_numeral_style_counts_only_confirmed_hits():
     # the same-style game's only hit is held back by a year on one side
     r = match_title("Call of Duty: Modern Warfare 2", [C(1, "Call of Duty: Modern Warfare 2 (2009)"), MWII])
     assert r.outcome == "uncertain"
+
+
+def test_a_capped_hit_in_the_query_style_is_still_a_rival():
+    # ruling I5: "Space Hall 2 (2008)" is another game the query may mean
+    r = match_title("Space Hall 2", [C(1, "Space Hall 2"), C(3, "Space Hall 2 (2008)")])
+    assert (r.outcome, r.game_id) == ("uncertain", None)
 
 
 def test_single_letter_romans_are_not_arabic():
