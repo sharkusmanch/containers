@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from .answers import game_row
-from .games import add_bundle_contents, provisional_game, upsert_igdb_game
+from .games import STUB_WHERE, add_bundle_contents, provisional_game, upsert_igdb_game
 from .overrides import UnknownEntry, set_ignored
 from .readiness import EFFECTIVE_TITLE
 from .resolve import basis_of
@@ -64,10 +64,22 @@ def review_list(conn: sqlite3.Connection, sources: Collection[str], limit: int, 
         f"SELECT e.source_id, e.source_key, {EFFECTIVE_TITLE} AS title, r.state, r.method, r.confidence, r.rule, "
         f"r.candidates {ENTRY_FROM} WHERE {_LISTED} ORDER BY e.source_id, e.source_key LIMIT ? OFFSET ?",
         (src, limit, offset)).fetchall()
+    listed = [json.loads(r["candidates"]) for r in rows]
     return pending_count(conn, sources), [
         {"source": r["source_id"], "key": r["source_key"], "title": r["title"], "state": r["state"],
          "method": r["method"], "confidence": r["confidence"], "rule": r["rule"],
-         "candidates": json.loads(r["candidates"])} for r in rows]
+         "candidates": _described(conn, cands)} for r, cands in zip(rows, listed, strict=True)]
+
+
+def _described(conn, cands: list[dict]) -> list[dict]:
+    """The candidates with their game's `igdb_id`, `game_type` and `release_year`, so same-named games can be
+    told apart; a candidate whose game is now a stub or gone is left out (it cannot be picked)."""
+    ids = json.dumps(sorted({c["game_id"] for c in cands if isinstance(c.get("game_id"), int)}))
+    games = {g["id"]: g for g in conn.execute(
+        f"SELECT id, igdb_id, game_type, release_year FROM game WHERE id IN (SELECT value FROM json_each(?)) "
+        f"AND NOT ({STUB_WHERE})", (ids,))}
+    return [{**c, "igdb_id": g["igdb_id"], "game_type": g["game_type"], "release_year": g["release_year"]}
+            for c in cands if (g := games.get(c.get("game_id"))) is not None]
 
 
 @contextmanager

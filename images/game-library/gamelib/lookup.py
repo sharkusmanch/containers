@@ -339,8 +339,10 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
 
 
 def game_detail(conn: sqlite3.Connection, game_id: int, sources: Collection[str]) -> dict:
-    """`answer_for` plus the game's aliases and its relations to non-stub games; KeyError as `answer_for`."""
+    """`answer_for` plus the game's type and release year, its aliases and its relations to non-stub games;
+    KeyError as `answer_for`."""
     a = answer_for(conn, game_id, sources)
+    kind = conn.execute("SELECT game_type, release_year FROM game WHERE id = ?", (game_id,)).fetchone()
     aliases = [{"alias": r["alias_norm"], "kind": r["kind"]} for r in conn.execute(
         "SELECT alias_norm, kind FROM alias WHERE game_id = ? ORDER BY alias_norm, kind", (game_id,))]
     relations = []
@@ -351,7 +353,8 @@ def game_detail(conn: sqlite3.Connection, game_id: int, sources: Collection[str]
             relations.append({"kind": r["kind"], "direction": direction,
                               "game": {"id": r["id"], "igdb_id": r["igdb_id"], "name": r["name"]}})
     in_lib_or_wish = a.in_library or a.in_wishlist
-    return {"game": dict(a.game), "verdict": a.verdict, "in_library": a.in_library, "in_wishlist": a.in_wishlist,
+    return {"game": {**a.game, "game_type": kind["game_type"], "release_year": kind["release_year"]},
+            "verdict": a.verdict, "in_library": a.in_library, "in_wishlist": a.in_wishlist,
             "in_library_or_wishlist": in_lib_or_wish,
             "owned": [{**asdict(c), "platforms": list(c.platforms)} for c in a.owned],
             "wishlisted": list(a.wishlisted), "related": list(a.related), "aliases": aliases, "relations": relations}

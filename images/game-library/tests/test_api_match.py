@@ -662,6 +662,8 @@ def test_one_game_with_aliases_and_relations(client, path):
     resolve(path, "xbox-ta", "9", rr)
     body = client.get(f"/v1/games/{orig}", headers=R).json()
     assert (body["verdict"], body["game"]["name"]) == ("none", "Assassin's Creed Rogue")
+    assert body["game"] == {"id": orig, "igdb_id": 76, "name": "Assassin's Creed Rogue", "game_type": "main_game",
+                            "release_year": None}
     assert {"alias": "ac rogue", "kind": "alternative"} in body["aliases"]
     assert [(x["id"], x["relation"], x["in_library"]) for x in body["related"]] == [(rr, "remaster_of", True)]
     assert body["relations"] == [{"kind": "remaster_of", "direction": "in", "game": {
@@ -697,12 +699,36 @@ def test_review_list(client, path):
         ("steam-wishlist", "7", "Wanted Game", "needs_review"), ("xbox-ta", "r1", "Halo", "needs_review"),
         ("xbox-ta", "r2", "Mystery Game", "local")]
     assert body["entries"][1]["candidates"] == [{"game_id": 1, "name": "Halo", "confidence": 0.95,
-                                                 "rule": "exact-alias"}]
+                                                 "rule": "exact-alias", "igdb_id": None, "game_type": "unknown",
+                                                 "release_year": None}]  # game 1: r1's own provisional game
     only = client.get("/v1/review", params={"source": "xbox-ta", "limit": 1, "offset": 1}, headers=R).json()
     assert only["total"] == 2 and [e["key"] for e in only["entries"]] == ["r2"]
     assert client.get("/v1/review", params={"source": "nope"}, headers=R).status_code == 400
     assert client.get("/v1/review", params={"limit": 0}, headers=R).status_code == 400
     assert metric(client.get("/metrics").text, "game_library_review_pending") == 3
+
+
+FF8_1999, FF8_PC_2000 = 918691200, 948758400  # IGDB first_release_date of each
+
+
+def test_review_candidates_tell_same_named_games_apart(client, path):
+    """I6: two IGDB games named "Final Fantasy VIII" (the original and a port) are told apart by IGDB id, type
+    and year; a candidate that is now a stub is not offered (it cannot be picked)."""
+    load(path, xbox_ta=[ta("ff8", "Final Fantasy VIII")])
+    orig = game(path, 11, "Final Fantasy VIII", first_release_date=FF8_1999)
+    port = game(path, 12, "Final Fantasy VIII", game_type=11, first_release_date=FF8_PC_2000, version_parent=13)
+    with closing_db(path) as c:
+        stub = c.execute("SELECT id FROM game WHERE igdb_id = 13").fetchone()[0]
+    cands = [{"game_id": g, "name": "Final Fantasy VIII", "confidence": 0.95, "rule": "exact-alias"}
+             for g in (orig, port, stub)]
+    resolve(path, "xbox-ta", "ff8", None, state="needs_review", candidates=cands)
+    entry, = client.get("/v1/review", headers=R).json()["entries"]
+    assert entry["candidates"] == [
+        {**cands[0], "igdb_id": 11, "game_type": "main_game", "release_year": 1999},
+        {**cands[1], "igdb_id": 12, "game_type": "port", "release_year": 2000}]
+    assert post_review(client, "xbox-ta", "ff8", {"game_id": port}).status_code == 200
+    assert client.get(f"/v1/games/{port}", headers=R).json()["game"] == {
+        "id": port, "igdb_id": 12, "name": "Final Fantasy VIII", "game_type": "port", "release_year": 2000}
 
 
 def post_review(client, source, key, body, headers=A):
