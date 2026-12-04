@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
 
-from .games import DLC_SQL, STUB_WHERE
+from .games import BUNDLE_LINKS, STUB_WHERE, game_child_sql
 from .normalize import norm
 from .readiness import EFFECTIVE_TITLE
 from .resolve import EFFECTIVE_KIND
@@ -34,7 +34,7 @@ LEFT JOIN game g ON g.id = r.game_id
 ACTIVE = "e.gone_at IS NULL AND COALESCE(o.ignored, 0) = 0"
 # The resolution may attach the entry to `g`: only a resolved one reaches an IGDB game; any other points at
 # the entry's own provisional game.
-ATTACHED = "(r.state = 'resolved' OR g.provisional_source IS NOT NULL)"
+ATTACHED = "(r.state = 'resolved' OR (g.provisional_source = e.source_id AND g.provisional_key = e.source_key))"
 COPY_JOIN = "JOIN copy c ON c.source_id = e.source_id AND c.source_key = e.source_key AND c.gone_at IS NULL"
 _LIBRARY_COLS = ", c.status, c.format, c.platforms"
 _GAMES = f"{ACTIVE} AND {EFFECTIVE_KIND} = 'game'"
@@ -49,11 +49,11 @@ def _own_rows_sql(extra_cols: str, join: str) -> str:
 
 
 def _child_rows_sql(extra_cols: str, join: str) -> str:
-    """One row per game child of a resolved bundle entry, under the child's name. A stub child waits until the
-    resolver fills it; a child whose IGDB type is now a DLC type gets no row."""
+    """One row per game child of a resolved bundle entry, under the child's name. A child is judged by its
+    current IGDB type, whichever link recorded it; a stub child waits until the resolver fills it."""
     return (f"SELECT e.source_id, ch.name AS title, ch.id AS game_id{extra_cols} {ENTRY_FROM} {join} "
-            "JOIN relation b ON b.game_id = r.game_id AND b.kind = 'bundle_contains' JOIN game ch ON ch.id = b.other_id "
-            f"WHERE {_GAMES} AND r.state = 'resolved' AND s.list = ? AND ch.game_type NOT IN ({DLC_SQL}) "
+            f"JOIN relation b ON b.game_id = r.game_id AND b.kind IN {BUNDLE_LINKS} JOIN game ch ON ch.id = b.other_id "
+            f"WHERE {_GAMES} AND r.state = 'resolved' AND s.list = ? AND {game_child_sql('ch')} "
             f"AND ch.id NOT IN (SELECT id FROM game WHERE {STUB_WHERE})")
 
 

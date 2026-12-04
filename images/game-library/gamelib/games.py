@@ -32,6 +32,13 @@ GAME_TYPES = {0: "main_game", 1: "dlc", 2: "expansion", 3: "bundle", 4: "standal
               11: "port", 12: "fork", 13: "pack", 14: "update"}
 DLC_TYPES = {"dlc", "expansion", "mod", "episode", "season", "pack", "update"}
 DLC_SQL = ", ".join(f"'{t}'" for t in sorted(DLC_TYPES))  # for `game_type IN (...)`
+# Every child a bundle links, whatever its type was when linked; readers decide by its current type.
+BUNDLE_LINKS = "('bundle_contains', 'bundle_contains_dlc')"
+
+
+def game_child_sql(alias: str) -> str:
+    """SQL: the linked bundle child `alias` is a game child by its current type (not a DLC type, not a bundle)."""
+    return f"{alias}.game_type NOT IN ({DLC_SQL}, 'bundle')"
 
 # IGDB lists a remaster on the original: (listed game, kind, this game)
 _LISTED = (("remasters", "remaster_of"), ("remakes", "remake_of"), ("ports", "port_of"),

@@ -154,7 +154,8 @@ def test_dlc_never_makes_the_base_game_owned(conn, load):
     resolve(conn, "xbox-microsoft", "SEAS", base)  # the producer says dlc, whatever it resolved to
     a = answer_for(conn, base, ALL)
     assert (a.verdict, a.in_library, a.owned) == ("none", False, ())
-    assert answer_for(conn, dlc_bundle, ALL).verdict == "none"  # a DLC-only bundle is DLC (ruling I12)
+    assert answer_for(conn, dlc_bundle, ALL).verdict == "owned"  # a DLC-only bundle is DLC, owned as itself
+    assert answer_for(conn, conn.execute("SELECT id FROM game WHERE igdb_id = 9003").fetchone()[0], ALL).verdict == "none"
     assert answer_for(conn, howl, ALL).verdict == "owned"  # the DLC resolved by id is owned, as itself
 
 
@@ -345,15 +346,24 @@ def test_a_subscription_bundle_gives_subscription_rows_only_when_asked(conn, loa
 
 # --- follow-ups: DLC-only bundles (ruling I12), the attachment guard, children that became DLC ----------------
 
-def test_a_dlc_only_bundle_is_dlc_no_title_row_and_not_owned(conn, load):
-    load(xbox_microsoft=[ms("DLCB", "Minecraft Dungeons Ultimate DLC Bundle")])
+def test_a_dlc_only_bundle_is_dlc_with_no_title_row_but_owned_as_itself(conn, load):
+    load(xbox_microsoft=[ms("DLCB", "Minecraft Dungeons Ultimate DLC Bundle")],
+         xbox_wishlist=[wl("DLCB", "Minecraft Dungeons Ultimate DLC Bundle")])
+    base = game(conn, 9000, "Minecraft Dungeons")
     bundle = game(conn, 9001, "Minecraft Dungeons Ultimate DLC Bundle", game_type=3)
-    add_bundle_contents(conn, bundle, [{"id": 9002, "name": "Howling Peaks", "game_type": 1}], NOW)
+    add_bundle_contents(conn, bundle, [{"id": 9002, "name": "Howling Peaks", "game_type": 1, "parent_game": 9000}], NOW)
+    howl = conn.execute("SELECT id FROM game WHERE igdb_id = 9002").fetchone()[0]
     resolve(conn, "xbox-microsoft", "DLCB", bundle)
+    resolve(conn, "xbox-wishlist", "DLCB", bundle)
     assert effective_kind(conn, "xbox-microsoft", "DLCB") == "dlc"
     assert title_rows(conn, statuses=("owned", "subscription", "unconfirmed", "no_longer_have")) == []
-    a = answer_for(conn, bundle, ALL)
-    assert (a.verdict, a.in_library, a.owned) == ("none", False, ())
+    a = answer_for(conn, bundle, ALL)  # the purchase is still a purchase
+    assert (a.verdict, a.in_library, a.in_wishlist) == ("owned", True, True)
+    assert views(a) == [("xbox-microsoft", "digital", "owned", None)]
+    assert a.wishlisted == ({"source": "xbox-wishlist", "title": "Minecraft Dungeons Ultimate DLC Bundle", "via_bundle": None},)
+    for gid in (howl, base):  # it derives nothing, and the base game is not owned
+        b = answer_for(conn, gid, ALL)
+        assert (b.verdict, b.owned, b.wishlisted) == ("none", (), ())
 
 
 def test_a_mixed_bundle_stays_a_game_and_grants_only_its_game(conn, load):
@@ -412,3 +422,33 @@ def test_once_every_game_child_became_dlc_the_bundle_is_dlc(conn, load):
     game(conn, 801, "The Game", game_type=1)
     assert effective_kind(conn, "xbox-microsoft", "MIX") == "dlc"
     assert title_rows(conn) == []
+
+
+# --- follow-ups 2: the entry's own provisional game, children retyped either way ------------------------------
+
+def test_an_entry_never_attaches_to_another_entrys_provisional_game(conn, load):
+    load(xbox_ta=[ta("1", "Obscure Indie"), ta("2", "Other Thing", ownership="EA Play")])
+    first = provisional(conn, "xbox-ta", "1")
+    resolve(conn, "xbox-ta", "2", first, state="pending")  # breaks the invariant: entry 2 on entry 1's game
+    assert views(answer_for(conn, first, ALL)) == [("xbox-ta", "digital", "owned", None)]
+    resolve(conn, "xbox-ta", "1", first, state="local")
+    resolve(conn, "xbox-ta", "2", first, state="local")
+    got = {r.title: r.game_id for r in title_rows(conn, statuses=("owned", "subscription"))}
+    assert got == {"Obscure Indie": first, "Other Thing": None}
+
+
+def test_a_dlc_child_retyped_as_a_game_is_derived(conn, load):
+    load(xbox_microsoft=[ms("B", "Season Bundle")], xbox_wishlist=[wl("B", "Season Bundle")])
+    bundle = game(conn, 700, "Season Bundle", game_type=3)
+    add_bundle_contents(conn, bundle, [{"id": 701, "name": "Episode One", "game_type": 6}], NOW)
+    child = conn.execute("SELECT id FROM game WHERE igdb_id = 701").fetchone()[0]
+    resolve(conn, "xbox-microsoft", "B", bundle)
+    resolve(conn, "xbox-wishlist", "B", bundle)
+    assert effective_kind(conn, "xbox-microsoft", "B") == "dlc"
+    assert answer_for(conn, child, ALL).verdict == "none"
+    game(conn, 701, "Episode One", game_type=4)  # IGDB now types it a standalone expansion: a game
+    assert effective_kind(conn, "xbox-microsoft", "B") == "game"
+    a = answer_for(conn, child, ALL)
+    assert (views(a), [w["via_bundle"] for w in a.wishlisted]) == ([("xbox-microsoft", "digital", "owned", bundle)], [bundle])
+    assert [(r.title, r.source) for r in title_rows(conn)] == [
+        ("Episode One", "owned"), ("Episode One", "wishlist"), ("Season Bundle", "owned"), ("Season Bundle", "wishlist")]

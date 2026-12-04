@@ -44,6 +44,7 @@ CREATE TABLE alias (game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCA
 CREATE INDEX alias_by_norm ON alias(alias_norm);
 CREATE TABLE relation (game_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE, kind TEXT NOT NULL,
   other_id INTEGER NOT NULL REFERENCES game(id) ON DELETE CASCADE, PRIMARY KEY (game_id, kind, other_id));
+CREATE INDEX IF NOT EXISTS relation_by_other ON relation(other_id, kind);
 CREATE TABLE resolution (source_id TEXT NOT NULL, source_key TEXT NOT NULL, game_id INTEGER REFERENCES game(id),
   state TEXT NOT NULL, method TEXT, confidence REAL, rule TEXT, candidates TEXT NOT NULL DEFAULT '[]',
   basis TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,

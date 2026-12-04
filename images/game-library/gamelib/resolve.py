@@ -55,8 +55,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .games import (DLC_SQL, DLC_TYPES, STUB_WHERE, add_bundle_contents, candidates, is_stub, provisional_game,
-                    same_identity, stub_igdb_ids, upsert_igdb_game)
+from .games import (BUNDLE_LINKS, DLC_SQL, DLC_TYPES, STUB_WHERE, add_bundle_contents, candidates, game_child_sql,
+                    is_stub, provisional_game, same_identity, stub_igdb_ids, upsert_igdb_game)
 from .igdb import IgdbError
 from .match.rules import match_title
 from .normalize import norm
@@ -83,17 +83,18 @@ _LOOKUP: dict[str, tuple[tuple[int, ...], str]] = {
 _COUNT_OF = {"resolved": "resolved", "needs_review": "needs_review", "local": "local", "pending": "waiting"}
 
 # A bundle `g` whose known contents are all DLC (ruling I12): a linked child that is a DLC type now, and no
-# linked game child that is not. A bundle whose contents were not fetched has no links and is not DLC-only.
-_DLC_ONLY_BUNDLE = (
+# linked child that is a game now (either link kind, judged by the child's current type). A bundle whose
+# contents were not fetched has no links and is not DLC-only.
+DLC_ONLY_BUNDLE = (
     "g.game_type = 'bundle' AND EXISTS (SELECT 1 FROM relation x JOIN game xc ON xc.id = x.other_id "
-    f"WHERE x.game_id = g.id AND x.kind IN ('bundle_contains', 'bundle_contains_dlc') AND xc.game_type IN ({DLC_SQL})) "
+    f"WHERE x.game_id = g.id AND x.kind IN {BUNDLE_LINKS} AND xc.game_type IN ({DLC_SQL})) "
     "AND NOT EXISTS (SELECT 1 FROM relation x JOIN game xc ON xc.id = x.other_id "
-    f"WHERE x.game_id = g.id AND x.kind = 'bundle_contains' AND xc.game_type NOT IN ({DLC_SQL}))")
+    f"WHERE x.game_id = g.id AND x.kind IN {BUNDLE_LINKS} AND {game_child_sql('xc')})")
 
 # An entry's kind after resolution. Needs `entry e`, `LEFT JOIN resolution r` and `LEFT JOIN game g ON
 # g.id = r.game_id`. Only a resolved entry takes its game's DLC type (by title a DLC type goes to review), or
 # the DLC kind of a bundle whose contents are all DLC; a mixed bundle stays a game.
-EFFECTIVE_KIND = (f"CASE WHEN r.state = 'resolved' AND (g.game_type IN ({DLC_SQL}) OR ({_DLC_ONLY_BUNDLE})) "
+EFFECTIVE_KIND = (f"CASE WHEN r.state = 'resolved' AND (g.game_type IN ({DLC_SQL}) OR ({DLC_ONLY_BUNDLE})) "
                   "THEN 'dlc' ELSE e.kind END")
 
 _ENTRY_SQL = f"""

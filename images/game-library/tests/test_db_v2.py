@@ -88,6 +88,18 @@ def test_v1_upgrades_keeping_every_row(tmp_path):
         assert c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] == 0
 
 
+def _relation_by_other(c):
+    return [r["name"] for r in c.execute("PRAGMA index_info('relation_by_other')")]
+
+
+def test_relation_is_indexed_by_its_other_side_fresh_and_after_upgrade(tmp_path):
+    fresh = connect(str(tmp_path / "f.sqlite"))
+    migrate(fresh)
+    upgraded = _v1_db(str(tmp_path / "u.sqlite"))
+    migrate(upgraded)
+    assert _relation_by_other(fresh) == _relation_by_other(upgraded) == ["other_id", "kind"]
+
+
 def test_migrate_twice_is_a_noop(tmp_path):
     c = connect(str(tmp_path / "i.sqlite"))
     migrate(c)
