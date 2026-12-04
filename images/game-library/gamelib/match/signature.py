@@ -96,8 +96,12 @@ _TIERS = {tuple(p.split()) for p in (
     "premium plus", "day one", "vault", "cross gen", "console", "windows")}
 _TIER_END = {"edition", "bundle"}
 _LONGEST = max(len(p) for p in _EDITION_WORDS.keys() | _TIERS)
+# Single words that only ever name an edition: the one-word ambiguous words and plain tiers, and
+# "edition"/"bundle". Words of longer phrases ("game of the year", "day one") are ordinary words alone.
+EDITION_VOCABULARY = frozenset(
+    p[0] for p in {tuple(a.split()) for a in _AMBIGUOUS_PHRASES} | _TIERS if len(p) == 1) | _TIER_END
 
-_ROMAN = {r: i for i, r in enumerate(
+ROMAN_VALUES = {r: i for i, r in enumerate(
     "i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx".split(), start=1)}
 _SINGLE_ROMAN = {"i", "v", "x"}
 _ARABIC = re.compile(r"[1-9]\d?")
@@ -203,7 +207,7 @@ def _take_year(segs: list[list[_Word]]) -> int | None:
 
 
 def _numeric(seg: list[_Word], i: int) -> bool:
-    return 0 <= i < len(seg) and (seg[i].text.isdigit() or seg[i].text in _ROMAN)
+    return 0 <= i < len(seg) and (seg[i].text.isdigit() or seg[i].text in ROMAN_VALUES)
 
 
 def _next_to_a_number(seg: list[_Word], i: int) -> bool:
@@ -222,9 +226,9 @@ def _value(seg: list[_Word], i: int, single_roman: bool) -> tuple[int, str] | No
     if _ARABIC.fullmatch(w.text):
         return int(w.text), w.text
     if w.text in _SINGLE_ROMAN:
-        return (_ROMAN[w.text], w.text) if single_roman else None
-    if w.text in _ROMAN:
-        return _ROMAN[w.text], str(_ROMAN[w.text])
+        return (ROMAN_VALUES[w.text], w.text) if single_roman else None
+    if w.text in ROMAN_VALUES:
+        return ROMAN_VALUES[w.text], str(ROMAN_VALUES[w.text])
     return None
 
 

@@ -31,11 +31,15 @@ Rules, in order; the first rule that any candidate reaches decides, and lower ru
    `same_identity`): the query title then names that identity, whichever of its editions it spells.
    A single game reached this way is uncertain, whatever its `same_identity` holds: "Mass Effect"
    reaching only "Mass Effect: Andromeda Deluxe Edition" (an edition of Andromeda) proves nothing.
-   Identity says the candidates are one game, not that the query names it, so the differing words
-   must also look like an edition's (ruling I4): the query has no word the title lacks, and words
-   only the title has sit in a subtitle of its text, with a sequel number or year shared by both.
-   Otherwise the pair is at most uncertain ("Doom" never reaches "DOOM Eternal" and its Deluxe
-   Edition; "Hollow Knight: Silksong" never reaches "Hollow Knight" and its GOTY Edition).
+   Identity says the candidates are one game, not that the query names it, so the words that differ
+   must also be an edition's (rulings I4, I6): the query has no word the title lacks, and every word
+   only the title has is edition vocabulary (`EDITION_VOCABULARY`). Otherwise the pair is at most
+   uncertain, wherever the word sits: "Doom" never reaches "DOOM Eternal", "Halo 3" never reaches
+   "Halo 3: ODST", "Persona 4" never reaches "Persona 4: Dancing All Night". The cost: a subtitle
+   that is part of the game's own name is never folded either, so "The Witcher 3" against the
+   "The Witcher 3: Wild Hunt" family is uncertain (an alias "The Witcher 3" makes it exact). The
+   rule matches what signatures leave in the base: ambiguous words already peeled ("Persona 4"
+   against "Persona 4 Golden" and its edition), or tier words not followed by "edition".
 4. `scored`: `difflib` ratio of the token-sorted bases; a match at >= ACCEPT with a MARGIN over the
    best other game, uncertain at >= UNCERTAIN, none below. Pairs related by rule 3 never get here.
    A match also needs the words only one side has to be near-identical (ratio >= ACCEPT between
@@ -52,12 +56,11 @@ the match. Every exact hit in the query's style counts as a rival, even one held
 from __future__ import annotations
 
 import difflib
-import re
 from dataclasses import dataclass
 from typing import Sequence
 
-from gamelib.match.signature import _ROMAN as _ROMAN_VALUE
-from gamelib.match.signature import Signature, initials, same_number, signature
+from gamelib.match.signature import (EDITION_VOCABULARY, ROMAN_VALUES, Signature, initials, same_number,
+                                     signature)
 from gamelib.normalize import norm
 
 ACCEPT = 0.90
@@ -71,8 +74,7 @@ _ACRONYM_CONFIDENCE = 0.88
 _SUBSET_CONFIDENCE = 0.80
 _MAX_LISTED = 5
 
-_ROMAN_OF = {value: roman for roman, value in _ROMAN_VALUE.items()}
-_SUBTITLE = re.compile(r"\s+-\s+|\s*[:：–—]\s*")
+_ROMAN_OF = {value: roman for roman, value in ROMAN_VALUES.items()}
 
 
 @dataclass(frozen=True)
@@ -145,24 +147,16 @@ def _close_words(a: str, b: str) -> bool:
     return difflib.SequenceMatcher(None, only_a, only_b).ratio() >= ACCEPT if only_a or only_b else True
 
 
-def _edition_words(q: Signature, t: Signature, text: str) -> bool:
-    """Ruling I4: whether the words that differ between the bases can be an edition's, not a new game's.
+def _edition_words(qw: set[str], tw: set[str]) -> bool:
+    """Ruling I6: whether the words that differ between two bases are all edition vocabulary.
 
-    The query may not have words the title lacks ("Hollow Knight: Silksong" is not "Hollow Knight").
-    Words only the title has must all sit in a subtitle of `text` (after ":" or a dash), and the query
-    must carry a sequel number or a year the title shares: "The Witcher 3" against "The Witcher 3: Wild
-    Hunt", but not "Mass Effect" against "Mass Effect: Andromeda" (no number) nor "Doom" against "DOOM
-    Eternal" (no subtitle). A normalised alias has no subtitle, so only names with one qualify.
+    Identity says the candidates are one game, not that the query names it, so every differing word
+    must be one that only ever names an edition (`EDITION_VOCABULARY`: one-word ambiguous words and
+    plain tiers, "edition", "bundle"). Any other word, in a subtitle or not, may be a different game:
+    "Halo 3: ODST", "Persona 4: Dancing All Night", "Kingdom Hearts III: Re Mind". The query may not
+    have such a word the title lacks at all ("Hollow Knight: Silksong" is not "Hollow Knight").
     """
-    qw, tw = set(q.base.split()), set(t.base.split())
-    if qw - tw:
-        return False
-    extra = tw - qw
-    if not extra:
-        return True
-    head = set(norm(_SUBTITLE.split(text, maxsplit=1)[0]).split())
-    shared = q.number is not None or (q.year is not None and q.year == t.year)  # the gates checked the number
-    return shared and not extra & head
+    return not qw - tw and (tw - qw) <= EDITION_VOCABULARY
 
 
 def _compare(q: Signature, q_style: str | None, t: Signature, text: str, kind: str,
@@ -185,7 +179,7 @@ def _compare(q: Signature, q_style: str | None, t: Signature, text: str, kind: s
     if _acronym(q, t):
         return _Hit(_ACRONYM, _ACRONYM_CONFIDENCE, capped or not same_ambiguous), False
     if qw < tw or tw < qw or (qw == tw and not same_ambiguous):
-        return _Hit(_SUBSET, _SUBSET_CONFIDENCE, capped or not _edition_words(q, t, text),
+        return _Hit(_SUBSET, _SUBSET_CONFIDENCE, capped or not _edition_words(qw, tw),
                     distance=(len(qw ^ tw), len(q.ambiguous ^ t.ambiguous))), False
     return _Hit(_SCORED, round(_sorted_ratio(q.base, t.base), 3),
                 capped or not same_ambiguous or not _close_words(q.base, t.base)), False

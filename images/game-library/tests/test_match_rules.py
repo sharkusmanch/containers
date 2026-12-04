@@ -71,9 +71,13 @@ def _witcher(linked):
             C(3, "The Witcher 3: Wild Hunt – Game of the Year Edition", same=same)]
 
 
-def test_edition_subset_matches_when_identity_links_the_editions():
+def test_a_subtitle_that_names_the_game_is_not_folded():
+    # ruling I6, and its cost: "wild hunt" is not edition vocabulary, so even the linked family stays
+    # uncertain; an alias "The Witcher 3" on the game would make it an exact hit
     r = match_title("The Witcher 3", _witcher(linked=True))
-    assert (r.outcome, r.game_id, r.rule, r.confidence) == ("match", 1, "edition-subset", 0.80)
+    assert (r.outcome, r.game_id, r.rule) == ("uncertain", None, "edition-subset")
+    cands = [c for c in _witcher(linked=True) if c.game_id != 3]
+    assert match_title("The Witcher 3", cands).outcome == "uncertain"
 
 
 def test_edition_subset_is_uncertain_without_identity():
@@ -91,8 +95,8 @@ def test_edition_subset_the_other_way():
 
 def test_edition_subset_against_one_game_alone_is_uncertain():
     # its identity family is not among the candidates, so nothing verifies the query names it
-    lone = C(2, "The Witcher 3: Wild Hunt – Complete Edition", same={1})
-    assert match_title("The Witcher 3", [lone]).outcome == "uncertain"
+    lone = C(2, "Persona 4 Golden", same={1})
+    assert match_title("Persona 4", [lone]).outcome == "uncertain"
     # the case this protects against: the base game of an edition is not the query's game
     deluxe = C(9, "Mass Effect: Andromeda Deluxe Edition", same={8})
     assert match_title("Mass Effect", [deluxe]).outcome == "uncertain"
@@ -103,42 +107,52 @@ def _family(first, second):
 
 
 @pytest.mark.parametrize("query, first, second", [
+    # ruling I4
     ("Hollow Knight: Silksong", "Hollow Knight", "Hollow Knight Game of the Year Edition"),
     ("Doom", "DOOM Eternal", "DOOM Eternal Deluxe Edition"),
     ("Mass Effect", "Mass Effect: Andromeda", "Mass Effect: Andromeda Deluxe Edition"),
     ("Halo", "Halo Infinite", "Halo Infinite Ultimate Edition"),
     ("Elden Ring", "Elden Ring Nightreign", "Elden Ring Nightreign Deluxe Edition"),
+    # ruling I6: a subtitle with a shared sequel number is still another game
+    ("Halo 3", "Halo 3: ODST", "Halo 3: ODST - Campaign Edition"),
+    ("Borderlands 2", "Borderlands 2: Commander Lilith & the Fight for Sanctuary",
+     "Borderlands 2: Commander Lilith & the Fight for Sanctuary - Ultimate Edition"),
+    ("Metal Gear Solid V", "Metal Gear Solid V: Ground Zeroes", "Metal Gear Solid V: Ground Zeroes Deluxe Edition"),
+    ("Persona 4", "Persona 4: Dancing All Night", "Persona 4: Dancing All Night Deluxe Edition"),
+    ("Final Fantasy XV", "Final Fantasy XV: Comrades", "Final Fantasy XV: Comrades Deluxe Edition"),
+    ("Kingdom Hearts III", "Kingdom Hearts III: Re Mind", "Kingdom Hearts III: Re Mind Deluxe Edition"),
 ])
 def test_a_linked_family_does_not_prove_the_query_names_it(query, first, second):
-    # ruling I4: identity links the candidates to each other, not to the query
+    # identity links the candidates to each other, not to the query
     r = match_title(query, _family(first, second))
     assert (r.outcome, r.game_id) == ("uncertain", None)
 
 
-def test_an_edition_subtitle_with_a_shared_number_matches():
+def test_an_edition_with_its_own_subtitle_is_reached_by_the_exact_game():
+    # "the fire fades" is not edition vocabulary; the exact hit on "Dark Souls III" decides
     r = match_title("Dark Souls 3", _family("Dark Souls III: The Fire Fades Edition", "Dark Souls III"))
-    assert (r.outcome, r.game_id) == ("match", 2)
-
-
-def test_an_edition_subtitle_without_the_exact_game_matches_on_subset():
-    cands = _family("The Witcher 3: Wild Hunt", "The Witcher 3: Wild Hunt – Complete Edition")
-    r = match_title("The Witcher 3", cands)
-    assert (r.outcome, r.game_id, r.rule) == ("match", 1, "edition-subset")
-
-
-def test_a_year_shared_with_the_query_verifies_an_edition_subtitle():
-    cands = _family("Space Hall (2008): Wild Hunt", "Space Hall (2008): Wild Hunt – Complete Edition")
-    assert match_title("Space Hall (2008)", cands).game_id == 1
-    # without the year (and no number) nothing ties the query to the family
-    assert match_title("Space Hall", _family("Space Hall: Wild Hunt",
-                                             "Space Hall: Wild Hunt – Complete Edition")).outcome == "uncertain"
-
-
-def test_an_alias_has_no_subtitle_to_verify_an_edition():
-    cands = [C(1, "Space Hall 2", ("Space Hall 2 Wild Hunt", "alternative"), same={2}),
-             C(2, "Space Hall 2 Wild Hunt Complete Edition", same={1})]
-    r = match_title("Space Hall 2 Wild", cands)
+    assert (r.outcome, r.game_id, r.rule) == ("match", 2, "exact-alias")
+    # without the exact game, the member that differs only by edition vocabulary is the match; the
+    # Fire Fades member is held back but, being the same identity, is no rival
+    r = match_title("Dark Souls 3", _family("Dark Souls III: The Fire Fades Edition", "Dark Souls III: Deluxe"))
+    assert (r.outcome, r.game_id, r.rule) == ("match", 2, "edition-subset")
+    r = match_title("Dark Souls 3", _family("Dark Souls III: The Fire Fades Edition", "Dark Souls III: Fire"))
     assert r.outcome == "uncertain"
+
+
+def test_an_ambiguous_word_with_identity_folds():
+    r = match_title("Persona 4", _family("Persona 4 Golden", "Persona 4 Golden Deluxe Edition"))
+    assert (r.outcome, r.game_id, r.rule, r.confidence) == ("match", 1, "edition-subset", 0.80)
+    r = match_title("Persona 4", [C(1, "Persona 4 Golden"), C(2, "Persona 4 Golden Deluxe Edition")])
+    assert r.outcome == "uncertain"
+
+
+def test_edition_vocabulary_left_in_the_base_folds_with_identity():
+    # a tier word not followed by "edition" stays in the base; it is still edition vocabulary
+    r = match_title("Space Hall", _family("Space Hall Deluxe", "Space Hall Golden Deluxe"))
+    assert (r.outcome, r.game_id, r.rule) == ("match", 1, "edition-subset")
+    # but the query may not have a word the title lacks, even an edition word
+    assert match_title("Space Hall Deluxe", _family("Space Hall", "Space Hall Gold")).outcome == "uncertain"
 
 
 def test_an_exact_hit_wins_over_an_edition_subset():
@@ -380,8 +394,10 @@ def test_candidates_list_at_most_five_best_first():
 
 
 def test_the_matched_game_is_listed_first():
-    r = match_title("The Witcher 3", _witcher(linked=True))
-    assert ids(r) == [1, 2, 3]
+    r = match_title("Persona 4", [C(3, "Persona 4 Golden Deluxe Edition", same={1}),
+                                  C(1, "Persona 4 Golden", same={3})])
+    assert (r.outcome, r.game_id) == ("match", 3)
+    assert ids(r) == [3, 1]
 
 
 def test_no_candidates():
