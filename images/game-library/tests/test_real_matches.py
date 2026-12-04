@@ -17,7 +17,7 @@ from gamelib.api import create_app
 from gamelib.config import Settings
 from gamelib.db import connect, migrate
 from gamelib.games import GAME_TYPES
-from gamelib.igdb import API_URL, SEARCH_TYPES, TOKEN_URL, Igdb
+from gamelib.igdb import API_URL, GAME_FIELDS, SEARCH_TYPES, TOKEN_URL, Igdb
 from gamelib.ingest import apply_snapshot
 from gamelib.resolve import effective_kind, resolve_pending
 from gamelib.sources import REGISTRY, ensure_sources
@@ -136,6 +136,9 @@ LIBRARIES = {
 }
 
 
+RESOLVED = ("a", "b")  # the libraries the resolver runs over (and `record.py` records); "c" is never resolved
+
+
 def build(conn, library: str, igdb, resolve: bool = True) -> dict | None:
     """Ingest one library (one generation per source) and run one resolver pass over it."""
     for i, (source_id, entries) in enumerate(LIBRARIES[library].items()):
@@ -234,12 +237,57 @@ def local_id(path, igdb_id):
         conn.close()
 
 
+def provisional_of(path, source_key):
+    conn = connect(path)
+    try:
+        return conn.execute("SELECT id FROM game WHERE provisional_source = 'xbox-ta' AND provisional_key = ?",
+                            (source_key,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
 def igdb_of(path, game_id):
     conn = connect(path)
     try:
         return conn.execute("SELECT igdb_id FROM game WHERE id = ?", (game_id,)).fetchone()[0]
     finally:
         conn.close()
+
+
+# The requests the client tests make besides the libraries'. `record.py` sends exactly these and the libraries.
+GAME_TYPES_BODY = "fields id,type; sort id asc; limit 500;"
+STORE_IDS = (((11, 54), "BRKMHZX1RCF2"), ((11, 54), "C0W6P6N2Q4QF"), ((11, 54), "9N5JX0CG1SVC"), ((1,), "242050"))
+TA_SPELLING = "Assassin’s Creed® IV: Black Flag"
+# what `search` sent for TA's spelling before the client folded it (kept as evidence: IGDB found nothing)
+RAW_TA_SEARCH = (f'search "{TA_SPELLING}"; fields {GAME_FIELDS}; '
+                 f'where game_type = ({",".join(str(t) for t in SEARCH_TYPES)}); limit 10;')
+
+
+def direct_requests(igdb) -> dict:
+    return {
+        "game_types": igdb.query("game_types", GAME_TYPES_BODY),
+        "store_ids": {uid: igdb.by_external(sources, [uid]).get(uid) for sources, uid in STORE_IDS},
+        "records": {i: igdb.games([i]) for i in (1970, 20744, 121828)},
+        "yakuza": igdb.bundle_contents(121828),
+        "pokemon_accent": igdb.search("Pokémon Red"),
+        "pokemon_plain": igdb.search("Pokemon Red"),
+        "double_quotes": igdb.search('The "Dark Souls" Trilogy'),
+        "ta_raw": igdb.query("games", RAW_TA_SEARCH),
+        "ta_folded": igdb.search(TA_SPELLING),
+    }
+
+
+@pytest.fixture(scope="module")
+def direct(tmp_path_factory, exchanges):
+    """(the transport, `direct_requests`' answers) replayed over a fresh cache."""
+    path = str(tmp_path_factory.mktemp("direct") / "igdb.sqlite")
+    conn = connect(path)
+    migrate(conn)
+    conn.close()
+    tr = ReplayingTransport(exchanges)
+    got = direct_requests(replay_igdb(path, tr))
+    assert tr.misses == []
+    return tr, got
 
 
 # --- what the recordings confirm about the client's assumptions ----------------------------------------------
@@ -253,9 +301,8 @@ def test_the_recordings_hold_bodies_only(exchanges):
     assert "access_token" not in text and "bearer" not in text and "client-id" not in text
 
 
-def test_game_type_ids_agree_with_igdb(exchanges):
-    (types,) = [x["response"] for x in exchanges if x["endpoint"] == "game_types"]
-    igdb = {t["id"]: t["type"] for t in types}
+def test_game_type_ids_agree_with_igdb(direct):
+    igdb = {t["id"]: t["type"] for t in direct[1]["game_types"]}
     named = {"Main Game": "main_game", "DLC": "dlc", "Expansion": "expansion", "Bundle": "bundle",
              "Standalone Expansion": "standalone_expansion", "Mod": "mod", "Episode": "episode", "Season": "season",
              "Remake": "remake", "Remaster": "remaster", "Expanded Game": "expanded_game", "Port": "port",
@@ -265,48 +312,40 @@ def test_game_type_ids_agree_with_igdb(exchanges):
     assert SEARCH_TYPES == tuple(sorted(i for i, t in GAME_TYPES.items() if t in searched))
 
 
-@pytest.fixture
-def igdb(tmp_path, exchanges):
-    path = str(tmp_path / "igdb.sqlite")
-    conn = connect(path)
-    migrate(conn)
-    conn.close()
-    tr = ReplayingTransport(exchanges)
-    yield replay_igdb(path, tr)
-    assert tr.misses == []
-
-
-def test_store_ids_map_to_igdb_games(igdb):
-    assert igdb.by_external((11, 54), ["BRKMHZX1RCF2"]) == {"BRKMHZX1RCF2": 1970}  # listed under both 11 and 54
-    assert igdb.by_external((11, 54), ["C0W6P6N2Q4QF"]) == {"C0W6P6N2Q4QF": 20744}
-    assert igdb.by_external((11, 54), ["9N5JX0CG1SVC"]) == {"9N5JX0CG1SVC": 121828}
-    assert igdb.by_external((1,), ["242050"]) == {"242050": 1970}
-    names = {g["id"]: (g["name"], GAME_TYPES[g["game_type"]]) for i in (1970, 20744, 121828) for g in igdb.games([i])}
+def test_store_ids_map_to_igdb_games(direct):
+    got = direct[1]
+    # BRKMHZX1RCF2 is listed under both 11 and 54
+    assert got["store_ids"] == {"BRKMHZX1RCF2": 1970, "C0W6P6N2Q4QF": 20744, "9N5JX0CG1SVC": 121828, "242050": 1970}
+    names = {g["id"]: (g["name"], GAME_TYPES[g["game_type"]]) for rows in got["records"].values() for g in rows}
     assert names == {1970: ("Assassin's Creed IV Black Flag", "main_game"), 20744: ("Ōkami HD", "remaster"),
                      121828: ("The Yakuza Remastered Collection", "bundle")}
 
 
-def test_bundle_contents_list_the_yakuza_remasters(igdb):
-    children = igdb.bundle_contents(121828)
-    assert sorted((g["name"], GAME_TYPES[g["game_type"]]) for g in children) == [
+def test_bundle_contents_list_the_yakuza_remasters(direct):
+    assert sorted((g["name"], GAME_TYPES[g["game_type"]]) for g in direct[1]["yakuza"]) == [
         ("Yakuza 3 Remastered", "remaster"), ("Yakuza 4 Remastered", "remaster"), ("Yakuza 5 Remastered", "remaster")]
 
 
-def test_the_diacritic_fallback_and_plain_search_both_find_pokemon_red(igdb, exchanges):
-    assert 1561 in [g["id"] for g in igdb.search("Pokémon Red")]
+def test_the_diacritic_fallback_and_plain_search_both_find_pokemon_red(direct, exchanges):
+    assert 1561 in [g["id"] for g in direct[1]["pokemon_accent"]]
     fallback = [x for x in exchanges if 'where name ~ *"Pok"* & name ~ *"mon Red"*' in x["body"]]
     assert [g["id"] for g in fallback[0]["response"]] == [165582, 1561]
-    assert [g["id"] for g in igdb.search("Pokemon Red")][0] == 1561
+    assert [g["id"] for g in direct[1]["pokemon_plain"]][0] == 1561
 
 
-def test_a_search_with_double_quotes_is_accepted(igdb):
-    assert [g["name"] for g in igdb.search('The "Dark Souls" Trilogy')][0] == "Dark Souls Trilogy"
+def test_a_search_with_double_quotes_is_accepted(direct):
+    assert [g["name"] for g in direct[1]["double_quotes"]][0] == "Dark Souls Trilogy"
 
 
-def test_the_ta_spelling_is_searched_with_ascii_quotes_and_no_trademark_sign(igdb, exchanges):
-    raw = [x for x in exchanges if x["body"].startswith('search "Assassin’s Creed® IV')]
-    assert raw[0]["response"] == []  # what IGDB answered for the raw TA spelling: nothing
-    assert 1970 in [g["id"] for g in igdb.search("Assassin’s Creed® IV: Black Flag")]
+def test_the_ta_spelling_is_searched_with_ascii_quotes_and_no_trademark_sign(direct):
+    assert direct[1]["ta_raw"] == []  # what IGDB answered for the raw TA spelling: nothing
+    assert 1970 in [g["id"] for g in direct[1]["ta_folded"]]
+
+
+def test_every_recording_is_replayed(exchanges, direct, lib_a, lib_b):
+    """The union of the requests the replay tests sent covers every recorded exchange: none is orphaned."""
+    sent = set(direct[0].sent) | set(lib_a[2].sent) | set(lib_b[2].sent)
+    assert {(x["endpoint"], x["body"]) for x in exchanges} - sent == set()
 
 
 # --- the resolver over real data -------------------------------------------------------------------------------
@@ -397,9 +436,12 @@ def test_dark_souls_2_is_dark_souls_ii(match_a, match_b):
     assert (body["verdict"], body["game"]["igdb_id"], body["rule"]) == ("owned", 11133, "exact-alias")
 
 
-def test_final_fantasy_vii_and_viii_never_match(match_a, match_b):
-    assert (match_a("Final Fantasy VII")["verdict"], match_a("Final Fantasy VII")["in_library"]) == ("none", False)
-    assert (match_b("Final Fantasy VIII")["verdict"], match_b("Final Fantasy VIII")["in_library"]) == ("none", False)
+def test_final_fantasy_vii_and_viii_never_match(lib_a, lib_b, match_a, match_b):
+    for m, lib, asked, held in ((match_a, lib_a, "Final Fantasy VII", "ta-ff8"),
+                                (match_b, lib_b, "Final Fantasy VIII", "ta-ff7")):
+        body = m(asked)
+        assert (body["verdict"], body["game"], body["rule"], body["in_library"]) == ("none", None, None, False)
+        assert provisional_of(lib[0], held) not in [c["game_id"] for c in body["candidates"]]
     # each library's own entry is in review, and still answers under its own title
     for body in (match_a("Final Fantasy VIII"), match_b("Final Fantasy VII")):
         assert (body["verdict"], body["game"]["igdb_id"], body["rule"]) == ("owned", None, "exact-alias")
@@ -445,13 +487,15 @@ def test_the_witcher_3_complete_edition_resolved_to_an_edition_of_the_base(lib_a
         "uncertain", None, "edition-subset", False)
 
 
-def test_the_witcher_3_complete_edition_against_the_base_alone(match_b):
+def test_the_witcher_3_complete_edition_against_the_base_alone(lib_b, match_b):
     # ruling I13/I13b: editions fold upwards only; owning the base does not own the Complete Edition
     body = match_b("The Witcher 3: Wild Hunt – Complete Edition")
     assert (body["verdict"], body["game"]["igdb_id"], body["in_library"], body["edition_owned"]) == (
         "none", 119402, False, True)
     assert [(c["source"], c["via_edition"] is not None) for c in body["owned"]] == [("xbox-ta", True)]
-    assert match_b("The Witcher 3: Wild Hunt")["verdict"] == "owned"
+    body = match_b("The Witcher 3: Wild Hunt")
+    assert (body["verdict"], body["game"]["igdb_id"], body["rule"]) == ("owned", 1942, "exact-alias")
+    assert [igdb_of(lib_b[0], c["game_id"]) for c in body["candidates"]] == [1942, 22439, 119402, 44549]
 
 
 def test_the_witcher_3_complete_edition_unresolved_is_uncertain(match_c):
@@ -497,24 +541,30 @@ def test_dlc_never_implies_the_base_game(lib_a, match_a, match_b):
     body = match_a("Minecraft Dungeons")
     assert (body["verdict"], body["in_library"], body["owned"]) == ("none", False, [])
     body = match_a("Minecraft Dungeons", kind="dlc")  # the base is known (the DLC's parent_game) but not owned
-    assert (body["verdict"], body["in_library"]) == ("none", False)
+    assert (body["verdict"], body["game"]["igdb_id"], body["in_library"]) == ("none", 110474, False)
     for title, igdb_id in (("Minecraft Dungeons: Ultimate DLC Bundle", 164846),
                            ("Minecraft Dungeons: Jungle Awakens", 135565)):
-        assert match_a(title)["in_library"] is False, title  # DLC stays out of default answers
+        body = match_a(title)  # DLC stays out of default answers
+        assert (body["verdict"], body["game"], body["in_library"]) == ("none", None, False), title
         body = match_a(title, kind="dlc")
         assert (body["verdict"], body["game"]["igdb_id"]) == ("owned", igdb_id), title
     assert (match_b("Minecraft Dungeons")["verdict"], match_b("Minecraft Dungeons")["game"]["igdb_id"]) == (
         "owned", 110474)
 
 
-def test_a_subtitle_sequel_is_not_its_base_game(match_a):
+def test_a_subtitle_sequel_is_not_its_base_game(lib_a, match_a):
     body = match_a("Hollow Knight: Silksong")
-    assert (body["verdict"], body["in_library"]) == ("uncertain", False)
-    assert match_a("Hollow Knight")["verdict"] == "owned"
+    assert (body["verdict"], body["game"], body["rule"], body["in_library"]) == (
+        "uncertain", None, "edition-subset", False)
+    listed = [igdb_of(lib_a[0], c["game_id"]) for c in body["candidates"]]
+    assert listed[0] == 14593 and not {115289, 372563} & set(listed)  # Silksong itself is in no library
+    body = match_a("Hollow Knight")
+    assert (body["verdict"], body["game"]["igdb_id"], body["rule"]) == ("owned", 14593, "exact-alias")
 
 
 def test_a_remaster_bought_by_id_does_not_own_the_original(lib_a, match_a):
     body = match_a("Okami")  # Ōkami HD bought (Microsoft product id); the 2006 original is its parent_game
     assert (body["verdict"], body["game"]["igdb_id"], body["in_library"]) == ("none", 1271, False)
     assert [(r["id"], r["in_library"]) for r in body["related"]] == [(local_id(lib_a[0], 20744), True)]
-    assert match_a("Okami HD")["verdict"] == "owned"
+    body = match_a("Okami HD")
+    assert (body["verdict"], body["game"]["igdb_id"], body["rule"]) == ("owned", 20744, "exact-alias")

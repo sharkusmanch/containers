@@ -336,6 +336,13 @@ def test_search_sends_typographic_quotes_as_ascii_and_drops_trademark_signs(rig)
     assert bodies[1].startswith('search "\\"Fuzzy\\" Game"; fields ')
 
 
+@pytest.mark.parametrize("text", ["", "   ", "™", " ® © "])
+def test_search_with_nothing_left_after_folding_sends_nothing(rig, text):
+    c, tr, _ = rig
+    assert c.search(text) == []
+    assert tr.calls == []  # neither a token nor an API request
+
+
 def test_search_non_ascii_without_usable_run_skips_fallback(rig):
     c, tr, _ = rig
     c.search("Éé")

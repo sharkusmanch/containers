@@ -18,7 +18,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from typing import Callable
 
-from .normalize import QUOTES
+from .normalize import QUOTES, TRADEMARKS
 from .timeutil import fmt_ts, parse_ts
 
 log = logging.getLogger("gamelib.igdb")
@@ -89,7 +89,7 @@ def _quote(text: str) -> str:
 
 # Typographic quotes as ASCII ones, trademark signs dropped: IGDB's search finds nothing for TA's
 # "Assassin’s Creed® IV: Black Flag" (Task 9, recorded) but finds "Assassin's Creed IV: Black Flag".
-_SEARCH_FOLD = str.maketrans({**QUOTES, "™": None, "®": None, "©": None})
+_SEARCH_FOLD = str.maketrans({**QUOTES, **dict.fromkeys(TRADEMARKS)})
 
 
 def _search_text(text: str) -> str:
@@ -308,7 +308,11 @@ class Igdb:
         return self.query("games", f"fields {GAME_FIELDS}; where bundles = ({int(bundle_id)}); limit 500;")
 
     def search(self, text: str, limit: int = 10) -> list[dict]:
+        """Games whose name IGDB's search matches, of the `SEARCH_TYPES`; [] without a request when nothing
+        is left of `text` once folded (`_search_text`)."""
         text = _search_text(text)
+        if not text:
+            return []
         types = ",".join(str(t) for t in SEARCH_TYPES)
         found = self.query("games", f"search {_quote(text)}; fields {GAME_FIELDS}; "
                                     f"where game_type = ({types}); limit {int(limit)};")
