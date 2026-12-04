@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import difflib
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Sequence
 
@@ -135,15 +136,33 @@ def _acronym(q: Signature, t: Signature) -> bool:
 
 
 _MATCHERS = threading.local()  # per thread: set_seq1 mutates a matcher
-_MAX_MATCHERS = 65536
+_MAX_MATCHERS = 16384  # per scope; a matcher is about 2.6 KB
+
+
+@contextmanager
+def matcher_scope():
+    """Within this block (on this thread), each title's SequenceMatcher is built once and reused for every
+    query; it is freed when the outermost block ends. Outside any block nothing is cached, so a long-lived
+    thread such as the resolver holds no matchers. Wrap one `/v1/match` request or batch in it."""
+    outer = getattr(_MATCHERS, "cache", None) is not None
+    if not outer:
+        _MATCHERS.cache = {}
+    try:
+        yield
+    finally:
+        if not outer:
+            _MATCHERS.cache = None
 
 
 def _matcher(seq2: str) -> difflib.SequenceMatcher:
-    """A SequenceMatcher with `seq2` fixed, kept per title: analysing seq2 is the costly part, and a title is
-    compared with every query. `set_seq1` then gives exactly `SequenceMatcher(None, seq1, seq2)`."""
+    """A SequenceMatcher with `seq2` fixed: analysing seq2 is the costly part, and inside a `matcher_scope` a
+    title is compared with every query of the batch. `set_seq1` then gives exactly
+    `SequenceMatcher(None, seq1, seq2)`."""
     cache = getattr(_MATCHERS, "cache", None)
-    if cache is None or len(cache) >= _MAX_MATCHERS:
-        cache = _MATCHERS.cache = {}
+    if cache is None:
+        return difflib.SequenceMatcher(None, "", seq2)
+    if len(cache) >= _MAX_MATCHERS:
+        cache.clear()
     m = cache.get(seq2)
     if m is None:
         m = cache[seq2] = difflib.SequenceMatcher(None, "", seq2)

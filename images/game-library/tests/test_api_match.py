@@ -274,20 +274,42 @@ def test_a_review_entry_ranks_below_a_resolved_game_of_the_same_title(client, pa
     p = provisional(path, "xbox-ta", "h")
     assert (body["verdict"], body["game"]["id"]) == ("owned", h)
     assert [(c["source"], c["via_review"]) for c in body["owned"]] == [("xbox-microsoft", None), ("xbox-ta", p)]
+    assert body["via_review"] is True  # merged: TA's copy changes nothing the Microsoft copy did not decide
     assert p in [c["game_id"] for c in body["candidates"]]
 
 
-def test_the_review_tie_break_keeps_the_review_entrys_copies(client, path):
-    """Ruling I14: TA owns "Doom" (in review), the Steam wishlist holds it resolved to IGDB "Doom"."""
+def test_a_review_entry_that_would_change_the_answer_makes_it_uncertain(client, path):
+    """Ruling I14b: TA owns "Doom" (in review), the Steam wishlist holds IGDB "Doom". The review entry's owned
+    copy would turn a wishlist answer into owned, so the answer is uncertain with both games listed."""
     load(path, xbox_ta=[ta("d", "Doom")], steam_wishlist=[wl("379720", "Doom")])
     doom = game(path, 7351, "Doom")
     resolve(path, "steam-wishlist", "379720", doom)
     resolve(path, "xbox-ta", "d", None, state="needs_review")
     p = provisional(path, "xbox-ta", "d")
     body = match(client, "Doom").json()
-    assert (body["verdict"], body["in_library"], body["in_wishlist"], body["game"]["id"]) == ("owned", True, True, doom)
-    assert [(c["source"], c["status"], c["via_review"]) for c in body["owned"]] == [("xbox-ta", "owned", p)]
-    assert [(w["source"], w["via_review"]) for w in body["wishlisted"]] == [("steam-wishlist", None)]
+    assert (body["verdict"], body["game"], body["in_library"], body["in_wishlist"]) == ("uncertain", None, False, False)
+    assert (body["owned"], body["wishlisted"], body["via_review"]) == ([], [], False)
+    assert {p, doom} <= {c["game_id"] for c in body["candidates"]}
+
+
+DOOM_1993, DOOM_2016 = 755222400, 1463097600  # IGDB first_release_date of each
+
+
+def test_the_review_entry_may_be_the_other_doom(client, path):
+    """Ruling I14b probe: TA's "Doom" in review is really the 1993 game (candidates 1993 and 2016); the Steam
+    wishlist entry is resolved to the 2016 game. Neither "Doom" nor "DOOM (2016)" is owned."""
+    load(path, xbox_ta=[ta("d", "Doom")], steam_wishlist=[wl("379720", "DOOM")])
+    d93 = game(path, 673, "Doom", first_release_date=DOOM_1993)
+    d16 = game(path, 7351, "Doom", first_release_date=DOOM_2016)
+    resolve(path, "steam-wishlist", "379720", d16)
+    resolve(path, "xbox-ta", "d", None, state="needs_review",
+            candidates=[{"game_id": d93, "name": "Doom", "confidence": 0.95, "rule": "exact-alias"},
+                        {"game_id": d16, "name": "Doom", "confidence": 0.95, "rule": "exact-alias"}])
+    p = provisional(path, "xbox-ta", "d")
+    for asked in ("Doom", "DOOM (2016)"):
+        body = match(client, asked).json()
+        assert (body["verdict"], body["game"], body["in_library"], body["owned"]) == ("uncertain", None, False, []), asked
+        assert {p, d16} <= {c["game_id"] for c in body["candidates"]}, asked
 
 
 def test_the_review_tie_break_needs_exactly_that_pair(client, path):
@@ -380,6 +402,53 @@ def test_persona_5_and_royal_fold_upwards_only(client, path, owned, asked, verdi
     body = match(client, asked).json()
     assert body["game"]["id"] == (royal if asked == "Persona 5 Royal" else p5)
     assert (body["verdict"], body["in_library"], body["edition_owned"]) == (verdict, verdict == "owned", edition_owned)
+
+
+def test_an_edition_asked_by_edition_subset_is_not_owned_through_its_family(client, path):
+    """Ruling I13b probe: the base owned, GOTY a local family member; the Complete Edition is in no index."""
+    load(path, xbox_ta=[ta("w", "The Witcher 3: Wild Hunt")])
+    base = game(path, 1942, "The Witcher 3: Wild Hunt")
+    game(path, 22439, "The Witcher 3: Wild Hunt - Game of the Year Edition", version_parent=1942)
+    resolve(path, "xbox-ta", "w", base)
+    body = match(client, "The Witcher 3: Wild Hunt - Complete Edition").json()
+    assert (body["rule"], body["game"]["id"]) == ("edition-subset", base)
+    assert (body["verdict"], body["in_library"], body["edition_owned"]) == ("none", False, True)
+    assert [(c["source"], c["status"], c["via_edition"]) for c in body["owned"]] == [("xbox-ta", "owned", base)]
+
+
+@pytest.mark.parametrize("asked", ["Persona 5 Golden", "Persona 5 Ultimate Edition",
+                                   "Persona 5 Game of the Year Edition"])
+def test_persona_5_editions_not_in_the_index_are_not_owned(client, path, asked):
+    load(path, xbox_ta=[ta("p", "Persona 5")])
+    p5 = game(path, 5000, "Persona 5")
+    game(path, 5001, "Persona 5 Royal", version_parent=5000)
+    resolve(path, "xbox-ta", "p", p5)
+    body = match(client, asked).json()
+    assert body["rule"] == "edition-subset" and body["game"] is not None
+    assert (body["verdict"], body["in_library"], body["edition_owned"]) == ("none", False, True)
+
+
+def test_an_edition_two_levels_down_is_not_owned_either(client, path):
+    """Depth 2: the owned game is an edition of an edition (Ultimate -> GOTY -> base)."""
+    load(path, xbox_ta=[ta("u", "The Witcher 3: Wild Hunt - Ultimate Edition")])
+    game(path, 1942, "The Witcher 3: Wild Hunt")
+    game(path, 22439, "The Witcher 3: Wild Hunt - Game of the Year Edition", version_parent=1942)
+    ult = game(path, 22440, "The Witcher 3: Wild Hunt - Ultimate Edition", version_parent=22439)
+    resolve(path, "xbox-ta", "u", ult)
+    body = match(client, "The Witcher 3: Wild Hunt - Complete Edition").json()
+    assert body["rule"] == "edition-subset"
+    assert (body["verdict"], body["in_library"], body["edition_owned"]) == ("none", False, True)
+    assert match(client, "The Witcher 3: Wild Hunt - Ultimate Edition").json()["verdict"] == "owned"
+
+
+def test_an_owned_edition_still_answers_for_its_base(client, path):
+    load(path, xbox_ta=[ta("g", "Persona 4 Golden")])
+    p4 = game(path, 4000, "Persona 4")
+    p4g = game(path, 4001, "Persona 4 Golden", version_parent=4000)
+    resolve(path, "xbox-ta", "g", p4g)
+    body = match(client, "Persona 4").json()
+    assert (body["verdict"], body["in_library"], body["game"]["id"]) == ("owned", True, p4)
+    assert [(c["source"], c["via_edition"]) for c in body["owned"]] == [("xbox-ta", p4g)]
 
 
 def test_a_game_owned_through_a_bundle_is_owned_via_the_bundle(client, path):

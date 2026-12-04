@@ -103,12 +103,15 @@ default `kind=game` leaves them out, as it leaves apps and demos. The title rule
 acronym, edition subset, scored, with the sequel-number, year and distinct-release gates); a rule that reaches
 two different games is `uncertain`, with one exception: when the tie is exactly an entry still in review and an
 IGDB game another entry is resolved to, and the review entry's title is an exact alias of that game, the
-resolved game wins, and the review entry's own copies and wishlist entries come with it, marked `via_review`
-(its provisional game's id) and counted like the game's own.
+resolved game wins, provided the review entry's own hit is not capped (a year only the query gives, as
+"DOOM (2016)" against an unresolved "Doom"). The review entry's copies and wishlist entries are then listed
+with it, marked `via_review` (its provisional game's id), and the top-level `via_review` is true, but only
+when they change neither the verdict nor `in_library`/`in_wishlist`. If they would (the review entry may be
+another game of that title), the answer is `uncertain` with both games among the candidates.
 
 ```json
 {"query": "AC IV: Black Flag", "verdict": "owned", "in_library": true, "in_wishlist": false,
- "in_library_or_wishlist": true, "edition_owned": false, "confidence": 0.88, "rule": "acronym",
+ "in_library_or_wishlist": true, "edition_owned": false, "via_review": false, "confidence": 0.88, "rule": "acronym",
  "game": {"id": 412, "igdb_id": 1970, "name": "Assassin's Creed IV Black Flag"},
  "owned": [{"platforms": ["xbox-one"], "platform_basis": "observed", "storefront": "microsoft-store",
             "format": "digital", "status": "owned", "status_detail": "Owned", "evidence": null,
@@ -128,7 +131,10 @@ resolved game wins, and the review entry's own copies and wishlist entries come 
   `owned` for the base game. The base and sibling editions of the matched game are listed too, with
   `via_edition` (that game's id), but count for nothing: owning the base game answers `none` for its Complete
   Edition, with `edition_owned: true` ("you own another edition"). `edition_owned` is true whenever a listed
-  `via_edition` copy is owned. A DLC and its base never fold. A copy derived from a bundle carries `via_bundle`.
+  `via_edition` copy is owned. A DLC and its base never fold. When the match comes from the edition-subset
+  rule and the query names an edition word the matched game's own title lacks ("The Witcher 3: Wild Hunt -
+  Complete Edition" reaching the base game, because no Complete Edition is held), no copy counts: every copy
+  is listed with `via_edition` and the answer is `none` with `edition_owned`. A copy derived from a bundle carries `via_bundle`.
 - `related`: games linked as remaster, remake or port, and games the query reached only through a
   distinct-release word (`"relation": "distinct_release"`: "Assassin's Creed Rogue" against a library holding
   only the remaster). Never owned.

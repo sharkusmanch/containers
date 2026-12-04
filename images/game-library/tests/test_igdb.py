@@ -498,9 +498,8 @@ from gamelib.timeutil import parse_ts  # noqa: E402
 T_NOW = parse_ts("2026-12-04T00:00:00Z")
 
 
-def _two_clients_from_two_threads(tmp_path, throttle_for, interval):
-    """Two clients, each queried 4 times from its own thread; the monotonic times the API requests left."""
-    import time
+def _shared_rig(tmp_path, throttles, monotonic, sleep, interval):
+    """Two clients over one database; `sent` collects the clock value at each API request."""
     path = str(tmp_path / "shared.sqlite")
     c0 = connect(path)
     migrate(c0)
@@ -511,16 +510,41 @@ def _two_clients_from_two_threads(tmp_path, throttle_for, interval):
         if "twitch" in url:
             return 200, json.dumps({"access_token": TOKEN, "expires_in": 3600}).encode(), {}
         with lock:
-            sent.append(time.monotonic())
+            sent.append(monotonic())
         return 200, b"[]", {}
 
-    clients = [Igdb(lambda: connect(path), "cid", SECRET, transport, lambda: T_NOW, time.sleep,
-                    min_interval=interval, throttle=throttle_for(i)) for i in range(2)]
+    clients = [Igdb(lambda: connect(path), "cid", SECRET, transport, lambda: T_NOW, sleep,
+                    min_interval=interval, monotonic=monotonic, throttle=throttles[i]) for i in range(2)]
+    return clients, sent
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_a_shared_throttle_spaces_two_clients(tmp_path, shared):
+    """Deterministic: one injected clock that only `sleep` advances; the two clients take turns."""
+    clock = Clock(T_NOW)
+    one = Throttle()
+    clients, sent = _shared_rig(tmp_path, [one, one] if shared else [None, None], clock.monotonic,
+                                clock.sleep, 0.5)
+    for n in range(3):
+        for i in (0, 1):
+            clients[i].query("games", f"client {i} query {n};")
+    gaps = [b - a for a, b in zip(sent, sent[1:])]
+    if shared:
+        assert gaps == [0.5] * 5 and clock.sleeps == [0.5] * 5
+    else:  # each client spaces only itself: the second one's request follows the first's at once
+        assert gaps == [0.0, 0.5, 0.0, 0.5, 0.0]
+
+
+def test_a_shared_throttle_holds_across_threads(tmp_path):
+    """Real threads and the real clock, to exercise the lock; the tolerance is a quarter of the interval."""
+    import time
+    one = Throttle()
+    clients, sent = _shared_rig(tmp_path, [one, one], time.monotonic, time.sleep, 0.2)
     start = threading.Barrier(2)
 
     def run(i):
         start.wait()
-        for n in range(4):
+        for n in range(3):
             clients[i].query("games", f"client {i} query {n};")
 
     threads = [threading.Thread(target=run, args=(i,)) for i in range(2)]
@@ -529,17 +553,5 @@ def _two_clients_from_two_threads(tmp_path, throttle_for, interval):
     for t in threads:
         t.join()
     sent.sort()
-    return [b - a for a, b in zip(sent, sent[1:])]
-
-
-def test_a_shared_throttle_spaces_two_clients_in_two_threads(tmp_path):
-    shared = Throttle()
-    gaps = _two_clients_from_two_threads(tmp_path, lambda i: shared, 0.1)
-    assert len(gaps) == 7
-    # 2 ms allows for the moment between taking the turn and the transport's own clock reading
-    assert min(gaps) >= 0.1 - 0.002, gaps
-
-
-def test_without_a_shared_throttle_each_client_spaces_only_itself(tmp_path):
-    gaps = _two_clients_from_two_threads(tmp_path, lambda i: None, 0.1)
-    assert min(gaps) < 0.05, gaps  # the two clients' requests interleave closely
+    gaps = [b - a for a, b in zip(sent, sent[1:])]
+    assert len(gaps) == 5 and min(gaps) >= 0.15, gaps

@@ -461,14 +461,47 @@ def test_the_cached_ratio_and_early_exits_give_identical_results(monkeypatch):
     cands = [C(i, t, (t + " GOTY", "alternative"), year=2000 + i % 20, same=(i ^ 1,))
              for i, t in enumerate(_CORPUS)]
     queries = _queries()
-    fast = [match_title(q, cands) for q in queries]
+    with rules.matcher_scope():  # cached matchers, as /v1/match uses them
+        fast = [match_title(q, cands) for q in queries]
+    assert [match_title(q, cands) for q in queries] == fast  # no scope: a fresh matcher per pair
     monkeypatch.setattr(rules, "_sorted_ratio", _sorted_ratio_reference)
     monkeypatch.setattr(rules, "_close_words", _close_words_reference)
     slow = [match_title(q, cands) for q in queries]
     assert fast == slow
     assert {r.outcome for r in fast} == {"match", "uncertain", "none"}  # the corpus reaches every outcome
     monkeypatch.undo()
-    for a in [norm(q) for q in queries[:80]]:
-        for b in [norm(t) for t in _CORPUS]:
-            assert rules._sorted_ratio(a, b) == _sorted_ratio_reference(a, b)
-            assert rules._close_words(a, b) == _close_words_reference(a, b)
+    with rules.matcher_scope():
+        for a in [norm(q) for q in queries[:80]]:
+            for b in [norm(t) for t in _CORPUS]:
+                assert rules._sorted_ratio(a, b) == _sorted_ratio_reference(a, b)
+                assert rules._close_words(a, b) == _close_words_reference(a, b)
+
+
+def test_matchers_are_kept_only_inside_a_scope_and_freed_after_it():
+    import threading
+    from gamelib.match import rules
+    cands = [C(i, t) for i, t in enumerate(_CORPUS)]
+    match_title("Forza Horizn 4", cands)
+    assert getattr(rules._MATCHERS, "cache", None) is None  # no scope (the resolver): nothing kept
+    with rules.matcher_scope():
+        match_title("Forza Horizn 4", cands)
+        held = len(rules._MATCHERS.cache)
+        assert held > 0
+        with rules.matcher_scope():  # a nested scope shares the outer one's matchers
+            match_title("Halo Infinte", cands)
+        assert len(rules._MATCHERS.cache) >= held
+        seen = []
+        other = threading.Thread(target=lambda: seen.append(getattr(rules._MATCHERS, "cache", None)))
+        other.start()
+        other.join()
+        assert seen == [None]  # another thread never sees this scope
+    assert rules._MATCHERS.cache is None
+
+
+def test_a_scope_stays_bounded(monkeypatch):
+    from gamelib.match import rules
+    monkeypatch.setattr(rules, "_MAX_MATCHERS", 5)
+    with rules.matcher_scope():
+        for t in _CORPUS:
+            rules._sorted_ratio("query words", norm(t))
+            assert len(rules._MATCHERS.cache) <= 5

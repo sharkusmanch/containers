@@ -18,6 +18,7 @@ from .db import connect, migrate
 from .games import record_type
 from .igdb import Igdb, IgdbError, Throttle, Transport, urllib_transport
 from .ingest import IngestRefused, apply_snapshot, report_failed_attempt
+from .match.rules import matcher_scope
 from .metrics import IgdbStats, render as render_metrics
 from .overrides import UnknownEntry, set_ignored, set_title
 from .readiness import all_states
@@ -381,8 +382,9 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
                 if gate is not None:
                     return gate
                 index = lookup.build_index(conn, enabled, kinds)
-                answers = [lookup.answer(conn, index, title, lookup.match_spellings(index, title, spellings), enabled)
-                           for title, spellings in queries]
+                with matcher_scope():  # one batch's matchers, freed when it ends
+                    answers = [lookup.answer(conn, index, title, lookup.match_spellings(index, title, spellings),
+                                             enabled) for title, spellings in queries]
             finally:
                 conn.execute("COMMIT")
         sources = [{"id": s.id, "list": s.list, "state": s.state, "data_at": s.data_at} for s in states]
