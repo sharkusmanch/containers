@@ -265,6 +265,46 @@ def test_an_unresolved_entry_is_queryable_under_its_own_title(client, path):
     assert body["game"]["igdb_id"] is None
 
 
+def as_v1(path):
+    """The database as v0.1 leaves it: schema 1, entries and copies, no game or resolution."""
+    with closing_db(path) as c:
+        for table in ("resolution", "relation", "alias", "game", "igdb_cache"):
+            c.execute(f"DROP TABLE {table}")
+        c.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+
+
+def test_entries_from_before_the_upgrade_are_matched_at_once(path, app):
+    """C1: entries delivered before the upgrade (or under v0.1 after a rollback) get their resolution row and
+    provisional game at start-up, so `/v1/match` finds them with the resolver off."""
+    load(path, xbox_ta=[ta("own", "Obscure Indie Thing"), ta("ign", "Hidden Thing"), ta("none", ""),
+                        ta("gone", "Gone Thing")])
+    with closing_db(path) as c:
+        c.execute("INSERT INTO entry_override (source_id, source_key, ignored, updated_at) "
+                  "VALUES ('xbox-ta', 'ign', 1, '2026-12-03T09:00:00.000000Z')")
+        c.execute("UPDATE entry SET gone_at = '2026-12-03T09:00:00.000000Z' WHERE source_key = 'gone'")
+    with app() as client:
+        titles = client.get("/v1/titles", headers=R).json()["rows"]
+    as_v1(path)
+    with app() as client:
+        body = match(client, "Obscure Indie Thing").json()
+        assert (body["verdict"], body["in_library"], body["game"]["igdb_id"]) == ("owned", True, None)
+        assert match(client, "Hidden Thing").json()["verdict"] == "none"
+        assert match(client, "Gone Thing").json()["verdict"] == "none"
+        assert client.get("/v1/titles", headers=R).json()["rows"] == titles
+    p = provisional(path, "xbox-ta", "own")
+    rows = {k: resolution(path, "xbox-ta", k) for k in ("own", "ign", "none", "gone")}
+    assert {k: r and (r["state"], r["game_id"]) for k, r in rows.items()} == {
+        "own": ("pending", p), "ign": ("pending", None), "none": ("pending", None), "gone": None}
+    with closing_db(path) as c:
+        before = [tuple(r) for r in c.execute("SELECT * FROM resolution ORDER BY 1, 2")], \
+            [tuple(r) for r in c.execute("SELECT * FROM game ORDER BY id")]
+    with app() as client:  # a second start changes nothing
+        pass
+    with closing_db(path) as c:
+        assert before == ([tuple(r) for r in c.execute("SELECT * FROM resolution ORDER BY 1, 2")],
+                          [tuple(r) for r in c.execute("SELECT * FROM game ORDER BY id")])
+
+
 def test_a_review_entry_ranks_below_a_resolved_game_of_the_same_title(client, path):
     load(path, xbox_ta=[ta("h", "Halo")], xbox_microsoft=[ms("HALO1", "Halo")])
     h = game(path, 900, "Halo")

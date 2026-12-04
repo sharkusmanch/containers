@@ -182,6 +182,8 @@ series is exported from start-up.
 ## Changes in 0.2.0
 
 - Entries are resolved to IGDB games; `/v1/match`, `/v1/games` and the review list are new.
+- At start-up every present entry without a resolution (stored by 0.1.x, before the upgrade or after a
+  rollback) is marked pending on its own provisional game, so `/v1/match` finds it at once, resolver or not.
 - `/v1/titles` rows carry the entry's `game_id`. The same title may now appear twice: an entry resolved to an
   IGDB game and another not resolved yet are different identities, with the platforms split between the
   rows. An entry resolved by id to DLC (or to a bundle of DLC only) drops out of the default rows.

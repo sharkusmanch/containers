@@ -13,7 +13,7 @@ from gamelib.games import is_stub, upsert_igdb_game
 from gamelib.igdb import IgdbError
 from gamelib.ingest import apply_snapshot
 from gamelib.overrides import set_ignored, set_title
-from gamelib.resolve import (BUSY_DELAY, IDLE_DELAY, Worker, basis_of, effective_kind, ids_for,
+from gamelib.resolve import (BUSY_DELAY, IDLE_DELAY, Worker, basis_of, effective_kind, ids_for, mark_missing,
                              resolve_one, resolve_pending)
 from gamelib.sources import REGISTRY, ensure_sources
 from gamelib.timeutil import fmt_ts, parse_ts
@@ -820,3 +820,19 @@ def test_transient_waits_do_not_grow(conn):
         assert nxt - at == timedelta(seconds=60)
         at = nxt
     assert res(conn, "xbox-ta", "a")["attempts"] == 3
+
+
+# -- fix wave after the final review ------------------------------------------------------------
+
+def test_mark_missing_is_quick_for_a_library_and_then_a_no_op(conn):
+    """C1: 2,000 entries from before the upgrade get their rows at start-up well within a second."""
+    ingest(conn, "xbox-ta", [ta(f"ta-{i}", f"Game Number {i}") for i in range(2000)])
+    conn.execute("DELETE FROM resolution")
+    conn.execute("DELETE FROM game")
+    started = time.perf_counter()
+    assert mark_missing(conn, NOW) == 2000
+    took = time.perf_counter() - started
+    assert took < 1.0, took
+    assert conn.execute("SELECT COUNT(*) FROM resolution WHERE state = 'pending' AND game_id IS NOT NULL"
+                        ).fetchone()[0] == 2000
+    assert mark_missing(conn, NOW) == 0

@@ -181,6 +181,20 @@ def mark_changed(conn, source_id: str, key: str, now: datetime) -> None:
         (source_id, key, game_id, basis))
 
 
+def mark_missing(conn, now: datetime) -> int:
+    """`mark_changed` for every present entry that has no resolution row, in one `BEGIN IMMEDIATE`: entries
+    delivered before the upgrade to schema 2, or by v0.1.x after a rollback, which never went through the
+    resolver-aware ingest. They become `pending` on their provisional game, so `/v1/match` finds them under their
+    own title before the resolver reaches them. Run at start-up; returns how many it marked (0 the next time)."""
+    with _transaction(conn):
+        keys = conn.execute("SELECT e.source_id, e.source_key FROM entry e LEFT JOIN resolution r "
+                            "ON r.source_id = e.source_id AND r.source_key = e.source_key "
+                            "WHERE e.gone_at IS NULL AND r.source_id IS NULL").fetchall()
+        for source_id, key in keys:
+            mark_changed(conn, source_id, key, now)
+    return len(keys)
+
+
 def effective_kind(conn, source_id: str, key: str) -> str:
     return conn.execute(
         f"SELECT {EFFECTIVE_KIND} FROM entry e "

@@ -22,7 +22,7 @@ from .match.rules import matcher_scope
 from .metrics import IgdbStats, render as render_metrics
 from .overrides import UnknownEntry, set_ignored, set_title
 from .readiness import all_states
-from .resolve import Worker
+from .resolve import Worker, mark_missing
 from .sources import ensure_sources
 from .timeutil import fmt_ts
 from .titles import title_rows
@@ -197,6 +197,7 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
         with closing(connect(settings.db_path)) as conn:
             migrate(conn)
             ensure_sources(conn, settings.sources)
+            mark_missing(conn, clock())  # entries from before the upgrade: queryable at once, resolver or not
         worker = None
         if settings.resolver:
             worker = Worker(lambda: connect(settings.db_path), new_igdb, clock=clock)
