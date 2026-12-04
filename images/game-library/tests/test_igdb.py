@@ -428,3 +428,43 @@ def test_bad_expires_in_is_a_bad_token_response(rig, ttl):
     assert e.value.retry_after == 60
     assert e.value.__context__ is None and e.value.__cause__ is None
     assert TOKEN not in str(e.value)
+
+
+# -- ruling I11: an error is transient (stop and wait) unless IGDB rejected the query itself -------
+
+def _error(rig, answer, token=False):
+    c, tr, _ = rig
+    (tr.token if token else tr.api).append(answer)
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    return e.value
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 422])
+def test_a_rejected_query_is_not_transient(rig, status):
+    e = _error(rig, (status, b"bad"))
+    assert (e.transient, e.retry_after) == (False, 3600)
+
+
+@pytest.mark.parametrize("answer", [(429, b""), (500, b""), (503, b""), (302, b""), OSError("x")])
+def test_rate_limits_outages_and_odd_answers_are_transient(rig, answer):
+    assert _error(rig, answer).transient is True
+
+
+def test_a_second_401_is_transient(rig):
+    c, tr, _ = rig
+    tr.api = [(401, b""), (401, b"")]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.transient is True
+
+
+@pytest.mark.parametrize("status", [400, 403])
+def test_a_rejected_token_request_is_transient(rig, status):
+    """Credentials are global: every query would fail alike, so the resolver must stop, not move on."""
+    assert _error(rig, (status, b"bad"), token=True).transient is True
+
+
+def test_igdb_error_is_transient_by_default():
+    assert IgdbError("x", 5).transient is True
+    assert IgdbError("x", 5, transient=False).transient is False

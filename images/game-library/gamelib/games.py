@@ -6,9 +6,10 @@ name and no aliases, which a later `upsert_igdb_game` of that id fills in. That 
 independent of the order the records arrive in: IGDB lists a remaster on the original, never the other
 way round.
 
-A stub is recognised by its empty name (`STUB_WHERE`, `is_stub`); its `updated_at` is the epoch so it never
-looks fresh, and a stub has no alias, so `candidates()` never offers it. A record without a name never
-turns a game into anything but a stub (or changes a real game). `stub_igdb_ids` lists the stubs a
+A stub is recognised by its empty name (`STUB_WHERE`, `is_stub`); a stub has no alias, so `candidates()`
+never offers it. A new stub's `updated_at` is the epoch so it never looks fresh; once the resolver has asked
+IGDB for it and got no record, it holds the time of that request and stays a stub. A record without a name
+never turns a game into anything but a stub (or changes a real game). `stub_igdb_ids` lists the stubs a
 resolver should back-fill.
 
 Every public writer runs inside a SAVEPOINT, so a failing call leaves nothing behind, standalone or inside
@@ -182,11 +183,13 @@ def provisional_game(conn, source_id: str, source_key: str, title: str, now) -> 
         return gid
 
 
-def stub_igdb_ids(conn, limit: int) -> list[int]:
-    """IGDB ids of stub games, oldest first, for the resolver to fetch."""
+def stub_igdb_ids(conn, limit: int, older_than: datetime | None = None) -> list[int]:
+    """IGDB ids of stub games, oldest first, for the resolver to fetch; with `older_than`, only stubs whose
+    `updated_at` is at or before it (a stub IGDB did not return waits before it is asked for again)."""
+    cutoff = fmt_ts(older_than) if older_than is not None else None
     return [r[0] for r in conn.execute(
-        f"SELECT igdb_id FROM game WHERE {STUB_WHERE} AND igdb_id IS NOT NULL "
-        "ORDER BY updated_at, id LIMIT ?", (limit,))]
+        f"SELECT igdb_id FROM game WHERE {STUB_WHERE} AND (? IS NULL OR updated_at <= ?) "
+        "ORDER BY updated_at, id LIMIT ?", (cutoff, cutoff, limit))]
 
 
 def _identity_maps(conn):

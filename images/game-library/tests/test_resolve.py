@@ -19,7 +19,7 @@ from gamelib.sources import REGISTRY, ensure_sources
 from gamelib.timeutil import fmt_ts, parse_ts
 
 NOW = parse_ts("2026-12-04T10:00:00Z")
-COUNT_KEYS = {"resolved", "needs_review", "local", "deferred", "skipped", "stubs_filled"}
+COUNT_KEYS = {"resolved", "needs_review", "local", "deferred", "waiting", "failed", "skipped", "stubs_filled"}
 
 
 def rec(igdb_id, name, game_type=0, **kw):
@@ -95,6 +95,12 @@ def game(conn, game_id):
 
 def igdb_game(conn, igdb_id):
     return dict(conn.execute("SELECT * FROM game WHERE igdb_id = ?", (igdb_id,)).fetchone())
+
+
+def prov(conn, source_id, key):
+    """The entry's own provisional game."""
+    return conn.execute("SELECT id FROM game WHERE provisional_source = ? AND provisional_key = ?",
+                        (source_id, key)).fetchone()[0]
 
 
 def states(conn):
@@ -327,11 +333,11 @@ def test_igdb_error_mid_batch_defers_and_stops(conn):
     assert res(conn, "xbox-ta", "a")["state"] == "resolved"
     b, c = res(conn, "xbox-ta", "b"), res(conn, "xbox-ta", "c")
     assert (b["state"], b["attempts"], b["next_try_at"], b["game_id"]) == (
-        "pending", 1, fmt_ts(NOW + timedelta(seconds=60)), None)
-    assert (c["state"], c["attempts"], c["next_try_at"]) == ("pending", 0, None)
+        "pending", 1, fmt_ts(NOW + timedelta(seconds=60)), prov(conn, "xbox-ta", "b"))
+    assert (c["state"], c["attempts"], c["next_try_at"], c["game_id"]) == (
+        "pending", 0, None, prov(conn, "xbox-ta", "c"))
     assert ("search", "Charlie") not in igdb.calls  # the batch stopped
     assert states(conn) == {"resolved", "pending"}  # nothing went to review or local
-    assert conn.execute("SELECT COUNT(*) FROM game WHERE provisional_source IS NOT NULL").fetchone()[0] == 0
     igdb.search = real_search
     later = resolve_pending(conn, igdb, NOW + timedelta(seconds=61))
     assert later["resolved"] == 2
@@ -351,7 +357,7 @@ def test_an_outage_at_any_stage_leaves_the_entry_pending(conn, stage):
     assert counts["deferred"] == 1 and counts["local"] == counts["needs_review"] == counts["resolved"] == 0
     r = res(conn, "xbox-microsoft", "9YAK")
     assert (r["state"], r["game_id"], r["attempts"], r["next_try_at"]) == (
-        "pending", None, 1, fmt_ts(NOW + timedelta(seconds=60)))
+        "pending", prov(conn, "xbox-microsoft", "9YAK"), 1, fmt_ts(NOW + timedelta(seconds=60)))
     assert igdb.calls[-1][0] == stage
     assert resolve_pending(conn, igdb, NOW + timedelta(seconds=30))["deferred"] == 0  # waits it out
 
@@ -363,19 +369,20 @@ def test_an_outage_on_a_resolved_entry_never_moves_it_to_review(conn):
     set_title(conn, "xbox-ta", "ta-1", "Alpha Remake", NOW)
     igdb.fail["search"] = IgdbError("IGDB unavailable", 60)
     resolve_pending(conn, igdb, NOW)
-    assert res(conn, "xbox-ta", "ta-1")["state"] == "pending"
-    assert res(conn, "xbox-ta", "ta-1")["attempts"] == 1
+    r = res(conn, "xbox-ta", "ta-1")
+    assert (r["state"], r["attempts"], r["game_id"]) == ("pending", 1, prov(conn, "xbox-ta", "ta-1"))
+    assert game(conn, r["game_id"])["name"] == "Alpha Remake"
 
 
 def test_untitled_entry_with_no_id_hit_waits(conn):
     ingest(conn, "steam-wishlist", [steam(999, "")])
     igdb = FakeIgdb()
     counts = resolve_pending(conn, igdb, NOW)
-    assert counts["deferred"] == 1 and counts["local"] == 0
+    assert counts == {**dict.fromkeys(COUNT_KEYS, 0), "waiting": 1}
     r = res(conn, "steam-wishlist", "999")
-    assert (r["state"], r["attempts"]) == ("pending", 0)
+    assert (r["state"], r["attempts"], r["game_id"]) == ("pending", 0, None)  # untitled: no provisional game
     assert "search" not in igdb.names()
-    assert resolve_pending(conn, igdb, NOW + timedelta(minutes=5))["deferred"] == 0
+    assert resolve_pending(conn, igdb, NOW + timedelta(minutes=5))["waiting"] == 0
     ingest(conn, "steam-wishlist", [steam(999, "Hollow Knight")], now=NOW + timedelta(minutes=10))
     igdb.searches["Hollow Knight"] = [rec(7, "Hollow Knight")]
     assert resolve_pending(conn, igdb, NOW + timedelta(minutes=10))["resolved"] == 1
@@ -546,6 +553,9 @@ def test_worker_idle_busy_and_outage_delays(db_path):
     _ingest_at(db_path, "xbox-ta", [ta("c", "Charlie")])
     igdb.fail["search"] = IgdbError("IGDB rate limited", 42)
     assert w.run_once() == 42
+    _ingest_at(db_path, "xbox-ta", [ta("d", "Delta")])
+    igdb.fail["search"] = IgdbError("IGDB rejected /games with status 400", 3600, transient=False)
+    assert w.run_once() == IDLE_DELAY  # a rejected query is that entry's problem, not a reason to wait
     assert len(made) == 1  # one Igdb for the worker's life
 
 
@@ -592,14 +602,14 @@ def test_an_entry_that_raises_does_not_block_the_rest(conn, caplog):
     igdb.search = search
     with caplog.at_level(logging.INFO, logger="gamelib.resolve"):
         counts = resolve_pending(conn, igdb, NOW)
-    assert counts["resolved"] == 1 and counts["deferred"] == 1
+    assert counts["resolved"] == 1 and counts["failed"] == 1 and counts["deferred"] == 0
     a = res(conn, "xbox-ta", "a")
     assert (a["state"], a["attempts"], a["game_id"], a["next_try_at"]) == (
-        "pending", 1, None, fmt_ts(NOW + timedelta(hours=1)))
+        "pending", 1, prov(conn, "xbox-ta", "a"), fmt_ts(NOW + timedelta(hours=1)))
     assert res(conn, "xbox-ta", "b")["state"] == "resolved"
     warned = [r.getMessage() for r in caplog.records if r.levelno > logging.DEBUG]
     assert warned and all("Secret Title" not in m for m in warned)
-    assert resolve_pending(conn, igdb, NOW + timedelta(minutes=5))["deferred"] == 0  # waits, no spin
+    assert resolve_pending(conn, igdb, NOW + timedelta(minutes=5))["failed"] == 0  # waits, no spin
 
 
 def test_a_blank_title_is_treated_as_untitled(conn):
@@ -607,9 +617,9 @@ def test_a_blank_title_is_treated_as_untitled(conn):
     ingest(conn, "xbox-ta", [ta("a", "Alpha")])
     conn.execute("UPDATE entry SET title = '\t'")
     igdb = FakeIgdb()
-    assert resolve_pending(conn, igdb, NOW)["deferred"] == 1
+    assert resolve_pending(conn, igdb, NOW)["waiting"] == 1
     assert igdb.calls == []
-    assert res(conn, "xbox-ta", "a")["state"] == "pending"
+    assert (res(conn, "xbox-ta", "a")["state"], res(conn, "xbox-ta", "a")["game_id"]) == ("pending", None)
 
 
 def test_worker_stop_returns_promptly(db_path):
@@ -637,3 +647,135 @@ def test_worker_uses_a_fresh_connection_per_pass(db_path):
     for c in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             c.execute("SELECT 1")
+
+
+# -- fix round: ruling I11, provisional games while pending, retries, stop ----------------------
+
+def test_a_new_titled_entry_points_at_its_provisional_game_from_ingest(conn):
+    ingest(conn, "steam-wishlist", [steam(1, "One"), steam(2, "")])
+    one, two = res(conn, "steam-wishlist", "1"), res(conn, "steam-wishlist", "2")
+    assert one["state"] == "pending" and game(conn, one["game_id"])["name"] == "One"
+    assert one["game_id"] == prov(conn, "steam-wishlist", "1")
+    assert two["state"] == "pending" and two["game_id"] is None
+
+
+def test_retitled_appid_entry_keeps_a_game_through_an_outage(conn):
+    ingest(conn, "steam-wishlist", [steam(400, "Halo 3")])
+    igdb = FakeIgdb(external={"400": 7}, records=[rec(7, "Halo 3")])
+    resolve_pending(conn, igdb, NOW)
+    igdb_gid = igdb_game(conn, 7)["id"]
+    assert res(conn, "steam-wishlist", "400")["game_id"] == igdb_gid
+    ingest(conn, "steam-wishlist", [steam(400, "Halo 3: Remastered")], now=NOW + timedelta(hours=1))
+    r = res(conn, "steam-wishlist", "400")
+    assert (r["state"], r["game_id"]) == ("pending", prov(conn, "steam-wishlist", "400"))
+    assert game(conn, r["game_id"])["name"] == "Halo 3: Remastered"
+    igdb.fail["by_external"] = IgdbError("IGDB unavailable", 60)
+    assert resolve_pending(conn, igdb, NOW + timedelta(hours=1))["deferred"] == 1
+    r = res(conn, "steam-wishlist", "400")
+    assert (r["state"], r["game_id"]) == ("pending", prov(conn, "steam-wishlist", "400"))
+    del igdb.fail["by_external"]
+    assert resolve_pending(conn, igdb, NOW + timedelta(hours=2))["resolved"] == 1
+    r = res(conn, "steam-wishlist", "400")
+    assert (r["state"], r["game_id"], r["method"]) == ("resolved", igdb_gid, "id:steam")
+
+
+def _rejecting(igdb, text):
+    real = igdb.search
+
+    def search(t, limit=10):
+        if t == text:
+            igdb.calls.append(("search", t))
+            raise IgdbError("IGDB rejected /games with status 400", 3600, transient=False)
+        return real(t, limit)
+
+    igdb.search = search
+
+
+def test_a_rejected_query_defers_only_its_entry(conn):
+    """The reviewer's probe: A is always rejected (non-transient), B resolves on the first pass."""
+    ingest(conn, "xbox-ta", [ta("a", "Alpha"), ta("b", "Bravo")])
+    igdb = FakeIgdb(searches={"Bravo": [rec(2, "Bravo")]})
+    _rejecting(igdb, "Alpha")
+    counts = resolve_pending(conn, igdb, NOW)
+    assert counts == {**dict.fromkeys(COUNT_KEYS, 0), "deferred": 1, "resolved": 1}
+    assert res(conn, "xbox-ta", "b")["state"] == "resolved"
+    for hour in range(1, 7):
+        resolve_pending(conn, igdb, NOW + timedelta(hours=hour, seconds=1))
+    a = res(conn, "xbox-ta", "a")
+    assert (a["state"], a["attempts"], a["game_id"]) == ("pending", 7, prov(conn, "xbox-ta", "a"))
+    assert res(conn, "xbox-ta", "b")["state"] == "resolved"
+
+
+def test_failed_entries_queue_behind_fresh_ones(conn):
+    ingest(conn, "xbox-ta", [ta("a", "Alpha")])
+    igdb = FakeIgdb(searches={"Bravo": [rec(2, "Bravo")]})
+    _rejecting(igdb, "Alpha")
+    resolve_pending(conn, igdb, NOW, budget=1)
+    ingest(conn, "xbox-ta", [ta("b", "Bravo")], now=NOW + timedelta(minutes=1))
+    later = NOW + timedelta(hours=2)  # A is due again, and older; B has fewer attempts
+    assert resolve_pending(conn, igdb, later, budget=1)["resolved"] == 1
+    assert res(conn, "xbox-ta", "b")["state"] == "resolved"
+    assert res(conn, "xbox-ta", "a")["attempts"] == 1
+
+
+def test_local_is_retried_after_30_days_review_never(conn):
+    ingest(conn, "xbox-ta", [ta("l", "Unreleased Thing"), ta("r", "Space Hall")])
+    igdb = FakeIgdb(searches={"Space Hall": [rec(8, "Space Hall (2008)")]})
+    resolve_pending(conn, igdb, NOW)
+    local, review = res(conn, "xbox-ta", "l"), res(conn, "xbox-ta", "r")
+    assert (local["state"], local["next_try_at"]) == ("local", fmt_ts(NOW + timedelta(days=30)))
+    assert (review["state"], review["next_try_at"]) == ("needs_review", None)
+    assert resolve_pending(conn, igdb, NOW + timedelta(days=29)) == dict.fromkeys(COUNT_KEYS, 0)
+    igdb.searches["Unreleased Thing"] = [rec(9, "Unreleased Thing")]
+    calls = len(igdb.calls)
+    counts = resolve_pending(conn, igdb, NOW + timedelta(days=31))
+    assert counts == {**dict.fromkeys(COUNT_KEYS, 0), "resolved": 1}
+    assert igdb.calls[calls:] == [("search", "Unreleased Thing")]
+    assert res(conn, "xbox-ta", "l")["state"] == "resolved"
+    assert res(conn, "xbox-ta", "r") == review
+
+
+def test_a_database_error_is_not_blamed_on_the_entry(conn):
+    ingest(conn, "xbox-ta", [ta("a", "Alpha")])
+    before = res(conn, "xbox-ta", "a")
+    igdb = FakeIgdb()
+    igdb.fail["search"] = sqlite3.OperationalError("database is locked")
+    with pytest.raises(sqlite3.OperationalError):
+        resolve_pending(conn, igdb, NOW)
+    assert res(conn, "xbox-ta", "a") == before
+
+
+def test_a_rejected_back_fill_does_not_stop_the_pass_or_spin(conn):
+    upsert_igdb_game(conn, rec(1, "Halo 3: ODST", version_parent=7), NOW)
+    igdb = FakeIgdb(records=[rec(7, "Halo 3")])
+    igdb.fail["games"] = IgdbError("IGDB rejected /games with status 400", 3600, transient=False)
+    assert resolve_pending(conn, igdb, NOW)["stubs_filled"] == 0
+    resolve_pending(conn, igdb, NOW + timedelta(minutes=5))
+    assert igdb.names() == ["games"]  # the stub waits like a missing one
+    assert is_stub(igdb_game(conn, 7))
+
+
+def test_stop_during_a_slow_pass_leaves_no_later_write(db_path):
+    _ingest_at(db_path, "xbox-ta", [ta("a", "Alpha"), ta("b", "Bravo"), ta("c", "Charlie")])
+    started, release = threading.Event(), threading.Event()
+    igdb = FakeIgdb(searches={t: [rec(i, t)] for i, t in enumerate(("Alpha", "Bravo", "Charlie"), 1)})
+    real = igdb.search
+
+    def search(text, limit=10):
+        started.set()
+        release.wait(5)
+        return real(text, limit)
+
+    igdb.search = search
+    w, _ = make_worker(db_path, igdb)
+    w.start()
+    assert started.wait(5)
+    threading.Timer(0.1, release.set).start()  # the entry in flight finishes after stop() is called
+    w.stop()
+    assert not w._thread.is_alive()
+    c = connect(db_path)
+    snapshot = [tuple(r) for r in c.execute("SELECT * FROM resolution ORDER BY source_key")]
+    assert [r[3] for r in snapshot] == ["resolved", "pending", "pending"]  # one entry, then it stopped
+    time.sleep(0.2)
+    assert [tuple(r) for r in c.execute("SELECT * FROM resolution ORDER BY source_key")] == snapshot
+    c.close()

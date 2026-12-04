@@ -169,7 +169,7 @@ def _apply(conn, source_id, generation, attempt_at, complete, digest, entries,
             f"UPDATE copy SET gone_at=? WHERE source_id=? AND source_key=? AND gone_at IS NULL"
             + (f" AND copy_id NOT IN ({marks})" if live_ids else ""),
             (ts, source_id, e["key"], *live_ids))
-        mark_changed(conn, source_id, e["key"])  # new or re-titled: the resolver's work, in this transaction
+        mark_changed(conn, source_id, e["key"], now)  # new or re-titled: the resolver's work, in this transaction
         if mapped.unmapped_label is not None:
             conn.execute(
                 "INSERT INTO counter (name, source_id, value) VALUES ('unmapped_status', ?, 1) "

@@ -36,11 +36,16 @@ _MAX_TOKEN_TTL = 86400 * 60
 
 
 class IgdbError(Exception):
-    """An IGDB call failed; the caller should wait `retry_after` seconds before trying again."""
+    """An IGDB call failed; the caller should wait `retry_after` seconds before trying again.
 
-    def __init__(self, message: str, retry_after: float):
+    `transient` (the default) means IGDB or the way to it is unwell (outage, rate limit, token trouble):
+    every call would fail alike, so a batch should stop. False means IGDB rejected this query itself (a
+    4xx other than 401/429 from the API): other queries may well succeed (ruling I11)."""
+
+    def __init__(self, message: str, retry_after: float, transient: bool = True):
         super().__init__(message)
         self.retry_after = retry_after
+        self.transient = transient
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -116,7 +121,10 @@ class Igdb:
         return "Igdb()"
 
     # -- plumbing -----------------------------------------------------------------------------
-    def _fail(self, what: str, status: int | None, headers: dict[str, str] | None = None) -> IgdbError:
+    def _fail(self, what: str, status: int | None, headers: dict[str, str] | None = None,
+              query: bool = False) -> IgdbError:
+        """The error for a failed call; `query` marks an API query (not the token request), whose 4xx
+        rejection is specific to that query and so not transient."""
         if status == 429:
             wait = _retry_after((headers or {}).get("retry-after"), self._clock())
             return IgdbError(f"IGDB rate limited ({what})", wait)
@@ -125,7 +133,8 @@ class Igdb:
         if status >= 500:
             return IgdbError(f"IGDB unavailable ({what}, status {status})", 60)
         log.error("IGDB %s answered %s", what, status)
-        return IgdbError(f"IGDB rejected {what} with status {status}", 3600)
+        rejected = query and 400 <= status < 500 and status not in (401, 429)
+        return IgdbError(f"IGDB rejected {what} with status {status}", 3600, transient=not rejected)
 
     def _send(self, method: str, url: str, body: bytes, headers: dict[str, str]):
         """(status, body, headers), or None when the transport could not complete."""
@@ -190,7 +199,7 @@ class Igdb:
             if status == 401 and attempt == 0:
                 self._token = None
                 continue
-            raise self._fail(what, status, hdrs)
+            raise self._fail(what, status, hdrs, query=True)
         raise AssertionError("unreachable")
 
     # -- public -------------------------------------------------------------------------------

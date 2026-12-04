@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from gamelib.db import connect, migrate
 from gamelib.games import (STUB_WHERE, add_bundle_contents, candidates, is_stub, link_relations,
@@ -193,6 +193,13 @@ def test_stub_igdb_ids_oldest_first(conn):
     conn.execute("UPDATE game SET updated_at = '1999-01-01T00:00:00.000000Z' WHERE igdb_id = 30")
     assert stub_igdb_ids(conn, 10) == [30, 20]
     assert stub_igdb_ids(conn, 1) == [30]
+
+
+def test_stub_igdb_ids_older_than(conn):
+    upsert_igdb_game(conn, rec(9, "Real", remasters=[30, 20]), NOW)
+    conn.execute("UPDATE game SET updated_at = '2026-12-04T00:00:00.000000Z' WHERE igdb_id = 20")
+    assert stub_igdb_ids(conn, 10, older_than=NOW - timedelta(days=1)) == [30]
+    assert stub_igdb_ids(conn, 10, older_than=NOW) == [30, 20]
 
 
 def test_release_year_utc(conn):
