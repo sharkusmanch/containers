@@ -10,11 +10,12 @@ from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from .auth import Principal, principal_from
-from . import lookup, review
+from . import lookup, manual, review
 from .config import Settings
+from .copies import FORMATS, STATUSES
 from .db import connect, migrate
 from .games import record_type
 from .igdb import Igdb, IgdbError, Throttle, Transport, urllib_transport
@@ -37,8 +38,6 @@ def utc_now() -> datetime:
 
 
 LISTS = ("library", "wishlist")
-STATUSES = ("owned", "subscription", "no_longer_have", "unconfirmed")
-FORMATS = ("digital", "disc", "disc-to-digital", "cartridge", "rom", "unknown")
 TITLE_QUERY_KEYS = {"list", "status", "exclude_format", "require"}
 MATCH_QUERY_KEYS = {"title", "require", "kind"}
 MATCH_BODY_KEYS = {"titles", "aliases", "require", "kind"}
@@ -238,6 +237,8 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
 
     def ingest_guard(source_id: str, who: Principal = Depends(who)) -> Principal:
         known_source(source_id)  # a typo is a 404, not a 403
+        if source_id == manual.SOURCE:
+            raise HTTPException(403, {"error": "forbidden"})
         who.require_ingest(source_id)
         return who
 
@@ -245,6 +246,24 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
         known_source(source_id)
         who.require_admin()
         return who
+
+    def require_admin(who: Principal = Depends(who)) -> None:
+        who.require_admin()
+
+    def manual_guard(_authorization: None = Depends(require_admin)) -> None:
+        known_source(manual.SOURCE)
+
+    @app.exception_handler(manual.Invalid)
+    async def _invalid_manual(_req, exc: manual.Invalid):
+        return JSONResponse(_invalid(str(exc)).detail, status_code=422)
+
+    @app.exception_handler(manual.Missing)
+    async def _missing_manual(_req, exc: manual.Missing):
+        return JSONResponse({"error": exc.code}, status_code=404)
+
+    @app.exception_handler(manual.Conflict)
+    async def _conflicting_manual(_req, exc: manual.Conflict):
+        return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=409)
 
     async def json_body(request: Request):
         limit = settings.max_body_bytes
@@ -469,6 +488,28 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
             finally:
                 conn.execute("COMMIT")
 
+    @app.post("/v1/manual", status_code=201, dependencies=[Depends(manual_guard)])
+    def post_manual(payload=Depends(json_body)):
+        with closing(connect(settings.db_path)) as conn:
+            return {"id": manual.create(conn, payload, enabled, clock())}
+
+    @app.patch("/v1/manual/{record_id}", dependencies=[Depends(manual_guard)])
+    def patch_manual(record_id: str, payload=Depends(json_body)):
+        with closing(connect(settings.db_path)) as conn:
+            manual.edit(conn, record_id, payload, clock())
+        return {"id": record_id}
+
+    @app.delete("/v1/manual/{record_id}", status_code=204, dependencies=[Depends(manual_guard)])
+    def delete_manual(record_id: str):
+        with closing(connect(settings.db_path)) as conn:
+            manual.delete(conn, record_id, clock())
+        return Response(status_code=204)
+
+    @app.post("/v1/aliases", dependencies=[Depends(require_admin)])
+    def post_alias(payload=Depends(json_body)):
+        with closing(connect(settings.db_path)) as conn:
+            return manual.alias(conn, payload)
+
     @app.get("/v1/review")
     def get_review(request: Request, who: Principal = Depends(who), source: list[str] | None = Query(None),
                    limit: list[str] | None = Query(None), offset: list[str] | None = Query(None)):
@@ -478,8 +519,10 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
         if wanted is not None and (not wanted or any(x not in enabled for x in wanted)):
             raise _bad_query("bad_source", f"unknown source {source!r}")
         lim, off = _page(limit, offset)
-        with closing(connect(settings.db_path)) as conn:
-            total, entries = review.review_list(conn, wanted or enabled, lim, off)
+        with closing(connect(settings.db_path)) as conn, conn:
+            conn.execute("BEGIN")
+            total, entries = review.review_list(conn, wanted or enabled, lim, off,
+                                                corrections=manual.SOURCE in enabled)
         return {"total": total, "limit": lim, "offset": off, "entries": entries}
 
     @app.post("/v1/review/{source_id}/{key}", dependencies=[Depends(admin_guard)])

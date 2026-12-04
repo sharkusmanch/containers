@@ -20,7 +20,10 @@ For one entry (`resolve_one`):
    more than one game (`by_external` leaves it out). Hit: `resolved`, method
    `id:<store>`, confidence 1.0. A DLC-type game resolved by id, or a bundle whose contents are all DLC,
    makes the entry's effective kind `dlc` (`EFFECTIVE_KIND`); the entry's own `kind` column is not changed.
-3. Title: `search(effective title)`; the named results are upserted, and they plus each one's
+3. Title: try an exact manual alias on a canonical game. Match it against the known canonical games
+   to account for rivals that share its signature. A blocked or competing manual alias goes to review.
+   Without a manual alias, run `search(effective title)`;
+   the named results and each one's
    `same_identity` family already known locally (stubs excluded by `candidates`) go to `match_title`.
    `match` resolves (method `title`, with the rule and confidence) unless the game is a DLC type, which goes
    to review; `uncertain` goes to `needs_review` with the candidates; `none` goes `local`. An entry in
@@ -79,6 +82,7 @@ COUNT_KEYS = ("resolved", "needs_review", "local", "deferred", "waiting", "faile
 
 # source -> (IGDB external_game_source ids, store name for the method)
 _LOOKUP: dict[str, tuple[tuple[int, ...], str]] = {
+    "steam": ((1,), "steam"),
     "steam-wishlist": ((1,), "steam"),
     "xbox-microsoft": ((11, 54), "microsoft"),
     "xbox-wishlist": ((11, 54), "microsoft"),
@@ -101,7 +105,7 @@ EFFECTIVE_KIND = (f"CASE WHEN r.state = 'resolved' AND (g.game_type IN ({DLC_SQL
                   "THEN 'dlc' ELSE e.kind END")
 
 _ENTRY_SQL = f"""
-SELECT e.source_id, e.source_key, e.fields, {EFFECTIVE_TITLE} AS title, COALESCE(o.ignored, 0) AS ignored,
+SELECT e.source_id, e.source_key, e.fields, e.gone_at, {EFFECTIVE_TITLE} AS title, COALESCE(o.ignored, 0) AS ignored,
        r.source_id IS NOT NULL AS has_row, r.state, r.basis, r.next_try_at, COALESCE(r.pinned, 0) AS pinned,
        COALESCE(r.attempts, 0) AS attempts
 FROM entry e
@@ -134,8 +138,8 @@ def ids_for(source_id: str, key: str, fields: dict) -> tuple[tuple[int, ...], st
 def basis_of(source_id: str, title: str, fields: dict) -> str:
     """sha256 hex of what a resolution depends on: the normalised effective title (`norm`, or the trimmed,
     case-folded title when `norm` leaves nothing, as the title list does), the source's IGDB external
-    sources, and a lookup id carried in the fields (the Steam appid). An entry's key is its identity and
-    never changes, so a key-based id (Microsoft product ids) is not part of it."""
+    sources, and a lookup id carried in the fields (the Steam wishlist app ID). An entry's key is its
+    identity and never changes, so key-based ids are excluded."""
     title = title or ""
     lookup = _LOOKUP.get(source_id)
     payload = {"title": norm(title) or title.strip().casefold(),
@@ -150,10 +154,8 @@ def _own_game(conn, source_id: str, key: str, title: str, now: datetime) -> int 
 
 
 def _follow_title(conn, source_id: str, key: str, row, now: datetime) -> None:
-    """A pinned entry kept as its own provisional game (`local`) takes the source's new title: the game's name
-    and source alias follow it, so the entry stays findable under its own title. The pin, state and basis
-    are left alone."""
-    if row["state"] != "local" or row["ignored"] or not row["title"].strip():
+    """Refresh the display name and source alias when this entry still points to its own provisional game."""
+    if row["ignored"] or not row["title"].strip():
         return
     held = conn.execute("SELECT 1 FROM resolution r JOIN game g ON g.id = r.game_id WHERE r.source_id = ? "
                         "AND r.source_key = ? AND g.provisional_source = r.source_id AND g.provisional_key = "
@@ -173,6 +175,8 @@ def mark_changed(conn, source_id: str, key: str, now: datetime) -> None:
         _follow_title(conn, source_id, key, row, now)
         return
     if row["has_row"] and row["basis"] == basis:
+        if source_id == "manual":  # a casing or punctuation edit keeps the basis
+            _follow_title(conn, source_id, key, row, now)
         return
     # an ignored entry gets no game: the resolver would orphan it, and a title lookup would find the entry
     game_id = None if row["ignored"] else _own_game(conn, source_id, key, row["title"], now)
@@ -249,6 +253,28 @@ def _by_id(conn, igdb, source_id: str, ids: tuple[tuple[int, ...], str], now: da
     return _Decision("resolved", gid, f"id:{_LOOKUP[source_id][1]}", 1.0, None, ())
 
 
+def _by_manual_alias(conn, title: str) -> _Decision | None:
+    spelling = norm(title)
+    rows = conn.execute(
+        f"SELECT g.id, g.name, (g.game_type IN ({DLC_SQL}) OR ({DLC_ONLY_BUNDLE})) AS dlc "
+        "FROM alias a JOIN game g ON g.id = a.game_id "
+        "WHERE a.alias_norm = ? AND a.kind = 'manual' AND g.igdb_id IS NOT NULL AND g.name <> ''",
+        (spelling,)).fetchall()
+    if not rows:
+        return None
+    manual = {r["id"]: r for r in rows}
+    canonical = [r[0] for r in conn.execute("SELECT id FROM game WHERE igdb_id IS NOT NULL AND name <> ''")]
+    result = match_title(title, candidates(conn, game_ids=canonical))
+    game = manual.get(result.game_id)
+    if result.outcome == "match" and result.rule == "exact-alias" and game is not None and not game["dlc"]:
+        return _Decision("resolved", result.game_id, "alias", result.confidence, result.rule, result.candidates)
+
+    listed = {candidate["game_id"]: candidate for candidate in result.candidates}
+    for gid, target in manual.items():
+        listed.setdefault(gid, {"game_id": gid, "name": target["name"], "confidence": None, "rule": "manual-alias"})
+    return _Decision("needs_review", None, "alias", result.confidence, "manual-alias", tuple(listed.values()))
+
+
 def _by_title(conn, igdb, title: str, now: datetime) -> _Decision:
     pool = same_identities(conn, _upsert_named(conn, igdb.search(title), now))
     result = match_title(title, candidates(conn, game_ids=pool) if pool else [])
@@ -280,37 +306,48 @@ def _write(conn, source_id: str, key: str, basis: str, *, state: str, game_id=No
 
 
 def _held(conn, source_id: str, key: str):
-    return conn.execute("SELECT state, pinned, attempts FROM resolution WHERE source_id = ? AND source_key = ?",
-                        (source_id, key)).fetchone()
+    return conn.execute(_ENTRY_SQL + " WHERE e.source_id = ? AND e.source_key = ?", (source_id, key)).fetchone()
 
 
-def _wait(conn, source_id: str, key: str, title: str, basis: str, wait: timedelta, failed: bool,
+def _superseded(row, basis: str, *, ignored: bool = False) -> str | None:
+    """Keep a decision, removal or entry change made while the resolver was working."""
+    if row is None or row["gone_at"] is not None:
+        return "gone"
+    if row["pinned"]:
+        return row["state"]
+    current = basis_of(row["source_id"], row["title"], json.loads(row["fields"]))
+    if current != basis or bool(row["ignored"]) != ignored:
+        return "pending"
+    return None
+
+
+def _wait(conn, source_id: str, key: str, basis: str, wait: timedelta, failed: bool,
           now: datetime, back_off: bool = False) -> str:
     """Leave the entry pending for `wait`, on its provisional game (a pin that landed meanwhile wins).
     `failed` counts an attempt; `back_off` (a rejected query) doubles the wait per attempt, counting this
     one: `min(wait * 2**(attempts - 1), MAX_BACKOFF)`."""
     with _transaction(conn):
         held = _held(conn, source_id, key)
-        if held is not None and held["pinned"]:
-            return held["state"]
+        if superseded := _superseded(held, basis):
+            return superseded
         if back_off:
-            attempts = (held["attempts"] if held is not None else 0) + 1
+            attempts = held["attempts"] + 1
             wait = min(wait * 2 ** min(attempts - 1, 32), MAX_BACKOFF)
-        _write(conn, source_id, key, basis, state="pending", game_id=_own_game(conn, source_id, key, title, now),
+        _write(conn, source_id, key, basis, state="pending", game_id=_own_game(conn, source_id, key, held["title"], now),
                attempts_add=1 if failed else 0, next_try_at=fmt_ts(now + wait))
     return "pending"
 
 
-def _commit(conn, source_id: str, key: str, title: str, basis: str, d: _Decision, children, now) -> str:
+def _commit(conn, source_id: str, key: str, basis: str, d: _Decision, children, now) -> str:
     with _transaction(conn):
         held = _held(conn, source_id, key)
-        if held is not None and held["pinned"]:  # pinned while we were asking IGDB
-            return held["state"]
+        if superseded := _superseded(held, basis):
+            return superseded
         game_id = d.game_id
         if children is not None:
             add_bundle_contents(conn, game_id, children, now)
         if d.state != "resolved":
-            game_id = provisional_game(conn, source_id, key, title, now)
+            game_id = provisional_game(conn, source_id, key, held["title"], now)
         _write(conn, source_id, key, basis, state=d.state, game_id=game_id, method=d.method,
                confidence=d.confidence, rule=d.rule, candidates=d.candidates, resolved_at=fmt_ts(now),
                next_try_at=fmt_ts(now + LOCAL_RETRY) if d.state == "local" else None)
@@ -331,8 +368,8 @@ def _resolve(conn, igdb, row, now: datetime) -> str:
     if row["ignored"]:
         with _transaction(conn):
             held = _held(conn, source_id, key)
-            if held is not None and held["pinned"]:
-                return held["state"]
+            if superseded := _superseded(held, basis, ignored=True):
+                return superseded
             _write(conn, source_id, key, basis, state="ignored", method="override", resolved_at=fmt_ts(now))
         return "ignored"
     try:
@@ -342,20 +379,20 @@ def _resolve(conn, igdb, row, now: datetime) -> str:
             decision = _by_id(conn, igdb, source_id, ids, now)
         if decision is None:
             if not title.strip():
-                return _wait(conn, source_id, key, title, basis, UNTITLED_RETRY, failed=False, now=now)
-            decision = _by_title(conn, igdb, title, now)
+                return _wait(conn, source_id, key, basis, UNTITLED_RETRY, failed=False, now=now)
+            decision = _by_manual_alias(conn, title) or _by_title(conn, igdb, title, now)
         children = None
         if decision.state == "resolved":
             g = conn.execute("SELECT igdb_id, game_type FROM game WHERE id = ?", (decision.game_id,)).fetchone()
             if g["game_type"] == "bundle":
                 children = igdb.bundle_contents(g["igdb_id"])
-                if decision.method == "title" and _dlc_only(children):
+                if decision.method in ("title", "alias") and _dlc_only(children):
                     decision, children = replace(decision, state="needs_review", game_id=None), None
     except IgdbError as e:
-        _wait(conn, source_id, key, title, basis, timedelta(seconds=e.retry_after), failed=True, now=now,
+        _wait(conn, source_id, key, basis, timedelta(seconds=e.retry_after), failed=True, now=now,
               back_off=not e.transient)
         raise
-    return _commit(conn, source_id, key, title, basis, decision, children, now)
+    return _commit(conn, source_id, key, basis, decision, children, now)
 
 
 def resolve_one(conn, igdb, source_id: str, key: str, now: datetime) -> str:
@@ -448,7 +485,7 @@ def _pass(conn, igdb, now: datetime, budget: int, stop: threading.Event | None =
         except Exception as e:  # one entry that cannot be handled must not block the ones behind it
             log.warning("resolving one entry failed (%s); it waits %s", type(e).__name__, ERROR_RETRY)
             log.debug("resolving %s/%s failed", r["source_id"], r["source_key"], exc_info=True)
-            _wait(conn, r["source_id"], r["source_key"], r["title"],
+            _wait(conn, r["source_id"], r["source_key"],
                   basis_of(r["source_id"], r["title"], json.loads(r["fields"])), ERROR_RETRY,
                   failed=True, now=now)
             counts["failed"] += 1

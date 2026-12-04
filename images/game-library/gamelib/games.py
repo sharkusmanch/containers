@@ -106,7 +106,7 @@ def _local_id(conn, igdb_id: int) -> int:
                         (igdb_id, _EPOCH)).lastrowid
 
 
-def _add_alias(conn, game_id: int, text: str | None, kind: str) -> None:
+def add_alias(conn, game_id: int, text: str | None, kind: str) -> None:
     """Store an alias. Among the IGDB-owned kinds one row per (game, text) stays, the stronger kind; a
     `source` or `manual` row is the user's and is never replaced or deleted for an IGDB kind."""
     n = norm(text or "")
@@ -141,11 +141,11 @@ def upsert_igdb_game(conn, record: dict, now) -> int:
             (record["name"], record.get("slug"), _game_type(record), _release_year(record),
              _local_id(conn, parent) if parent is not None else None, fmt_ts(now), gid))
         conn.execute("DELETE FROM alias WHERE game_id = ? AND kind IN (?, ?, ?)", (gid, *_IGDB_ALIAS_KINDS))
-        _add_alias(conn, gid, record["name"], "name")
+        add_alias(conn, gid, record["name"], "name")
         for alt in record.get("alternative_names") or ():
-            _add_alias(conn, gid, alt.get("name"), "alternative")
+            add_alias(conn, gid, alt.get("name"), "alternative")
         for loc in record.get("game_localizations") or ():
-            _add_alias(conn, gid, loc.get("name"), "localization")
+            add_alias(conn, gid, loc.get("name"), "localization")
         link_relations(conn, gid, record, now)
         return gid
 
@@ -195,7 +195,7 @@ def provisional_game(conn, source_id: str, source_key: str, title: str, now) -> 
                 "INSERT INTO game (name, provisional_source, provisional_key, updated_at) VALUES (?, ?, ?, ?)",
                 (title, source_id, source_key, fmt_ts(now))).lastrowid
         conn.execute("DELETE FROM alias WHERE game_id = ? AND kind = 'source'", (gid,))
-        _add_alias(conn, gid, title, "source")
+        add_alias(conn, gid, title, "source")
         return gid
 
 

@@ -20,7 +20,8 @@ def test_scopes(client, READ, ADMIN, XBOX, FEEDS):
     assert client.put("/v1/entries/steam-wishlist/0/title", json={"title": "x"}, headers=READ).status_code == 403
     assert client.get("/v1/entries/steam-wishlist/0/title", headers=ADMIN).status_code == 405
     assert put(client, "no-such-source", FEEDS, "2026-12-03T10:00:00Z", W(1)).status_code == 404
-    assert client.get("/v1/sources", headers=READ).json()["sources"][0]["state"] == "never_imported"   # nothing was applied
+    sources = client.get("/v1/sources", headers=READ).json()["sources"]
+    assert next(source for source in sources if source["id"] == "steam-wishlist")["state"] == "never_imported"
 
 def test_snapshot_roundtrip_and_error_codes(client, set_now, READ, FEEDS):
     set_now("2026-12-03T10:00:30Z")

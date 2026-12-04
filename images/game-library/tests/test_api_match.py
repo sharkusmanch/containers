@@ -206,8 +206,8 @@ def test_spec_example_black_flag_is_owned_by_the_acronym_rule(client, path):
     assert body["candidates"][0]["game_id"] == acb
     ids = {s["id"]: s["state"] for s in body["sources"]}
     assert ids == {"xbox-ta": "ok", "xbox-microsoft": "ok", "xbox-wishlist": "never_imported",
-                   "steam-wishlist": "never_imported"}
-    assert sorted(body["not_ready_sources"]) == ["steam-wishlist", "xbox-wishlist"]
+                   "steam-wishlist": "never_imported", "steam": "never_imported", "manual": "ok"}
+    assert sorted(body["not_ready_sources"]) == ["steam", "steam-wishlist", "xbox-wishlist"]
 
 
 def test_the_worker_resolves_the_example_through_the_fake_transport(path, app, caplog):
@@ -268,7 +268,8 @@ def test_an_unresolved_entry_is_queryable_under_its_own_title(client, path):
 def as_v1(path):
     """The database as v0.1 leaves it: schema 1, entries and copies, no game or resolution."""
     with closing_db(path) as c:
-        for table in ("resolution", "relation", "alias", "game", "igdb_cache"):
+        c.execute("DROP VIEW effective_copy")
+        for table in ("copy_correction", "resolution", "relation", "alias", "game", "igdb_cache"):
             c.execute(f"DROP TABLE {table}")
         c.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
 

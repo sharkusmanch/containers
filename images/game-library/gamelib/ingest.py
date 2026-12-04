@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from .completeness import InvalidSnapshot, check
+from .copies import store_copy
 from .mapping import InvalidEntry, Mapped, map_entry
 from .resolve import mark_changed
 from .sources import REGISTRY
@@ -149,21 +150,7 @@ def _apply(conn, source_id, generation, attempt_at, complete, digest, entries,
                 "INSERT INTO entry (source_id, source_key, title, kind, fields, first_seen, last_seen) "
                 "VALUES (?,?,?,?,?,?,?)",
                 (source_id, e["key"], mapped.title, mapped.kind or "game", fields, ts, ts))
-        live_ids = []
-        for c in mapped.copies:
-            cid = f"{source_id}/{e['key']}#{c.format}"
-            live_ids.append(cid)
-            conn.execute(
-                "INSERT INTO copy (copy_id, source_id, source_key, format, status, status_detail, storefront, "
-                "platforms, platform_families, platform_basis, evidence, acquired_at, gone_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL) ON CONFLICT(copy_id) DO UPDATE SET "
-                "status=excluded.status, status_detail=excluded.status_detail, storefront=excluded.storefront, "
-                "platforms=excluded.platforms, platform_families=excluded.platform_families, "
-                "platform_basis=excluded.platform_basis, evidence=excluded.evidence, "
-                "acquired_at=excluded.acquired_at, gone_at=NULL",
-                (cid, source_id, e["key"], c.format, c.status, c.status_detail or "", c.storefront or "",
-                 json.dumps(list(c.platforms)), json.dumps(list(c.platform_families)),
-                 c.platform_basis, c.evidence, c.acquired_at))
+        live_ids = [store_copy(conn, source_id, e["key"], c) for c in mapped.copies]
         marks = ",".join("?" * len(live_ids))
         conn.execute(
             f"UPDATE copy SET gone_at=? WHERE source_id=? AND source_key=? AND gone_at IS NULL"

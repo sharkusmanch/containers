@@ -66,11 +66,11 @@ def _v1_db(path):
     return c
 
 
-def test_fresh_database_is_v2_with_every_table(tmp_path):
+def test_fresh_database_is_v3_with_every_table(tmp_path):
     c = connect(str(tmp_path / "f.sqlite"))
     migrate(c)
-    assert db.SCHEMA_VERSION == "2"
-    assert _version(c) == "2"
+    assert db.SCHEMA_VERSION == "3"
+    assert _version(c) == "3"
     assert set(V1_TABLES + NEW_TABLES) <= _tables(c)
 
 
@@ -79,7 +79,7 @@ def test_v1_upgrades_keeping_every_row(tmp_path):
     before = _dump(c)
     assert before["entry"] and before["copy"] and before["entry_override"]
     migrate(c)
-    assert _version(c) == "2"
+    assert _version(c) == "3"
     after = _dump(c)
     after["meta"] = [r for r in after["meta"] if r[0] != "schema_version"]
     before["meta"] = [r for r in before["meta"] if r[0] != "schema_version"]
@@ -105,18 +105,18 @@ def test_migrate_twice_is_a_noop(tmp_path):
     migrate(c)
     before = c.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
     migrate(c)
-    assert _version(c) == "2"
+    assert _version(c) == "3"
     assert c.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == before
 
 
 def test_newer_schema_is_refused(tmp_path):
     c = connect(str(tmp_path / "n.sqlite"))
     migrate(c)
-    c.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
+    c.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
     with pytest.raises(SchemaTooNew):
         migrate(c)
     assert issubclass(SchemaTooNew, RuntimeError)
-    assert _version(c) == "3"
+    assert _version(c) == "4"
 
 
 def test_failed_upgrade_leaves_v1_untouched(tmp_path, monkeypatch):
@@ -143,13 +143,47 @@ def test_app_startup_refuses_a_newer_schema(tmp_path):
     from gamelib.config import Settings
     from gamelib.sources import REGISTRY
 
-    path = str(tmp_path / "v3.sqlite")
+    path = str(tmp_path / "v4.sqlite")
     c = connect(path)
     migrate(c)
-    c.execute("UPDATE meta SET value='3' WHERE key='schema_version'")
+    c.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
     c.close()
     settings = Settings(db_path=path, read_tokens=frozenset({"r"}), admin_tokens=frozenset({"a"}),
                         ingest_tokens={}, sources=tuple(REGISTRY), max_body_bytes=1000, port=8080)
     with pytest.raises(SchemaTooNew):
         with TestClient(create_app(settings)):
             pass
+
+
+def _v2_db(path):
+    conn = _v1_db(path)
+    db._run(conn, db._SCHEMA_V2_ADDITIONS)
+    conn.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
+    conn.execute("INSERT INTO game (id, igdb_id, name, updated_at) VALUES (17, 23, 'Title a', 't2')")
+    conn.execute("INSERT INTO alias VALUES (17, 'title a', 'name')")
+    conn.execute("INSERT INTO resolution (source_id, source_key, game_id, state, basis) "
+                 "VALUES ('s1', 'a', 17, 'resolved', 'b')")
+    return conn
+
+
+def test_v2_upgrades_without_changing_entries_copies_or_identity(tmp_path):
+    c = _v2_db(str(tmp_path / "upgrade.sqlite"))
+    before = {table: c.execute(f"SELECT * FROM {table}").fetchall()
+              for table in ("entry", "copy", "game", "alias", "resolution")}
+    migrate(c)
+    assert _version(c) == "3"
+    assert {table: c.execute(f"SELECT * FROM {table}").fetchall() for table in before} == before
+    original = c.execute("SELECT copy_id, status FROM effective_copy ORDER BY copy_id").fetchall()
+    assert [tuple(r) for r in original] == [("c1", "owned"), ("c2", "owned"), ("c3", "owned")]
+    assert c.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_failed_v3_upgrade_rolls_back_to_v2(tmp_path, monkeypatch):
+    c = _v2_db(str(tmp_path / "rollback.sqlite"))
+    before = c.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall()
+    monkeypatch.setattr(db, "_SCHEMA_V3_ADDITIONS", db._SCHEMA_V3_ADDITIONS + "; CREATE TABLE broken (")
+    with pytest.raises(sqlite3.OperationalError):
+        migrate(c)
+    assert _version(c) == "2"
+    assert c.execute("SELECT name, sql FROM sqlite_master ORDER BY name").fetchall() == before
+    assert not c.in_transaction

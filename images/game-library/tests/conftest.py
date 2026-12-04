@@ -53,7 +53,8 @@ def client(tmp_path, clock_state):
         db_path=str(tmp_path / "api.sqlite"),
         read_tokens=frozenset({"read-tok"}), admin_tokens=frozenset({"admin-tok"}),
         ingest_tokens={"xbox-ta": frozenset({"xbox-tok"}), "xbox-microsoft": frozenset({"xbox-tok"}),
-                       "xbox-wishlist": frozenset({"feeds-tok"}), "steam-wishlist": frozenset({"feeds-tok"})},
+                       "xbox-wishlist": frozenset({"feeds-tok"}), "steam-wishlist": frozenset({"feeds-tok"}),
+                       "steam": frozenset({"steam-tok"})},
         sources=tuple(REGISTRY), max_body_bytes=100_000, port=8080)
     with TestClient(create_app(settings, clock=lambda: clock_state["now"])) as c:
         yield c

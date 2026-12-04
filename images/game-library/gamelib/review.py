@@ -1,7 +1,7 @@
 """The review list and the decisions that settle it (spec "Resolving entries to games", "Consumer interface").
 
 **The list** (`review_list`, `pending_count`): active entries whose resolution is `needs_review` or `local`
-and not pinned. A pinned entry has been decided, so it is not listed.
+and not pinned, plus manual corrections whose target copy or entry is gone.
 
 **Decisions** pin the entry's resolution (`pinned = 1`, method `review`); the resolver and ingest never
 touch a pinned resolution again, so a decision survives every re-import of the entry, retitled or not
@@ -59,22 +59,52 @@ class OthersLocalGame(ValueError):
     """The game is another entry's provisional game: that entry's own title, not a game to pin to."""
 
 
+def _review_rows(corrections: bool) -> str:
+    entries = (
+        f"SELECT e.source_id, e.source_key, {EFFECTIVE_TITLE} AS title, r.state, r.method, r.confidence, "
+        f"r.rule, r.candidates, NULL AS manual_id, NULL AS copy_id {ENTRY_FROM} WHERE {_LISTED}"
+    )
+    if not corrections:
+        return entries
+    return entries + f"""
+        UNION ALL
+        SELECT e.source_id, e.source_key, {EFFECTIVE_TITLE}, 'lapsed_correction', 'manual', NULL,
+               NULL, '[]', m.id, c.copy_id
+        {ENTRY_FROM}
+        JOIN copy c ON c.source_id=e.source_id AND c.source_key=e.source_key
+        JOIN copy_correction m ON m.copy_id=c.copy_id
+        WHERE (e.gone_at IS NOT NULL OR c.gone_at IS NOT NULL)
+          AND e.source_id IN (SELECT value FROM json_each(?))
+        """
+
+
+def _count(conn, rows: str, params: tuple[str, ...]) -> int:
+    return conn.execute(f"SELECT COUNT(*) FROM ({rows})", params).fetchone()[0]
+
+
 def pending_count(conn: sqlite3.Connection, sources: Collection[str]) -> int:
-    return conn.execute(f"SELECT COUNT(*) {ENTRY_FROM} WHERE {_LISTED}", (json.dumps(sorted(sources)),)).fetchone()[0]
+    corrections = "manual" in sources
+    src = json.dumps(sorted(sources))
+    return _count(conn, _review_rows(corrections), (src, src) if corrections else (src,))
 
 
-def review_list(conn: sqlite3.Connection, sources: Collection[str], limit: int, offset: int) -> tuple[int, list[dict]]:
+def review_list(conn: sqlite3.Connection, sources: Collection[str], limit: int, offset: int,
+                *, corrections: bool = False) -> tuple[int, list[dict]]:
     """(total, one page) of the review list, by source and key."""
     src = json.dumps(sorted(sources))
-    rows = conn.execute(
-        f"SELECT e.source_id, e.source_key, {EFFECTIVE_TITLE} AS title, r.state, r.method, r.confidence, r.rule, "
-        f"r.candidates {ENTRY_FROM} WHERE {_LISTED} ORDER BY e.source_id, e.source_key LIMIT ? OFFSET ?",
-        (src, limit, offset)).fetchall()
-    listed = [json.loads(r["candidates"]) for r in rows]
-    return pending_count(conn, sources), [
-        {"source": r["source_id"], "key": r["source_key"], "title": r["title"], "state": r["state"],
-         "method": r["method"], "confidence": r["confidence"], "rule": r["rule"],
-         "candidates": _described(conn, cands)} for r, cands in zip(rows, listed, strict=True)]
+    params = (src, src) if corrections else (src,)
+    union = _review_rows(corrections)
+    rows = conn.execute(f"SELECT * FROM ({union}) ORDER BY source_id, source_key, copy_id LIMIT ? OFFSET ?",
+                        (*params, limit, offset)).fetchall()
+    items = []
+    for r in rows:
+        item = {"source": r["source_id"], "key": r["source_key"], "title": r["title"], "state": r["state"],
+                "method": r["method"], "confidence": r["confidence"], "rule": r["rule"],
+                "candidates": _described(conn, json.loads(r["candidates"]))}
+        if r["manual_id"] is not None:
+            item.update(manual_id=r["manual_id"], copy_id=r["copy_id"])
+        items.append(item)
+    return _count(conn, union, params), items
 
 
 def _described(conn, cands: list[dict]) -> list[dict]:

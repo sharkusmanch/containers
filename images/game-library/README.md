@@ -3,12 +3,13 @@
 A small HTTP service that keeps a game library. Producers push per-source snapshots; the service
 stores them in SQLite, tracks each source's readiness and serves a flat title list, answering 503
 when a source the caller requires is not ready. The same image also carries the feed collector
-(`python -m gamelib.collect`), run on a schedule to deliver the two wishlist feeds.
+(`python -m gamelib.collect`) for the two wishlist feeds and a daily Steam library collector
+(`python -m gamelib.collect.steam`).
 
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.1.0
+- **Version**: v0.3.0
 
 ## Usage
 
@@ -16,15 +17,15 @@ when a source the caller requires is not ready. The same image also carries the 
 # Service on :8080, database on a volume
 docker run --rm -p 8080:8080 -v ./data:/data \
   -e GAMELIB_READ_TOKENS=... -e GAMELIB_ADMIN_TOKENS=... \
-  -e GAMELIB_INGEST_TOKENS='xbox-ta+xbox-microsoft=...,steam-wishlist+xbox-wishlist=...' \
-  ghcr.io/sharkusmanch/containers/game-library:v0.1.0
+  -e GAMELIB_INGEST_TOKENS='xbox-microsoft=...,steam-wishlist+xbox-wishlist=...,steam=...' \
+  ghcr.io/sharkusmanch/containers/game-library:v0.3.0
 
 # Feed collector, once
 docker run --rm --entrypoint python \
   -e GAMELIB_FEEDS_BASE=https://feeds.example.com \
   -e GAMELIB_API_URL=http://game-library:8080 \
   -e GAMELIB_COLLECT_TOKEN=... \
-  ghcr.io/sharkusmanch/containers/game-library:v0.1.0 -m gamelib.collect
+  ghcr.io/sharkusmanch/containers/game-library:v0.3.0 -m gamelib.collect
 ```
 
 The entrypoint is `python -m gamelib`. The image runs as UID/GID 10000 and works with a read-only
@@ -65,6 +66,24 @@ Feed collector (`python -m gamelib.collect`):
 | `GAMELIB_API_URL` | Yes | Base URL of the service |
 | `GAMELIB_COLLECT_TOKEN` | Yes | Ingest token for `steam-wishlist` and `xbox-wishlist` |
 
+Steam library collector (`python -m gamelib.collect.steam`):
+
+| Variable | Description |
+|----------|-------------|
+| `GAMELIB_STEAM_API_KEY` | Steam Web API key |
+| `GAMELIB_STEAM_ID` | Steam account ID |
+| `GAMELIB_API_URL` | Base URL of Game Library |
+| `GAMELIB_COLLECT_TOKEN` | Ingest token for `steam` only |
+
+The collector reads the Steam Web API once per run and uses its `game_count` as completeness proof.
+It includes owned and played free games as returned by Steam. Family-shared games are outside its coverage.
+If Steam omits the inventory, the collector reports failure and retains the previous entries. An empty
+complete snapshot cannot remove a previously nonempty library without confirmation.
+
+Exit status 0 means the service acknowledged the delivery or returned a recognized conflict, including
+a held shrink. Exit 1 means delivery failed or the service's response was unexpected. Exit 2 means
+a required setting was missing. A reported upstream failure still makes the source unready.
+
 ## Volumes
 
 | Path | Description |
@@ -83,6 +102,10 @@ Feed collector (`python -m gamelib.collect`):
 | `GET /v1/titles` | read | Title rows. Query: `list` (`library`, `wishlist`; default both), `status` (default `owned`; also `subscription`, `no_longer_have`, `unconfirmed`), `exclude_format` (any format), `require` (sources) |
 | `PUT /v1/entries/{id}/{key}/title` | admin | `{"title": "..."}`; an empty string clears the override |
 | `PUT /v1/entries/{id}/{key}/ignore` | admin | `{"ignored": true}` |
+| `POST /v1/manual` | admin | Record one new copy or one correction. Returns the manual record ID |
+| `PATCH /v1/manual/{id}` | admin | Edit a manual record using its ID |
+| `DELETE /v1/manual/{id}` | admin | Remove a manual record |
+| `POST /v1/aliases` | admin | Attach a title spelling to a resolved game or pinned local identity |
 | `GET /v1/match?title=&require=&kind=` | read | Is this title mine? See **Matching** |
 | `POST /v1/match` | read | `{"titles": [...], "aliases": {"<title>": [...]}, "require": [...], "kind": [...]}`: up to 50 titles and 50 extra spellings (each spelling takes ~0.1-0.2 s against ~2k held games: split longer lists into several requests); `{"generated_at", "results": [...]}` in the order given |
 | `GET /v1/games?q=&list=&status=&platform=&format=&kind=&limit=&offset=` | read | Games an active entry attaches to, by name: `{"total", "limit", "offset", "games": [{"id", "igdb_id", "name", "verdict", "in_library", "in_wishlist"}]}` |
@@ -92,7 +115,7 @@ Feed collector (`python -m gamelib.collect`):
 
 Each `/v1/titles` parameter may be repeated and may hold a comma-separated list (`require=a&require=b` is `require=a,b`); values are case-sensitive. An unknown value, a `list` or `status` with no value, a `require` naming an unknown or disabled source, or any other query parameter answers 400 `{"error", "message"}`, so a misspelt gate never passes silently.
 
-`GET /v1/titles?require=a,b` returns 503 `{"error": "sources_not_ready", "not_ready": [{"id", "state", "reason"}], "generated_at"}` if any required source is not `ok`. Without `require` it never answers 503. Source states, in precedence: `never_imported`, `failed`, `held`, `partial`, `titles_pending`, `stale`, `ok`. A source is `stale` when its accepted generation is more than twice its expected interval older than the clock.
+`GET /v1/titles?require=a,b` returns 503 `{"error": "sources_not_ready", "not_ready": [{"id", "state", "reason"}], "generated_at"}` if any required source is not `ok`. Without `require` it never answers 503. Source states, in precedence: `never_imported`, `failed`, `held`, `partial`, `titles_pending`, `stale`, `ok`. A scheduled source is `stale` when its accepted generation is more than twice its expected interval older than the clock.
 
 ## Matching
 
@@ -171,6 +194,35 @@ the entry back as it stood. The answer is `{"source", "key", "state", "pinned", 
 source, entry or game; 409 `entry_ignored` for a pin or `keep_local` on an entry with an active ignore override
 (lift it first; nothing is written and IGDB is not asked); 422 for any other body.
 
+## Manual copies and aliases
+
+Submit one record at a time using the admin token. Example bodies for `POST /v1/manual`:
+
+```json
+{"title":"Example Game","format":"disc","platforms":["ps5"],"storefront":"retail","status":"owned"}
+```
+
+```json
+{"copy_id":"xbox-ta/123#disc","status":"no_longer_have"}
+```
+
+A new copy requires `title` and `format`. The defaults are `status=owned`, `storefront=other`, and an empty
+platform list. Manual platform values are recorded as observed. `status_detail` and `acquired_at`
+(YYYY-MM-DD) accept null to clear the value. Get an imported
+copy's exact `copy_id` from the game's answer. A correction applies to that copy alone. The
+source may refresh its fields without clearing the correction. Answers expose the stable `copy_id`
+and the `manual_id` when a manual record applies. If the source stops reporting
+that copy, the correction appears in the review list as `lapsed_correction` and applies again
+if the same copy ID returns.
+
+Use the returned manual record `id` for PATCH or DELETE. PATCH edits only the given fields.
+Deleting a correction restores the original copy's values. The manual source is ready when
+empty and has no refresh deadline.
+
+`POST /v1/aliases` accepts `{"game_id":123,"alias":"Alternate Name"}`. Adding the same
+normalized alias to the same game again is harmless. An unresolved provisional game must be
+resolved or pinned as local before it can receive an alias.
+
 ## Metrics
 
 Besides the per-source readiness series: `game_library_resolution_entries{source,state}` (present entries by
@@ -182,6 +234,12 @@ counts, so alert on it only where the resolver runs), `game_library_review_pendi
 (the review list's length), `game_library_igdb_requests_total{outcome}` (`ok`, `cached`, `error`; counted
 since start-up) and `game_library_igdb_last_success_timestamp_seconds` (0 until IGDB first answers). Every
 series is exported from start-up.
+
+## Changes in 0.3.0
+
+- Collect Steam ownership daily and resolve entries by Steam app ID.
+- Record manual copies, apply per-copy corrections, and add manual title aliases with the admin token.
+- Schema v3 adds manual corrections. To return to 0.2.x, use a schema-v2 backup.
 
 ## Changes in 0.2.0
 
@@ -222,9 +280,11 @@ Each entry is `{"key", "title", "kind", "fields"}`; `key` is a unique non-empty 
 | `xbox-ta` | library | Manual seed | `{"proof": "count", "expected": N}` | `platform` (comma list of TA slugs or TA display names, both accepted: `xbox-series-x-s` and `Xbox Series X\|S` become `xbox-series`, `Xbox 360` becomes `xbox-360`), `ownership`, `media` (`Disc`, `Digital`, `Disc-to-Digital`, `Disc & Digital` gives two copies), `released` |
 | `xbox-microsoft` | library | 24 h | `{"proof": "pagination", "chains": [{"name", "exhausted"}], "inputs": N, "accounted": N}`; chains `licences` and `orders` must be exhausted | `platforms`, `gens`, `evidence` (`paid` or `claim` is owned), `acquired`; always a digital copy |
 | `xbox-wishlist` | wishlist | 15 min | `count` | none (title only) |
+| `steam` | library | 24 h | `{"proof": "count", "expected": N}` from Steam's `game_count` | An owned digital Windows copy keyed by Steam app ID |
+| `manual` | library | On demand | Admin records | A copy entered by hand or a correction to one existing copy |
 | `steam-wishlist` | wishlist | 15 min | `{"proof": "ids", "expected": N}` | none (title only) |
 
-The TrueAchievements seed preserves the collection as of its original `data_at`. Disc and subscription records describe that date. Only the Microsoft Store library refreshes on a schedule. A complete manual source remains ready as it ages.
+The TrueAchievements seed preserves the collection as of its original `data_at`. Disc and subscription records describe that date. Microsoft Store and Steam ownership refresh on a schedule. A complete manual source remains ready as it ages.
 
 TrueAchievements ownership mapping (the label is trimmed first): `Owned`, `Loaned out`, `Looking to trade/sell` are `owned`; `Games with Gold` is `owned` on Xbox 360 and `subscription` otherwise; anything with "Game Pass", plus `EA Play`, `Ubisoft+`, `Renting`, is `subscription`; `No longer have` is `no_longer_have`; everything else is `unconfirmed`. A copy is identified as `<source>/<key>#<format>`; formats are `digital`, `disc`, `disc-to-digital`, `cartridge`, `rom`, `unknown`.
 

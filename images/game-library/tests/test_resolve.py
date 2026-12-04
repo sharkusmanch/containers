@@ -141,6 +141,17 @@ def test_steam_appid_hit_resolves_by_id(conn):
     assert "search" not in igdb.names()
 
 
+def test_untitled_owned_steam_game_resolves_by_entry_key(conn):
+    ingest(conn, "steam", [{"key": "321", "title": "", "fields": {"appid": 654}}])
+    igdb = FakeIgdb(external={"321": 7}, records=[rec(7, "Candle Quest")])
+    counts = resolve_pending(conn, igdb, NOW)
+    resolution = res(conn, "steam", "321")
+    assert counts["resolved"] == 1
+    assert resolution["method"] == "id:steam"
+    assert game(conn, resolution["game_id"])["igdb_id"] == 7
+    assert igdb.calls == [("by_external", (1,), ("321",)), ("games", (7,))]
+
+
 def test_microsoft_id_miss_then_title_hit(conn):
     ingest(conn, "xbox-microsoft", [ms("9ABC", "Hollow Knight")])
     igdb = FakeIgdb(searches={"Hollow Knight": [rec(7, "Hollow Knight")]})
@@ -909,3 +920,132 @@ def test_due_stubs_left_over_keep_the_worker_busy(db_path):
     c.close()
     assert w.run_once() == BUSY_DELAY  # the whole budget went on entries; stub 21 is still due
     assert w.run_once() == IDLE_DELAY
+
+
+def test_a_local_manual_alias_for_a_canonical_game_resolves_before_igdb_search(conn):
+    from gamelib.manual import alias
+
+    gid = upsert_igdb_game(conn, rec(71, "Moonlight Knight"), NOW)
+    alias(conn, {"game_id": gid, "alias": "Lúnar Champion™"})
+    ingest(conn, "xbox-ta", [ta("ta-1", "Lunar Champion")])
+    igdb = FakeIgdb()
+    assert resolve_one(conn, igdb, "xbox-ta", "ta-1", NOW) == "resolved"
+    r = res(conn, "xbox-ta", "ta-1")
+    assert (r["game_id"], r["method"], r["rule"]) == (gid, "alias", "exact-alias")
+    assert igdb.calls == []
+
+
+def test_ambiguous_manual_aliases_go_to_review(conn):
+    from gamelib.manual import alias
+
+    first = upsert_igdb_game(conn, rec(71, "Moonlight Knight"), NOW)
+    second = upsert_igdb_game(conn, rec(72, "Lunar Champion"), NOW)
+    alias(conn, {"game_id": first, "alias": "Lunar Champion"})
+    ingest(conn, "xbox-ta", [ta("ta-1", "Lunar Champion")])
+    assert resolve_one(conn, FakeIgdb(), "xbox-ta", "ta-1", NOW) == "needs_review"
+    r = res(conn, "xbox-ta", "ta-1")
+    assert {item["game_id"] for item in json.loads(r["candidates"])} == {first, second}
+
+
+def test_manual_alias_to_dlc_keeps_the_source_entry_queryable_as_a_game(conn):
+    from gamelib.manual import alias
+
+    gid = upsert_igdb_game(conn, rec(71, "Moonlight Knight Season Pass", game_type=7), NOW)
+    alias(conn, {"game_id": gid, "alias": "Lunar Champion"})
+    ingest(conn, "xbox-ta", [ta("ta-1", "Lunar Champion")])
+    assert resolve_one(conn, FakeIgdb(), "xbox-ta", "ta-1", NOW) == "needs_review"
+    assert effective_kind(conn, "xbox-ta", "ta-1") == "game"
+
+
+def test_a_trusted_store_id_wins_over_a_manual_title_alias(conn):
+    from gamelib.manual import alias
+
+    gid = upsert_igdb_game(conn, rec(71, "Moonlight Knight"), NOW)
+    alias(conn, {"game_id": gid, "alias": "Lunar Champion"})
+    ingest(conn, "xbox-microsoft", [ms("9ABC", "Lunar Champion")])
+    igdb = FakeIgdb(external={"9ABC": 72}, records=[rec(72, "Lunar Champion")])
+    assert resolve_one(conn, igdb, "xbox-microsoft", "9ABC", NOW) == "resolved"
+    r = res(conn, "xbox-microsoft", "9ABC")
+    assert r["method"] == "id:microsoft"
+    assert game(conn, r["game_id"])["igdb_id"] == 72
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_a_lookup_cannot_publish_after_a_concurrent_manual_retitle(conn, rejected):
+    from contextlib import closing
+
+    from gamelib import manual
+
+    record_id = manual.create(conn, {"title": "Old Title", "format": "disc"}, {"manual"}, NOW)
+    db_path = conn.execute("PRAGMA database_list").fetchone()["file"]
+
+    class EditWhileSearching(FakeIgdb):
+        def search(self, text, limit=10):
+            with closing(connect(db_path)) as writer:
+                manual.edit(writer, record_id, {"title": "Other Name"}, NOW)
+            if rejected:
+                raise IgdbError("lookup failed", retry_after=60)
+            return super().search(text, limit)
+
+    igdb = EditWhileSearching(searches={"Old Title": [rec(71, "Old Title")]})
+    if rejected:
+        with pytest.raises(IgdbError):
+            resolve_one(conn, igdb, "manual", record_id, NOW)
+    else:
+        resolve_one(conn, igdb, "manual", record_id, NOW)
+    r = res(conn, "manual", record_id)
+    assert (r["state"], r["attempts"], r["next_try_at"]) == ("pending", 0, None)
+    assert game(conn, r["game_id"])["name"] == "Other Name"
+
+
+@pytest.mark.parametrize("known_competitor", [False, True])
+def test_blocked_manual_alias_cannot_fall_through_to_a_different_canonical_game(conn, known_competitor):
+    from gamelib.manual import alias
+
+    first = upsert_igdb_game(conn, rec(71, "Dark Souls"), NOW)
+    other = rec(72, "Dark Souls Remastered", game_type=9)
+    expected = {first}
+    if known_competitor:
+        expected.add(upsert_igdb_game(conn, other, NOW))
+    alias(conn, {"game_id": first, "alias": "Dark Souls Remastered"})
+    ingest(conn, "xbox-ta", [ta("ta-1", "Dark Souls Remastered")])
+    igdb = FakeIgdb(searches={"Dark Souls Remastered": [other]})
+    assert resolve_one(conn, igdb, "xbox-ta", "ta-1", NOW) == "needs_review"
+    r = res(conn, "xbox-ta", "ta-1")
+    assert {item["game_id"] for item in json.loads(r["candidates"])} == expected
+    assert igdb.calls == []
+
+
+def test_an_inflight_local_resolution_keeps_the_latest_spelling(conn):
+    from contextlib import closing
+
+    from gamelib import manual
+
+    record_id = manual.create(conn, {"title": "Moonlight Knight", "format": "disc"}, {"manual"}, NOW)
+    db_path = conn.execute("PRAGMA database_list").fetchone()["file"]
+
+    class EditWhileSearching(FakeIgdb):
+        def search(self, text, limit=10):
+            with closing(connect(db_path)) as writer:
+                manual.edit(writer, record_id, {"title": "Moonlight KNIGHT"}, NOW)
+            return []
+
+    assert resolve_one(conn, EditWhileSearching(), "manual", record_id, NOW) == "local"
+    r = res(conn, "manual", record_id)
+    assert game(conn, r["game_id"])["name"] == "Moonlight KNIGHT"
+
+
+@pytest.mark.parametrize(("target", "rival", "spelling"), [
+    ("Space Hall II (2022)", "Space Hall 2 (2008)", "Space Hall 2"),
+    ("Moonlight Knight", "Lunar Champion Digital Deluxe Edition", "Lunar Champion"),
+])
+def test_manual_alias_respects_rivals_with_the_same_signature(conn, target, rival, spelling):
+    from gamelib.manual import alias
+
+    first = upsert_igdb_game(conn, rec(71, target), NOW)
+    second = upsert_igdb_game(conn, rec(72, rival), NOW)
+    alias(conn, {"game_id": first, "alias": spelling})
+    ingest(conn, "xbox-ta", [ta("ta-1", spelling)])
+    assert resolve_one(conn, FakeIgdb(), "xbox-ta", "ta-1", NOW) == "needs_review"
+    r = res(conn, "xbox-ta", "ta-1")
+    assert {item["game_id"] for item in json.loads(r["candidates"])} == {first, second}

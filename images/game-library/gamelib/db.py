@@ -1,7 +1,7 @@
 """SQLite connection and schema."""
 import sqlite3
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 
 class SchemaTooNew(RuntimeError):
@@ -56,6 +56,29 @@ CREATE TABLE igdb_cache (request_hash TEXT PRIMARY KEY, endpoint TEXT NOT NULL, 
 """
 
 
+_SCHEMA_V3_ADDITIONS = """
+CREATE TABLE copy_correction (
+  id TEXT PRIMARY KEY, copy_id TEXT NOT NULL UNIQUE REFERENCES copy(copy_id),
+  fields TEXT NOT NULL CHECK (json_valid(fields)));
+CREATE VIEW effective_copy AS
+SELECT c.copy_id, c.source_id, c.source_key, c.gone_at,
+       COALESCE(json_extract(m.fields, '$.format'), c.format) AS format,
+       COALESCE(json_extract(m.fields, '$.status'), c.status) AS status,
+       CASE WHEN json_type(m.fields, '$.status_detail') IS NOT NULL
+            THEN json_extract(m.fields, '$.status_detail') ELSE c.status_detail END AS status_detail,
+       COALESCE(json_extract(m.fields, '$.storefront'), c.storefront) AS storefront,
+       COALESCE(json_extract(m.fields, '$.platforms'), c.platforms) AS platforms,
+       COALESCE(json_extract(m.fields, '$.platform_families'), c.platform_families) AS platform_families,
+       CASE WHEN json_type(m.fields, '$.platforms') IS NOT NULL THEN 'observed'
+            ELSE c.platform_basis END AS platform_basis,
+       c.evidence,
+       CASE WHEN json_type(m.fields, '$.acquired_at') IS NOT NULL
+            THEN json_extract(m.fields, '$.acquired_at') ELSE c.acquired_at END AS acquired_at,
+       CASE WHEN c.source_id = 'manual' THEN c.source_key ELSE m.id END AS manual_id
+FROM copy c LEFT JOIN copy_correction m ON m.copy_id = c.copy_id;
+"""
+
+
 def connect(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, isolation_level=None)
     conn.row_factory = sqlite3.Row
@@ -99,10 +122,11 @@ def migrate(conn: sqlite3.Connection) -> None:
         _check_not_newer(version)
         if version is None:
             _run(conn, _SCHEMA_V1)
+            conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '1')")
+        if version in (None, "1"):
             _run(conn, _SCHEMA_V2_ADDITIONS)
-            conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
-        elif version == "1":
-            _run(conn, _SCHEMA_V2_ADDITIONS)
+        if version in (None, "1", "2"):
+            _run(conn, _SCHEMA_V3_ADDITIONS)
             conn.execute("UPDATE meta SET value=? WHERE key='schema_version'", (SCHEMA_VERSION,))
         conn.execute("COMMIT")
     except BaseException:

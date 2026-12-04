@@ -36,6 +36,8 @@ class SourceState:
 
 
 def _judge(row, untitled: int, now: datetime) -> tuple[str, str]:
+    if row["id"] == "manual":
+        return ("titles_pending", f"{untitled} untitled") if untitled else ("ok", "")
     if row["accepted_generation"] is None:
         return "never_imported", ""
     if row["latest_attempt_outcome"] == "failed":
@@ -58,7 +60,7 @@ def _state(conn: sqlite3.Connection, row, now: datetime) -> SourceState:
     state, reason = _judge(row, counts["untitled"], now)
     return SourceState(
         id=row["id"], list=row["list"], state=state, reason=reason,
-        latest_complete=bool(row["latest_complete"]), untitled_count=counts["untitled"],
+        latest_complete=row["id"] == "manual" or bool(row["latest_complete"]), untitled_count=counts["untitled"],
         data_at=row["accepted_generation"], last_complete_at=row["last_complete_at"],
         latest_attempt_at=row["latest_attempt_at"],
         latest_attempt_outcome=row["latest_attempt_outcome"], last_error=row["last_error"],

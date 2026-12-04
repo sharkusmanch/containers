@@ -35,11 +35,16 @@ ACTIVE = "e.gone_at IS NULL AND COALESCE(o.ignored, 0) = 0"
 # The resolution may attach the entry to `g`: only a resolved one reaches an IGDB game; any other points at
 # the entry's own provisional game.
 ATTACHED = "(r.state = 'resolved' OR (g.provisional_source = e.source_id AND g.provisional_key = e.source_key))"
-COPY_JOIN = "JOIN copy c ON c.source_id = e.source_id AND c.source_key = e.source_key AND c.gone_at IS NULL"
 _LIBRARY_COLS = ", c.status, c.format, c.platforms"
 _GAMES = f"{ACTIVE} AND {EFFECTIVE_KIND} = 'game'"
 # A row's game: the IGDB game of a resolved entry, the provisional game of a local one; None while unresolved.
 _ROW_GAME = f"CASE WHEN r.state IN ('resolved', 'local') AND {ATTACHED} THEN r.game_id END"
+
+
+def copy_join(corrections: bool) -> str:
+    """Join live copies, applying a correction only when the manual source is enabled."""
+    table = "effective_copy" if corrections else "copy"
+    return f"JOIN {table} c ON c.source_id = e.source_id AND c.source_key = e.source_key AND c.gone_at IS NULL"
 
 
 def _own_rows_sql(extra_cols: str, join: str) -> str:
@@ -68,7 +73,8 @@ def title_rows(conn: sqlite3.Connection, *,
     found: list[tuple[str, str, int | None, tuple[str, ...]]] = []  # (title, source, game_id, platforms)
     wanted = lambda r: sources is None or r["source_id"] in sources
     if "library" in lists:
-        for sql in (_own_rows_sql(_LIBRARY_COLS, COPY_JOIN), _child_rows_sql(_LIBRARY_COLS, COPY_JOIN)):
+        join = copy_join(sources is None or "manual" in sources)
+        for sql in (_own_rows_sql(_LIBRARY_COLS, join), _child_rows_sql(_LIBRARY_COLS, join)):
             for r in conn.execute(sql, ("library",)):
                 if wanted(r) and r["status"] in statuses and r["format"] not in exclude_formats:
                     found.append((r["title"], r["status"], r["game_id"], tuple(json.loads(r["platforms"]))))

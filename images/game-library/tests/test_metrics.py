@@ -8,11 +8,15 @@ def val(text, name, **labels):
 
 def test_every_source_exports_from_start_up_with_zeroes(conn, T):
     m = render(conn, T("2026-12-03T10:00:00Z"))
-    for s in ("steam-wishlist", "xbox-microsoft", "xbox-ta", "xbox-wishlist"):
+    for s in ("steam", "steam-wishlist", "xbox-microsoft", "xbox-ta", "xbox-wishlist"):
         assert val(m, "game_library_source_data_timestamp_seconds", source=s) == 0
         assert val(m, "game_library_source_ready", source=s) == 0
         assert val(m, "game_library_source_state", source=s, state="never_imported") == 1
     assert val(m, "game_library_source_expected_interval_seconds", source="xbox-ta") == 0
+    assert val(m, "game_library_source_expected_interval_seconds", source="steam") == 86400
+    assert val(m, "game_library_source_expected_interval_seconds", source="manual") == 0
+    assert val(m, "game_library_source_entries", source="manual", list="library") == 0
+    assert val(m, "game_library_source_ready", source="manual") == 1
 
 def test_values_after_an_import_and_a_failure(conn, T, snap):
     e = [{"key": "1", "title": "", "kind": "game", "fields": {"appid": 1}}, {"key": "2", "title": "B", "kind": "game", "fields": {"appid": 2}}]

@@ -79,7 +79,7 @@ def _sends_for(fetch: Fetch, base: str, folder: str, with_meta: bool, now, sleep
     return decide(None, None, FeedProblem(KEPT_CHANGING), now())
 
 
-def _deliver(api: Api, source: str, send: Send) -> tuple[str, bool]:
+def _deliver(api: Api, source: str, send: Send, *, safe_logs: bool = False) -> tuple[str, bool]:
     """Returns (what the service answered, whether it was an answer it chose)."""
     if send.kind == "snapshot":
         method, path = "PUT", f"/v1/sources/{source}/snapshot"
@@ -93,10 +93,15 @@ def _deliver(api: Api, source: str, send: Send) -> tuple[str, bool]:
         body = {}
     if status == 200 and body:
         outcome = body.get("outcome", body.get("applied"))
+        if safe_logs and not (isinstance(outcome, bool) or outcome in ("applied", "noop")):
+            return "200 unexpected answer", False
         return f"{status} {outcome}", True
-    if status == 409 and body.get("error") in CHOSEN_REFUSALS:
-        return f"409 {body['error']}", True
-    return f"{status} {body.get('error', 'unexpected answer')}", False
+    error = body.get("error", "unexpected answer")
+    if status == 409 and isinstance(error, str) and error in CHOSEN_REFUSALS:
+        return f"409 {error}", True
+    if safe_logs:
+        return f"{status} unexpected answer", False
+    return f"{status} {error}", False
 
 
 def collect(fetch: Fetch, api: Api, feeds_base: str, now: Callable[[], datetime],
@@ -116,8 +121,11 @@ def collect(fetch: Fetch, api: Api, feeds_base: str, now: Callable[[], datetime]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
+    def http_error_302(self, req, fp, code, msg, headers):
+        # Let urllib raise an ordinary HTTPError without parsing Location.
         return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
@@ -127,8 +135,9 @@ class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _urllib_fetch(url: str) -> Fetched:
-    opener = urllib.request.build_opener(_SameHostRedirect)
+def _urllib_fetch(url: str, *, follow_same_host_redirects: bool = True) -> Fetched:
+    handler = _SameHostRedirect if follow_same_host_redirects else _NoRedirect
+    opener = urllib.request.build_opener(handler)
     try:
         with opener.open(urllib.request.Request(url), timeout=TIMEOUT_S) as resp:
             return Fetched(resp.status, resp.read(), resp.headers.get("Last-Modified"))

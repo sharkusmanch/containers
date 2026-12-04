@@ -27,8 +27,8 @@ pending or in-review entry no game id, so unrelated entries that share a title s
   (it is a remaster of this game) or `has_remaster` (this game is a remaster of it).
 
 `answer_for` raises `KeyError` for an unknown id, a stub (`games.STUB_WHERE`) and an orphaned provisional
-game (no current resolution of an active entry points at it); none of them is ever listed as related. Run it
-inside the caller's read transaction for one consistent snapshot.
+game (no current resolution of an active entry in an enabled source points at it); none of them is ever
+listed as related. Run it inside the caller's read transaction for one consistent snapshot.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from .games import BUNDLE_LINKS, DLC_SQL, STUB_WHERE, game_child_sql
 from .readiness import EFFECTIVE_TITLE
 from .resolve import DLC_ONLY_BUNDLE, EFFECTIVE_KIND
-from .titles import ACTIVE, ATTACHED, COPY_JOIN, ENTRY_FROM
+from .titles import ACTIVE, ATTACHED, ENTRY_FROM, copy_join
 
 VERDICTS = ("owned", "subscription", "wishlisted", "unconfirmed", "no_longer_have")  # strongest first
 _RELATED_KINDS = {"remaster_of": "has_remaster", "remake_of": "has_remake", "port_of": "has_port"}
@@ -54,7 +54,7 @@ _IN_BUNDLE = ("r.state = 'resolved' AND " + EFFECTIVE_KIND + " = 'game' AND r.ga
               "(SELECT b.game_id FROM relation b JOIN game ch ON ch.id = b.other_id "
               f"WHERE b.kind IN {BUNDLE_LINKS} AND b.other_id = ? AND {game_child_sql('ch')})")
 _COPY_COLS = ("e.source_id, e.source_key, c.platforms, c.platform_basis, c.storefront, c.format, c.status, "
-              "c.status_detail, c.evidence, c.acquired_at")
+              "c.status_detail, c.evidence, c.acquired_at, c.copy_id")
 
 
 @dataclass(frozen=True)
@@ -69,6 +69,8 @@ class CopyView:
     source: str
     acquired_at: str | None
     via_bundle: int | None
+    copy_id: str
+    manual_id: str | None
 
 
 @dataclass(frozen=True)
@@ -82,16 +84,20 @@ class GameAnswer:
     verdict: str
 
 
-def _game(conn: sqlite3.Connection, game_id: int) -> sqlite3.Row:
+def _game(conn: sqlite3.Connection, game_id: int, sources: str | None = None) -> sqlite3.Row:
     """The game row, or KeyError for an unknown id, a stub or an orphaned provisional game."""
     row = conn.execute(f"SELECT id, igdb_id, name, provisional_source, ({STUB_WHERE}) AS stub FROM game WHERE id = ?",
                        (game_id,)).fetchone()
     if row is None or row["stub"]:
         raise KeyError(game_id)
-    if row["provisional_source"] is not None and conn.execute(
-            f"SELECT 1 {ENTRY_FROM} WHERE {ACTIVE} AND r.game_id = ? AND {ATTACHED} LIMIT 1",
-            (game_id,)).fetchone() is None:
-        raise KeyError(game_id)
+    if row["provisional_source"] is not None:
+        sql = f"SELECT 1 {ENTRY_FROM} WHERE {ACTIVE} AND r.game_id = ? AND {ATTACHED}"
+        args = (game_id,)
+        if sources is not None:
+            sql += f" AND {_IN_SOURCES}"
+            args += (sources,)
+        if conn.execute(sql + " LIMIT 1", args).fetchone() is None:
+            raise KeyError(game_id)
     return row
 
 
@@ -108,17 +114,18 @@ def _in_a_bundle(conn: sqlite3.Connection, game_id: int) -> bool:
                         (game_id,)).fetchone() is not None
 
 
-def _copies(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[CopyView, ...]:
-    base = f"{ENTRY_FROM} {COPY_JOIN} WHERE {ACTIVE} AND s.list = 'library' AND {_IN_SOURCES}"
-    rows = conn.execute(f"SELECT {_COPY_COLS}, NULL AS via {base} AND r.game_id = ? AND {_COUNTS}",
+def _copies(conn: sqlite3.Connection, game_id: int, sources: str, corrections: bool) -> tuple[CopyView, ...]:
+    base = f"{ENTRY_FROM} {copy_join(corrections)} WHERE {ACTIVE} AND s.list = 'library' AND {_IN_SOURCES}"
+    cols = _COPY_COLS + (", c.manual_id" if corrections else ", NULL AS manual_id")
+    rows = conn.execute(f"SELECT {cols}, NULL AS via {base} AND r.game_id = ? AND {_COUNTS}",
                         (sources, game_id)).fetchall()
     if _in_a_bundle(conn, game_id):
-        rows += conn.execute(f"SELECT {_COPY_COLS}, r.game_id AS via {base} AND {_IN_BUNDLE}",
+        rows += conn.execute(f"SELECT {cols}, r.game_id AS via {base} AND {_IN_BUNDLE}",
                              (sources, game_id)).fetchall()
     rows.sort(key=lambda r: (r["via"] is not None, r["via"] or 0, r["source_id"], r["source_key"], r["format"]))
     return tuple(CopyView(tuple(json.loads(r["platforms"])), r["platform_basis"], r["storefront"], r["format"],
                           r["status"], r["status_detail"] or None, r["evidence"], r["source_id"], r["acquired_at"],
-                          r["via"]) for r in rows)
+                          r["via"], r["copy_id"], r["manual_id"]) for r in rows)
 
 
 def _wishes(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[dict, ...]:
@@ -131,7 +138,7 @@ def _wishes(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[dict,
     return tuple({"source": r["source_id"], "title": r["title"], "via_bundle": r["via"]} for r in rows)
 
 
-def _related(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[dict, ...]:
+def _related(conn: sqlite3.Connection, game_id: int, sources: str, corrections: bool) -> tuple[dict, ...]:
     kinds = json.dumps(sorted(_RELATED_KINDS))
     links = [(r[0], r[1]) for r in conn.execute(
         "SELECT game_id, kind FROM relation WHERE other_id = ? AND kind IN (SELECT value FROM json_each(?))",
@@ -142,10 +149,10 @@ def _related(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[dict
     found = []
     for other, relation in sorted(links):
         try:
-            g = _game(conn, other)
+            g = _game(conn, other, sources)
         except KeyError:  # a stub, not fetched yet
             continue
-        owned, wishes = _copies(conn, other, sources), _wishes(conn, other, sources)
+        owned, wishes = _copies(conn, other, sources, corrections), _wishes(conn, other, sources)
         found.append({"id": g["id"], "igdb_id": g["igdb_id"], "name": g["name"], "relation": relation,
                       "in_library": any(c.status == "owned" for c in owned), "in_wishlist": bool(wishes)})
     return tuple(found)
@@ -153,12 +160,13 @@ def _related(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[dict
 
 def answer_for(conn: sqlite3.Connection, game_id: int, sources: Collection[str]) -> GameAnswer:
     """The answer for one game from the entries of `sources` (see the module docstring)."""
-    g = _game(conn, game_id)
     src = json.dumps(sorted(sources))
-    owned, wishes = _copies(conn, game_id, src), _wishes(conn, game_id, src)
+    g = _game(conn, game_id, src)
+    corrections = "manual" in sources
+    owned, wishes = _copies(conn, game_id, src, corrections), _wishes(conn, game_id, src)
     present = {c.status for c in owned} | ({"wishlisted"} if wishes else set())
     return GameAnswer(
         game={"id": g["id"], "igdb_id": g["igdb_id"], "name": g["name"]},
-        owned=owned, wishlisted=wishes, related=_related(conn, game_id, src),
+        owned=owned, wishlisted=wishes, related=_related(conn, game_id, src, corrections),
         in_library=any(c.status == "owned" for c in owned), in_wishlist=bool(wishes),
         verdict=next((v for v in VERDICTS if v in present), "none"))

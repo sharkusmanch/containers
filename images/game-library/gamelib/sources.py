@@ -17,8 +17,10 @@ class SourceDef:
 REGISTRY: dict[str, SourceDef] = {
     s.id: s
     for s in (
+        SourceDef("manual", "library", "manual", 0, "count"),
         SourceDef("xbox-ta", "library", "manual", 0, "count"),
         SourceDef("xbox-microsoft", "library", "push", 86400, "pagination", ("licences", "orders")),
+        SourceDef("steam", "library", "pull", 86400, "count"),
         SourceDef("xbox-wishlist", "wishlist", "pull", 900, "count"),
         SourceDef("steam-wishlist", "wishlist", "pull", 900, "ids"),
     )

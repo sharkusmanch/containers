@@ -73,4 +73,5 @@ def test_state_survives_reopening_the_database(tmp_path, T, snap):
 def test_overrides_need_an_existing_entry_and_all_states_lists_every_source(conn, T):
     with pytest.raises(UnknownEntry):
         set_title(conn, "steam-wishlist", "404", "X", T("2026-12-03T10:00:00Z"))
-    assert [s.id for s in all_states(conn, T("2026-12-03T10:00:00Z"))] == ["steam-wishlist", "xbox-microsoft", "xbox-ta", "xbox-wishlist"]
+    assert [s.id for s in all_states(conn, T("2026-12-03T10:00:00Z"))] == [
+        "manual", "steam", "steam-wishlist", "xbox-microsoft", "xbox-ta", "xbox-wishlist"]

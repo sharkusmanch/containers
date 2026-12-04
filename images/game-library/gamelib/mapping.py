@@ -107,7 +107,7 @@ def _map_microsoft(fields: dict) -> tuple[Copy, ...]:
 
 
 def map_entry(source_id: str, entry: dict) -> Mapped:
-    if source_id not in {"xbox-ta", "xbox-microsoft"} | _WISHLIST_SOURCES:
+    if source_id not in {"xbox-ta", "xbox-microsoft", "steam"} | _WISHLIST_SOURCES:
         raise KeyError(source_id)
     title = (entry.get("title") or "").strip() and entry["title"]
     kind = entry.get("kind").lower() if (entry.get("kind") or "").strip() else None
@@ -118,4 +118,8 @@ def map_entry(source_id: str, entry: dict) -> Mapped:
         copies, unmapped = _map_ta(fields)
     elif source_id == "xbox-microsoft":
         copies = _map_microsoft(fields)
+    elif source_id == "steam":
+        if not re.fullmatch(r"[1-9][0-9]*", entry["key"]):
+            raise InvalidEntry("Steam entry key must be a positive decimal app ID")
+        copies = (Copy("digital", "owned", None, "steam", ("windows",), ("pc",), "licensed", None, None),)
     return Mapped(title, kind, copies, unmapped)

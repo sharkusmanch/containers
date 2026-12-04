@@ -8,7 +8,7 @@ def test_defaults_and_parsing():
     assert (s.db_path, s.port, s.max_body_bytes) == ("/data/library.sqlite", 8080, 16777216)
     assert s.read_tokens == {"a", "b"} and s.admin_tokens == frozenset()
     assert s.ingest_tokens == {"xbox-ta": {"t1"}, "xbox-microsoft": {"t1"}, "steam-wishlist": {"t2"}}
-    assert set(s.sources) == {"xbox-ta", "xbox-microsoft", "xbox-wishlist", "steam-wishlist"}
+    assert set(s.sources) == {"manual", "steam", "steam-wishlist", "xbox-ta", "xbox-microsoft", "xbox-wishlist"}
 
 
 @pytest.mark.parametrize("env", [{"GAMELIB_SOURCES": "nope"}, {"GAMELIB_INGEST_TOKENS": "nope=t"},
