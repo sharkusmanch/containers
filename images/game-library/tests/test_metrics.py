@@ -12,7 +12,7 @@ def test_every_source_exports_from_start_up_with_zeroes(conn, T):
         assert val(m, "game_library_source_data_timestamp_seconds", source=s) == 0
         assert val(m, "game_library_source_ready", source=s) == 0
         assert val(m, "game_library_source_state", source=s, state="never_imported") == 1
-    assert val(m, "game_library_source_expected_interval_seconds", source="xbox-ta") == 86400
+    assert val(m, "game_library_source_expected_interval_seconds", source="xbox-ta") == 0
 
 def test_values_after_an_import_and_a_failure(conn, T, snap):
     e = [{"key": "1", "title": "", "kind": "game", "fields": {"appid": 1}}, {"key": "2", "title": "B", "kind": "game", "fields": {"appid": 2}}]

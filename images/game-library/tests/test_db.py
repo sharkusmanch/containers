@@ -9,7 +9,7 @@ def test_migrate_is_idempotent_and_survives_reopen(tmp_path):
     rows = connect(p).execute("SELECT id, list, expected_interval_s FROM source ORDER BY id").fetchall()
     assert [tuple(r) for r in rows] == [
         ("steam-wishlist", "wishlist", 900), ("xbox-microsoft", "library", 86400),
-        ("xbox-ta", "library", 86400), ("xbox-wishlist", "wishlist", 900)]
+        ("xbox-ta", "library", 0), ("xbox-wishlist", "wishlist", 900)]
 
 def test_registry_proofs():
     assert REGISTRY["xbox-microsoft"].proof == "pagination"

@@ -206,3 +206,15 @@ def test_ta_display_names_map_over_http(client, set_now, READ, XBOX):
     rows = client.get("/v1/titles?list=library", headers=READ).json()["rows"]
     assert [(r["title"], r["source"], r["platforms"]) for r in rows] == [
         ("Fable II", "owned", ["xbox-360"]), ("Halo Infinite", "owned", ["xbox-series"])]
+
+
+def test_trueachievements_seed_stays_ready(client, set_now, READ, XBOX):
+    set_now("2026-12-06T10:00:00Z")
+    response = put(
+        client, "xbox-ta", XBOX, ts("10:00"),
+        [{"key": "123", "title": "Example Disc Game", "kind": "game",
+          "fields": {"ownership": "Owned", "media": "Disc", "platform": "Xbox 360"}}],
+        completeness={"proof": "count", "expected": 1},
+    )
+    assert response.status_code == 200
+    assert gate(client, READ, "xbox-ta").status_code == 200

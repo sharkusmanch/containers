@@ -219,10 +219,12 @@ Each entry is `{"key", "title", "kind", "fields"}`; `key` is a unique non-empty 
 
 | Source | List | Interval | Proof | Copies derived from `fields` |
 |---|---|---|---|---|
-| `xbox-ta` | library | 24 h | `{"proof": "count", "expected": N}` | `platform` (comma list of TA slugs or TA display names, both accepted: `xbox-series-x-s` and `Xbox Series X\|S` become `xbox-series`, `Xbox 360` becomes `xbox-360`), `ownership`, `media` (`Disc`, `Digital`, `Disc-to-Digital`, `Disc & Digital` gives two copies), `released` |
+| `xbox-ta` | library | Manual seed | `{"proof": "count", "expected": N}` | `platform` (comma list of TA slugs or TA display names, both accepted: `xbox-series-x-s` and `Xbox Series X\|S` become `xbox-series`, `Xbox 360` becomes `xbox-360`), `ownership`, `media` (`Disc`, `Digital`, `Disc-to-Digital`, `Disc & Digital` gives two copies), `released` |
 | `xbox-microsoft` | library | 24 h | `{"proof": "pagination", "chains": [{"name", "exhausted"}], "inputs": N, "accounted": N}`; chains `licences` and `orders` must be exhausted | `platforms`, `gens`, `evidence` (`paid` or `claim` is owned), `acquired`; always a digital copy |
 | `xbox-wishlist` | wishlist | 15 min | `count` | none (title only) |
 | `steam-wishlist` | wishlist | 15 min | `{"proof": "ids", "expected": N}` | none (title only) |
+
+The TrueAchievements seed preserves the collection as of its original `data_at`. Disc and subscription records describe that date. Only the Microsoft Store library refreshes on a schedule. A complete manual source remains ready as it ages.
 
 TrueAchievements ownership mapping (the label is trimmed first): `Owned`, `Loaned out`, `Looking to trade/sell` are `owned`; `Games with Gold` is `owned` on Xbox 360 and `subscription` otherwise; anything with "Game Pass", plus `EA Play`, `Ubisoft+`, `Renting`, is `subscription`; `No longer have` is `no_longer_have`; everything else is `unconfirmed`. A copy is identified as `<source>/<key>#<format>`; formats are `digital`, `disc`, `disc-to-digital`, `cartridge`, `rom`, `unknown`.
 
