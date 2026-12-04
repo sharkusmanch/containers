@@ -510,9 +510,9 @@ class Worker:
             log.warning("resolver pass failed (%s); next pass in %s s", type(e).__name__, IDLE_DELAY)
             log.debug("resolver pass failure", exc_info=True)
             return IDLE_DELAY
-        if done.retry_after is not None:
-            return done.retry_after
-        return BUSY_DELAY if done.more else IDLE_DELAY
+        delay = done.retry_after if done.retry_after is not None else BUSY_DELAY if done.more else IDLE_DELAY
+        log.info("resolver pass: %s; next pass in %g s", " ".join(f"{k}={done.counts[k]}" for k in COUNT_KEYS), delay)
+        return delay
 
     def _loop(self) -> None:
         while not self._stop.is_set():

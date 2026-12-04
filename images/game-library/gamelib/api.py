@@ -1,5 +1,6 @@
 """HTTP layer: authentication, validation and status codes over the pure modules."""
 import json
+import logging
 import re
 import threading
 import time
@@ -26,6 +27,9 @@ from .resolve import Worker, mark_missing
 from .sources import ensure_sources
 from .timeutil import fmt_ts
 from .titles import title_rows
+
+
+log = logging.getLogger("gamelib.api")
 
 
 def utc_now() -> datetime:
@@ -197,11 +201,13 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
         with closing(connect(settings.db_path)) as conn:
             migrate(conn)
             ensure_sources(conn, settings.sources)
-            mark_missing(conn, clock())  # entries from before the upgrade: queryable at once, resolver or not
+            marked = mark_missing(conn, clock())  # entries from before the upgrade: queryable at once, resolver or not
         worker = None
         if settings.resolver:
             worker = Worker(lambda: connect(settings.db_path), new_igdb, clock=clock)
             worker.start()
+        log.info("started: %d sources, resolver %s, %d stored entries newly pending", len(settings.sources),
+                 "on" if worker is not None else "off", marked)
         try:
             yield
         finally:

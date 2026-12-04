@@ -48,6 +48,7 @@ Service (`python -m gamelib`):
 | `GAMELIB_IGDB_CLIENT_ID` | No | Twitch client id for IGDB. Set both IGDB variables or neither; one alone stops start-up |
 | `GAMELIB_IGDB_CLIENT_SECRET` | No | Twitch client secret for IGDB |
 | `GAMELIB_RESOLVER` | No | Run the background resolver: `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off` (any case). Default on when the IGDB credentials are set; on without them, or any other value, stops start-up |
+| `GAMELIB_LOG_LEVEL` | No | Level of the service's own log lines on stderr (default `INFO`: start-up, and one line per resolver pass with its counts; never titles or credentials). uvicorn's lines keep their own level. An unknown level stops start-up |
 
 A scope with no tokens is unusable. The `/v1/` endpoints need `Authorization: Bearer <token>`. Tokens and the
 IGDB credentials never appear in the settings' `repr`, in logs or in error text.

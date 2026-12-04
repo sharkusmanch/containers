@@ -217,7 +217,8 @@ def test_bundle_by_id_links_children(conn):
     assert ("bundle_contents", 50) in igdb.calls
 
 
-STAR_VOYAGE_DLC = [rec(9002, "Star Voyage: Lost Moons", game_type=1), rec(9003, "Star Voyage: Season Pass", game_type=7)]
+STAR_VOYAGE_DLC = [rec(9002, "Star Voyage: Lost Moons", game_type=1),
+                   rec(9003, "Star Voyage: Season Pass", game_type=7)]
 
 
 def test_a_title_match_to_a_bundle_of_dlc_only_goes_to_review(conn):
@@ -873,3 +874,20 @@ def test_mark_missing_is_quick_for_a_library_and_then_a_no_op(conn):
     assert conn.execute("SELECT COUNT(*) FROM resolution WHERE state = 'pending' AND game_id IS NOT NULL"
                         ).fetchone()[0] == 2000
     assert mark_missing(conn, NOW) == 0
+
+
+def test_each_worker_pass_logs_one_info_line_with_its_counts(db_path, caplog):
+    """I3: the resolver's activity shows in the pod log; counts only, no titles."""
+    _ingest_at(db_path, "xbox-ta", [ta("a", "Secret Title"), ta("b", "Other Secret")])
+    igdb = FakeIgdb(searches={"Secret Title": [rec(1, "Secret Title")]})
+    w, _ = make_worker(db_path, igdb)
+    with caplog.at_level(logging.INFO, logger="gamelib.resolve"):
+        w.run_once()
+        w.run_once()
+    lines = [r.getMessage() for r in caplog.records if r.name == "gamelib.resolve" and r.levelno == logging.INFO]
+    assert lines == [
+        "resolver pass: resolved=1 needs_review=0 local=1 deferred=0 waiting=0 failed=0 skipped=0 stubs_filled=0; "
+        "next pass in 300 s",
+        "resolver pass: resolved=0 needs_review=0 local=0 deferred=0 waiting=0 failed=0 skipped=0 stubs_filled=0; "
+        "next pass in 300 s"]
+    assert not any("Secret" in r.getMessage() for r in caplog.records)
