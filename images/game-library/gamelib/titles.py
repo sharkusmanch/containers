@@ -4,7 +4,7 @@ import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
 
-from .games import STUB_WHERE
+from .games import DLC_SQL, STUB_WHERE
 from .normalize import norm
 from .readiness import EFFECTIVE_TITLE
 from .resolve import EFFECTIVE_KIND
@@ -23,7 +23,7 @@ class TitleRow:
 
 
 # Entries with their override, current resolution and that resolution's game; `ACTIVE` keeps the entries
-# that are present and not ignored. answers.py reads entries through the same three.
+# that are present and not ignored. answers.py reads entries through the same SQL.
 ENTRY_FROM = """
 FROM entry e
 JOIN source s ON s.id = e.source_id
@@ -32,15 +32,29 @@ LEFT JOIN resolution r ON r.source_id = e.source_id AND r.source_key = e.source_
 LEFT JOIN game g ON g.id = r.game_id
 """
 ACTIVE = "e.gone_at IS NULL AND COALESCE(o.ignored, 0) = 0"
+# The resolution may attach the entry to `g`: only a resolved one reaches an IGDB game; any other points at
+# the entry's own provisional game.
+ATTACHED = "(r.state = 'resolved' OR g.provisional_source IS NOT NULL)"
 COPY_JOIN = "JOIN copy c ON c.source_id = e.source_id AND c.source_key = e.source_key AND c.gone_at IS NULL"
+_LIBRARY_COLS = ", c.status, c.format, c.platforms"
 _GAMES = f"{ACTIVE} AND {EFFECTIVE_KIND} = 'game'"
 # A row's game: the IGDB game of a resolved entry, the provisional game of a local one; None while unresolved.
-_ROW_GAME = "CASE WHEN r.state IN ('resolved', 'local') THEN r.game_id END"
-_OWN = f"{{cols}} {ENTRY_FROM} {{join}} WHERE {_GAMES} AND {EFFECTIVE_TITLE} <> '' AND s.list = ?"
-# One row per game child of a resolved bundle entry; a stub child waits until the resolver fills it.
-_CHILDREN = (f"{{cols}} {ENTRY_FROM} {{join}} JOIN relation b ON b.game_id = r.game_id AND b.kind = 'bundle_contains' "
-             f"JOIN game ch ON ch.id = b.other_id WHERE {_GAMES} AND r.state = 'resolved' AND s.list = ? "
-             f"AND ch.id NOT IN (SELECT id FROM game WHERE {STUB_WHERE})")
+_ROW_GAME = f"CASE WHEN r.state IN ('resolved', 'local') AND {ATTACHED} THEN r.game_id END"
+
+
+def _own_rows_sql(extra_cols: str, join: str) -> str:
+    """The entries' own rows, under their effective title."""
+    return (f"SELECT e.source_id, {EFFECTIVE_TITLE} AS title, {_ROW_GAME} AS game_id{extra_cols} {ENTRY_FROM} {join} "
+            f"WHERE {_GAMES} AND {EFFECTIVE_TITLE} <> '' AND s.list = ?")
+
+
+def _child_rows_sql(extra_cols: str, join: str) -> str:
+    """One row per game child of a resolved bundle entry, under the child's name. A stub child waits until the
+    resolver fills it; a child whose IGDB type is now a DLC type gets no row."""
+    return (f"SELECT e.source_id, ch.name AS title, ch.id AS game_id{extra_cols} {ENTRY_FROM} {join} "
+            "JOIN relation b ON b.game_id = r.game_id AND b.kind = 'bundle_contains' JOIN game ch ON ch.id = b.other_id "
+            f"WHERE {_GAMES} AND r.state = 'resolved' AND s.list = ? AND ch.game_type NOT IN ({DLC_SQL}) "
+            f"AND ch.id NOT IN (SELECT id FROM game WHERE {STUB_WHERE})")
 
 
 def title_rows(conn: sqlite3.Connection, *,
@@ -54,17 +68,12 @@ def title_rows(conn: sqlite3.Connection, *,
     found: list[tuple[str, str, int | None, tuple[str, ...]]] = []  # (title, source, game_id, platforms)
     wanted = lambda r: sources is None or r["source_id"] in sources
     if "library" in lists:
-        for sql in (_OWN.format(cols=f"SELECT e.source_id, {EFFECTIVE_TITLE} AS title, {_ROW_GAME} AS game_id, "
-                                     "c.status, c.format, c.platforms", join=COPY_JOIN),
-                    _CHILDREN.format(cols="SELECT e.source_id, ch.name AS title, ch.id AS game_id, "
-                                          "c.status, c.format, c.platforms", join=COPY_JOIN)):
+        for sql in (_own_rows_sql(_LIBRARY_COLS, COPY_JOIN), _child_rows_sql(_LIBRARY_COLS, COPY_JOIN)):
             for r in conn.execute(sql, ("library",)):
                 if wanted(r) and r["status"] in statuses and r["format"] not in exclude_formats:
                     found.append((r["title"], r["status"], r["game_id"], tuple(json.loads(r["platforms"]))))
     if "wishlist" in lists:
-        for sql in (_OWN.format(cols=f"SELECT e.source_id, {EFFECTIVE_TITLE} AS title, {_ROW_GAME} AS game_id",
-                                join=""),
-                    _CHILDREN.format(cols="SELECT e.source_id, ch.name AS title, ch.id AS game_id", join="")):
+        for sql in (_own_rows_sql("", ""), _child_rows_sql("", "")):
             for r in conn.execute(sql, ("wishlist",)):
                 if wanted(r):
                     found.append((r["title"], "wishlist", r["game_id"], ()))

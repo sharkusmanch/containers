@@ -103,6 +103,15 @@ def test_bundle_contains_only_game_children(conn):
     assert rows(conn, "SELECT COUNT(*) FROM game") == [(5,)]  # children are all upserted
 
 
+def test_bundle_records_its_dlc_children_apart(conn):
+    bundle = upsert_igdb_game(conn, rec(100, "Pack", game_type=3), NOW)
+    add_bundle_contents(conn, bundle, [rec(1, "Main"), rec(2, "Map Pack", game_type=13),
+                                       rec(3, "Season Pass", game_type=7), rec(4, "Inner", game_type=3)], NOW)
+    assert rows(conn, "SELECT r.kind, b.igdb_id FROM relation r JOIN game b ON b.id = r.other_id "
+                      "WHERE r.game_id = ? ORDER BY r.kind, b.igdb_id", bundle) == [
+        ("bundle_contains", 1), ("bundle_contains_dlc", 2), ("bundle_contains_dlc", 3)]
+
+
 def test_provisional_keyed_by_source_and_key(conn):
     a = provisional_game(conn, "xbox", "k1", "Same Title", NOW)
     b = provisional_game(conn, "xbox", "k2", "Same Title", NOW)

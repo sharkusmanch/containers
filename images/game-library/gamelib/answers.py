@@ -3,14 +3,16 @@ interface", "Xbox status mapping and precedence").
 
 Entries are read exactly as `/v1/titles` reads them (`titles.ENTRY_FROM`, `titles.ACTIVE`): active entries,
 after the ignore and title overrides. An entry belongs to the game its current resolution points at: its IGDB
-game when resolved, otherwise its own provisional game (pending, in review or local). An ignored entry, or an
+game when resolved, otherwise its own provisional game (pending, in review or local); a row that breaks this
+(an unresolved one pointing at an IGDB game) attaches nothing (`titles.ATTACHED`). An ignored entry, or an
 untitled one no id lookup resolved, has no game. (Title rows differ on purpose: `titles.title_rows` gives a
 pending or in-review entry no game id, so unrelated entries that share a title still merge into one row.)
 
 - **Copies** (`owned`): the active copies of the game's library entries, each with its own status, plus a
   *derived* copy for every active copy of a bundle that contains the game (`bundle_contains`): the bundle
   copy's fields and status, `via_bundle` = the bundle's game id. Only entries of effective kind `game`
-  derive anything, so a DLC-only bundle grants nothing.
+  derive anything, so a DLC-only bundle (effective kind `dlc`, ruling I12) grants nothing, and a child whose
+  IGDB type is now a DLC type gets nothing.
 - **Kind**: an entry whose effective kind is not `game` (`resolve.EFFECTIVE_KIND`) counts only towards a game
   that is itself a DLC type. DLC therefore never makes a base game owned, and apps or demos stay out.
 - **Wishlisted**: the game's active wishlist entries, plus those of a wishlisted bundle that contains it
@@ -33,19 +35,21 @@ import sqlite3
 from collections.abc import Collection
 from dataclasses import dataclass
 
-from .games import DLC_TYPES, STUB_WHERE
+from .games import DLC_SQL, STUB_WHERE
 from .readiness import EFFECTIVE_TITLE
 from .resolve import EFFECTIVE_KIND
-from .titles import ACTIVE, COPY_JOIN, ENTRY_FROM
+from .titles import ACTIVE, ATTACHED, COPY_JOIN, ENTRY_FROM
 
 VERDICTS = ("owned", "subscription", "wishlisted", "unconfirmed", "no_longer_have")  # strongest first
 _RELATED_KINDS = {"remaster_of": "has_remaster", "remake_of": "has_remake", "port_of": "has_port"}
-_DLC_SQL = ", ".join(f"'{t}'" for t in sorted(DLC_TYPES))
-# The entry may count towards its resolution's game `g`: a game-kind entry, or any entry of a DLC-type game.
-_COUNTS = f"({EFFECTIVE_KIND} = 'game' OR g.game_type IN ({_DLC_SQL}))"
+# The entry counts towards its resolution's game `g`: attached to it (`ATTACHED`), and a game-kind entry or any
+# entry of a DLC-type game.
+_COUNTS = f"{ATTACHED} AND ({EFFECTIVE_KIND} = 'game' OR g.game_type IN ({DLC_SQL}))"
 _IN_SOURCES = "e.source_id IN (SELECT value FROM json_each(?))"
+# A game-kind entry resolved to a bundle that contains the game, which is not (or no longer) a DLC type.
 _IN_BUNDLE = ("r.state = 'resolved' AND " + EFFECTIVE_KIND + " = 'game' AND r.game_id IN "
-              "(SELECT game_id FROM relation WHERE kind = 'bundle_contains' AND other_id = ?)")
+              "(SELECT b.game_id FROM relation b JOIN game ch ON ch.id = b.other_id "
+              f"WHERE b.kind = 'bundle_contains' AND b.other_id = ? AND ch.game_type NOT IN ({DLC_SQL}))")
 _COPY_COLS = ("e.source_id, e.source_key, c.platforms, c.platform_basis, c.storefront, c.format, c.status, "
               "c.status_detail, c.evidence, c.acquired_at")
 

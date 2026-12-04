@@ -17,8 +17,8 @@ For one entry (`resolve_one`):
    until the override or the basis changes.
 2. Id lookup when `ids_for` gives ids: `by_external`, then the game record itself (`games`). An id IGDB has
    no named record for counts as a miss (a stub is never resolved to). Hit: `resolved`, method
-   `id:<store>`, confidence 1.0. A DLC-type game resolved by id makes the entry's effective kind `dlc`
-   (`EFFECTIVE_KIND`); the entry's own `kind` column is not changed.
+   `id:<store>`, confidence 1.0. A DLC-type game resolved by id, or a bundle whose contents are all DLC,
+   makes the entry's effective kind `dlc` (`EFFECTIVE_KIND`); the entry's own `kind` column is not changed.
 3. Title: `search(effective title)`; the named results are upserted, and they plus each one's
    `same_identity` family already known locally (stubs excluded by `candidates`) go to `match_title`.
    `match` resolves (method `title`, with the rule and confidence) unless the game is a DLC type, which goes
@@ -55,7 +55,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .games import (DLC_TYPES, STUB_WHERE, add_bundle_contents, candidates, is_stub, provisional_game,
+from .games import (DLC_SQL, DLC_TYPES, STUB_WHERE, add_bundle_contents, candidates, is_stub, provisional_game,
                     same_identity, stub_igdb_ids, upsert_igdb_game)
 from .igdb import IgdbError
 from .match.rules import match_title
@@ -81,11 +81,20 @@ _LOOKUP: dict[str, tuple[tuple[int, ...], str]] = {
     "xbox-wishlist": ((11, 54), "microsoft"),
 }
 _COUNT_OF = {"resolved": "resolved", "needs_review": "needs_review", "local": "local", "pending": "waiting"}
-_DLC_SQL = ", ".join(f"'{t}'" for t in sorted(DLC_TYPES))
+
+# A bundle `g` whose known contents are all DLC (ruling I12): a linked child that is a DLC type now, and no
+# linked game child that is not. A bundle whose contents were not fetched has no links and is not DLC-only.
+_DLC_ONLY_BUNDLE = (
+    "g.game_type = 'bundle' AND EXISTS (SELECT 1 FROM relation x JOIN game xc ON xc.id = x.other_id "
+    f"WHERE x.game_id = g.id AND x.kind IN ('bundle_contains', 'bundle_contains_dlc') AND xc.game_type IN ({DLC_SQL})) "
+    "AND NOT EXISTS (SELECT 1 FROM relation x JOIN game xc ON xc.id = x.other_id "
+    f"WHERE x.game_id = g.id AND x.kind = 'bundle_contains' AND xc.game_type NOT IN ({DLC_SQL}))")
 
 # An entry's kind after resolution. Needs `entry e`, `LEFT JOIN resolution r` and `LEFT JOIN game g ON
-# g.id = r.game_id`. Only a resolved entry takes its game's DLC type (by title a DLC type goes to review).
-EFFECTIVE_KIND = f"CASE WHEN r.state = 'resolved' AND g.game_type IN ({_DLC_SQL}) THEN 'dlc' ELSE e.kind END"
+# g.id = r.game_id`. Only a resolved entry takes its game's DLC type (by title a DLC type goes to review), or
+# the DLC kind of a bundle whose contents are all DLC; a mixed bundle stays a game.
+EFFECTIVE_KIND = (f"CASE WHEN r.state = 'resolved' AND (g.game_type IN ({DLC_SQL}) OR ({_DLC_ONLY_BUNDLE})) "
+                  "THEN 'dlc' ELSE e.kind END")
 
 _ENTRY_SQL = f"""
 SELECT e.source_id, e.source_key, e.fields, {EFFECTIVE_TITLE} AS title, COALESCE(o.ignored, 0) AS ignored,

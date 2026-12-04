@@ -31,6 +31,7 @@ GAME_TYPES = {0: "main_game", 1: "dlc", 2: "expansion", 3: "bundle", 4: "standal
               5: "mod", 6: "episode", 7: "season", 8: "remake", 9: "remaster", 10: "expanded_game",
               11: "port", 12: "fork", 13: "pack", 14: "update"}
 DLC_TYPES = {"dlc", "expansion", "mod", "episode", "season", "pack", "update"}
+DLC_SQL = ", ".join(f"'{t}'" for t in sorted(DLC_TYPES))  # for `game_type IN (...)`
 
 # IGDB lists a remaster on the original: (listed game, kind, this game)
 _LISTED = (("remasters", "remaster_of"), ("remakes", "remake_of"), ("ports", "port_of"),
@@ -161,7 +162,10 @@ def add_bundle_contents(conn, bundle_game_id: int, children: list[dict], now) ->
     with _atomic(conn, "gl_bundle"):
         for child in children:
             cid = upsert_igdb_game(conn, child, now)
-            if _game_type(child) not in DLC_TYPES | {"bundle"}:
+            kind = _game_type(child)
+            if kind in DLC_TYPES:  # recorded so a DLC-only bundle can be told from one not fetched yet
+                _relate(conn, bundle_game_id, "bundle_contains_dlc", cid)
+            elif kind != "bundle":
                 _relate(conn, bundle_game_id, "bundle_contains", cid)
 
 

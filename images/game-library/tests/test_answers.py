@@ -5,6 +5,7 @@ from gamelib.answers import CopyView, answer_for
 from gamelib.games import add_bundle_contents, upsert_igdb_game
 from gamelib.ingest import apply_snapshot
 from gamelib.overrides import set_ignored, set_title
+from gamelib.resolve import effective_kind
 from gamelib.sources import REGISTRY
 from gamelib.timeutil import parse_ts
 from gamelib.titles import title_rows
@@ -143,7 +144,7 @@ def test_dlc_never_makes_the_base_game_owned(conn, load):
     load(xbox_microsoft=[ms("DLCB", "Minecraft Dungeons Ultimate DLC Bundle"), ms("HOWL", "Minecraft Dungeons: Howling Peaks"),
                          ms("SEAS", "Minecraft Dungeons Season Pass", kind="dlc")])
     base = game(conn, 9000, "Minecraft Dungeons")
-    # IGDB types the bundle a bundle whose contents are all DLC: no `bundle_contains` link is made
+    # IGDB types the bundle a bundle whose contents are all DLC: no `bundle_contains` link, so it is DLC itself
     dlc_bundle = game(conn, 9001, "Minecraft Dungeons Ultimate DLC Bundle", game_type=3)
     add_bundle_contents(conn, dlc_bundle, [{"id": 9002, "name": "Howling Peaks", "game_type": 1, "parent_game": 9000},
                                            {"id": 9003, "name": "Hidden Depths", "game_type": 1, "parent_game": 9000}], NOW)
@@ -153,8 +154,8 @@ def test_dlc_never_makes_the_base_game_owned(conn, load):
     resolve(conn, "xbox-microsoft", "SEAS", base)  # the producer says dlc, whatever it resolved to
     a = answer_for(conn, base, ALL)
     assert (a.verdict, a.in_library, a.owned) == ("none", False, ())
-    assert answer_for(conn, dlc_bundle, ALL).verdict == "owned"  # the bundle itself is owned
-    assert answer_for(conn, howl, ALL).verdict == "owned"  # and so is the DLC, as itself
+    assert answer_for(conn, dlc_bundle, ALL).verdict == "none"  # a DLC-only bundle is DLC (ruling I12)
+    assert answer_for(conn, howl, ALL).verdict == "owned"  # the DLC resolved by id is owned, as itself
 
 
 def test_a_sold_disc_beside_an_owned_digital_copy_is_still_owned(conn, load):
@@ -340,3 +341,74 @@ def test_a_subscription_bundle_gives_subscription_rows_only_when_asked(conn, loa
     got = [(r.title, r.source) for r in title_rows(conn, statuses=("owned", "subscription"))]
     assert got == [("The Yakuza Remastered Collection", "subscription"), ("Yakuza 3 Remastered", "subscription"),
                    ("Yakuza 4 Remastered", "subscription"), ("Yakuza 5 Remastered", "subscription")]
+
+
+# --- follow-ups: DLC-only bundles (ruling I12), the attachment guard, children that became DLC ----------------
+
+def test_a_dlc_only_bundle_is_dlc_no_title_row_and_not_owned(conn, load):
+    load(xbox_microsoft=[ms("DLCB", "Minecraft Dungeons Ultimate DLC Bundle")])
+    bundle = game(conn, 9001, "Minecraft Dungeons Ultimate DLC Bundle", game_type=3)
+    add_bundle_contents(conn, bundle, [{"id": 9002, "name": "Howling Peaks", "game_type": 1}], NOW)
+    resolve(conn, "xbox-microsoft", "DLCB", bundle)
+    assert effective_kind(conn, "xbox-microsoft", "DLCB") == "dlc"
+    assert title_rows(conn, statuses=("owned", "subscription", "unconfirmed", "no_longer_have")) == []
+    a = answer_for(conn, bundle, ALL)
+    assert (a.verdict, a.in_library, a.owned) == ("none", False, ())
+
+
+def test_a_mixed_bundle_stays_a_game_and_grants_only_its_game(conn, load):
+    load(xbox_microsoft=[ms("MIX", "Game Plus DLC Bundle")])
+    bundle = game(conn, 800, "Game Plus DLC Bundle", game_type=3)
+    add_bundle_contents(conn, bundle, [{"id": 801, "name": "The Game"},
+                                       {"id": 802, "name": "The Game: Expansion", "game_type": 2}], NOW)
+    child, dlc = (conn.execute("SELECT id FROM game WHERE igdb_id = ?", (n,)).fetchone()[0] for n in (801, 802))
+    resolve(conn, "xbox-microsoft", "MIX", bundle)
+    assert effective_kind(conn, "xbox-microsoft", "MIX") == "game"
+    assert [(r.title, r.game_id) for r in title_rows(conn)] == [("Game Plus DLC Bundle", bundle), ("The Game", child)]
+    assert (answer_for(conn, bundle, ALL).verdict, answer_for(conn, child, ALL).verdict) == ("owned", "owned")
+    assert answer_for(conn, dlc, ALL).verdict == "none"
+
+
+def test_a_bundle_whose_contents_are_not_fetched_stays_a_game(conn, load):
+    load(xbox_microsoft=[ms("B", "Some Bundle")])
+    bundle = game(conn, 850, "Some Bundle", game_type=3)
+    resolve(conn, "xbox-microsoft", "B", bundle)
+    assert effective_kind(conn, "xbox-microsoft", "B") == "game"
+    assert [(r.title, r.source, r.game_id) for r in title_rows(conn)] == [("Some Bundle", "owned", bundle)]
+    assert answer_for(conn, bundle, ALL).verdict == "owned"
+
+
+@pytest.mark.parametrize("state", ["pending", "needs_review", "local"])
+def test_an_unresolved_row_never_attaches_an_entry_to_an_igdb_game(conn, load, state):
+    load(xbox_ta=[ta("1", "Halo 3")], steam_wishlist=[wl("7", "Halo 3")])
+    h3 = game(conn, 300, "Halo 3")
+    resolve(conn, "xbox-ta", "1", h3, state=state)  # breaks the invariant: only `resolved` may point at IGDB
+    resolve(conn, "steam-wishlist", "7", h3, state=state)
+    a = answer_for(conn, h3, ALL)
+    assert (a.verdict, a.owned, a.wishlisted) == ("none", (), ())
+    assert [r.game_id for r in title_rows(conn)] == [None, None]
+
+
+def test_a_bundle_child_that_became_dlc_derives_nothing(conn, load):
+    load(xbox_microsoft=[ms("YRC", "The Yakuza Remastered Collection")],
+         xbox_wishlist=[wl("YRC", "The Yakuza Remastered Collection")])
+    bundle, ids = yakuza(conn)
+    resolve(conn, "xbox-microsoft", "YRC", bundle)
+    resolve(conn, "xbox-wishlist", "YRC", bundle)
+    game(conn, 4, "Yakuza 4 Remastered", game_type=1)  # IGDB now types it a DLC; the link stays
+    a = answer_for(conn, ids[4], ALL)
+    assert (a.verdict, a.owned, a.wishlisted) == ("none", (), ())
+    assert answer_for(conn, ids[3], ALL).verdict == "owned"
+    titles = [(r.title, r.source) for r in title_rows(conn)]
+    assert ("Yakuza 4 Remastered", "owned") not in titles and ("Yakuza 4 Remastered", "wishlist") not in titles
+    assert ("Yakuza 3 Remastered", "owned") in titles and ("Yakuza 3 Remastered", "wishlist") in titles
+
+
+def test_once_every_game_child_became_dlc_the_bundle_is_dlc(conn, load):
+    load(xbox_microsoft=[ms("MIX", "Game Plus DLC Bundle")])
+    bundle = game(conn, 800, "Game Plus DLC Bundle", game_type=3)
+    add_bundle_contents(conn, bundle, [{"id": 801, "name": "The Game"}], NOW)
+    resolve(conn, "xbox-microsoft", "MIX", bundle)
+    game(conn, 801, "The Game", game_type=1)
+    assert effective_kind(conn, "xbox-microsoft", "MIX") == "dlc"
+    assert title_rows(conn) == []
