@@ -2,7 +2,7 @@
 
 # Pinned to a commit of the xbox-wishlist-tools source (pure-Python). Pin only commits whose CI
 # passed in that repo; bump this by hand.
-ARG XWC_COMMIT=86bc1719ce733b1952aa24699e9f2c61bab2a058
+ARG XWC_COMMIT=78e3f3436f1cf942171c220c5a8d2b76f0322a24
 
 # renovate: datasource=docker depName=python versioning=docker
 ARG PYTHON_VERSION=3.15
