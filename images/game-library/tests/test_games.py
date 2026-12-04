@@ -1,8 +1,8 @@
 from datetime import datetime, timezone
 
 from gamelib.db import connect, migrate
-from gamelib.games import (add_bundle_contents, candidates, link_relations, provisional_game,
-                           same_identity, upsert_igdb_game)
+from gamelib.games import (STUB_WHERE, add_bundle_contents, candidates, is_stub, link_relations,
+                           provisional_game, same_identity, stub_igdb_ids, upsert_igdb_game)
 from gamelib.match.signature import signature
 from gamelib.normalize import norm
 
@@ -30,14 +30,17 @@ def test_record_becomes_game_with_deduplicated_aliases(conn):
         ("assassins creed iv pavillon noir", "localization")]
 
 
+RAW_TITLES = ["The Witcher 3: Wild Hunt", "Witcher III", "Dark Souls Remastered", "Sid Meier's Civilization VI",
+              "Halo: The Master Chief Collection", "Assassin’s Creed IV: Pavillon noir", "Pokémon Gold",
+              "Ratchet & Clank", "Final Fantasy X", "Space Hall (2008)"]
+
+
 def test_alias_signature_is_stable_under_norm(conn):
-    gid = upsert_igdb_game(conn, rec(
-        1, "The Witcher 3: Wild Hunt",
-        alternative_names=[{"name": "Witcher III"}, {"name": "Dark Souls Remastered"},
-                           {"name": "Sid Meier's Civilization VI"}, {"name": "Halo: The Master Chief Collection"}]),
-        NOW)
-    for (a,) in rows(conn, "SELECT alias_norm FROM alias WHERE game_id = ?", gid):
-        assert signature(norm(a)) == signature(a)
+    gid = upsert_igdb_game(conn, rec(1, RAW_TITLES[0], alternative_names=[{"name": x} for x in RAW_TITLES[1:5]],
+                                     game_localizations=[{"name": x} for x in RAW_TITLES[5:]]), NOW)
+    assert len(rows(conn, "SELECT 1 FROM alias WHERE game_id = ?", gid)) == len(RAW_TITLES)
+    for t in RAW_TITLES:
+        assert signature(norm(t)) == signature(t), t
 
 
 def test_upsert_twice_updates_in_place(conn):
@@ -75,7 +78,7 @@ def test_relations_are_order_independent(conn, tmp_path):
     assert rows(conn, "SELECT COUNT(*) FROM game") == [(2,)]
     assert rows(other, "SELECT name, game_type FROM game ORDER BY igdb_id") == [
         ("Halo", "main_game"), ("Halo Anniversary", "remaster")]
-    link_relations(conn, 1, base)  # idempotent
+    link_relations(conn, 1, base, NOW)  # idempotent
     assert _relations(conn) == expect
 
 
@@ -123,3 +126,116 @@ def test_same_identity_edition_family(conn):
     cand = {c.game_id: c for c in candidates(conn)}
     assert cand[e1].same_identity >= {base, e1}
     assert cand[base].aliases == (("game", "name"),) and cand[base].name == "Game"
+
+
+def dump(conn):
+    return {tb: rows(conn, f"SELECT * FROM {tb} ORDER BY 1, 2, 3") for tb in ("game", "alias", "relation")}
+
+
+def test_malformed_record_leaves_rows_identical(conn):
+    upsert_igdb_game(conn, rec(1, "Halo", alternative_names=[{"name": "Halo CE"}]), NOW)
+    before = dump(conn)
+    bad = rec(1, "Halo", version_parent=7, alternative_names=[3])
+    try:
+        upsert_igdb_game(conn, bad, NOW)
+    except AttributeError:
+        pass
+    else:
+        raise AssertionError("expected a failure")
+    assert dump(conn) == before
+    assert not conn.in_transaction
+
+
+def test_failure_inside_callers_transaction_rolls_back_only_the_call(conn):
+    conn.execute("BEGIN IMMEDIATE")
+    upsert_igdb_game(conn, rec(1, "Kept"), NOW)
+    try:
+        upsert_igdb_game(conn, rec(2, "Lost", alternative_names=[3]), NOW)
+    except AttributeError:
+        pass
+    conn.execute("COMMIT")
+    assert rows(conn, "SELECT name FROM game") == [("Kept",)]
+
+
+def test_bundle_failure_leaves_no_partial_links(conn):
+    bundle = upsert_igdb_game(conn, rec(100, "Pack", game_type=3), NOW)
+    before = dump(conn)
+    try:
+        add_bundle_contents(conn, bundle, [rec(1, "Main"), rec(2, "Other"),
+                                           rec(3, "Broken", alternative_names=[3])], NOW)
+    except AttributeError:
+        pass
+    assert dump(conn) == before
+
+
+def test_stubs_are_explicit(conn):
+    upsert_igdb_game(conn, rec(2, "Halo Anniversary", version_parent=1), NOW)
+    stub = conn.execute("SELECT * FROM game WHERE igdb_id = 1").fetchone()
+    assert is_stub(stub) and is_stub(stub["name"]) and not is_stub("Halo")
+    assert stub["updated_at"].startswith("1970-01-01")
+    assert rows(conn, f"SELECT igdb_id FROM game WHERE {STUB_WHERE}") == [(1,)]
+    assert [c.name for c in candidates(conn)] == ["Halo Anniversary"]
+
+
+def test_nameless_record_stays_a_stub_and_never_blanks_a_real_game(conn):
+    upsert_igdb_game(conn, {"id": 5, "game_type": 0}, NOW)
+    assert rows(conn, "SELECT name, updated_at FROM game")[0][0] == ""
+    assert rows(conn, "SELECT COUNT(*) FROM alias") == [(0,)]
+    upsert_igdb_game(conn, rec(6, "Real"), NOW)
+    before = dump(conn)
+    upsert_igdb_game(conn, {"id": 6}, NOW)
+    assert dump(conn) == before
+
+
+def test_stub_igdb_ids_oldest_first(conn):
+    upsert_igdb_game(conn, rec(9, "Real", remasters=[30, 20]), NOW)
+    conn.execute("UPDATE game SET updated_at = '2000-01-01T00:00:00.000000Z' WHERE igdb_id = 20")
+    conn.execute("UPDATE game SET updated_at = '1999-01-01T00:00:00.000000Z' WHERE igdb_id = 30")
+    assert stub_igdb_ids(conn, 10) == [30, 20]
+    assert stub_igdb_ids(conn, 1) == [30]
+
+
+def test_release_year_utc(conn):
+    gid = upsert_igdb_game(conn, rec(1, "G", first_release_date=1356998400), NOW)  # 2013-01-01T00:00Z
+    assert rows(conn, "SELECT release_year FROM game WHERE id = ?", gid) == [(2013,)]
+
+
+def test_identical_upsert_gives_identical_rows(conn):
+    r = rec(1, "Halo", version_parent=2, alternative_names=[{"name": "Halo CE"}], remasters=[3],
+            first_release_date=1356998400)
+    upsert_igdb_game(conn, r, NOW)
+    first = dump(conn)
+    upsert_igdb_game(conn, r, NOW)
+    assert dump(conn) == first
+
+
+def test_local_ids_are_not_igdb_ids(conn):
+    provisional_game(conn, "xbox", "k", "Filler", NOW)
+    gid = upsert_igdb_game(conn, rec(500, "Far", version_parent=900), NOW)
+    assert gid != 500
+    other = conn.execute("SELECT id FROM game WHERE igdb_id = 900").fetchone()["id"]
+    assert same_identity(conn, gid) == {gid, other}
+    assert [c.game_id for c in candidates(conn, [gid])] == [gid]
+
+
+def test_version_parent_change_replaces_edition_of(conn):
+    upsert_igdb_game(conn, rec(2, "Ed", version_parent=1), NOW)
+    upsert_igdb_game(conn, rec(2, "Ed", version_parent=3), NOW)
+    assert _relations(conn) == [(2, "edition_of", 3)]
+
+
+def test_provisional_retitle_replaces_source_alias(conn):
+    a = provisional_game(conn, "xbox", "k", "Old Title", NOW)
+    provisional_game(conn, "xbox", "k", "New Title", NOW)
+    assert rows(conn, "SELECT alias_norm, kind FROM alias WHERE game_id = ?", a) == [("new title", "source")]
+
+
+def test_alias_clash_keeps_stronger_kind(conn):
+    gid = upsert_igdb_game(conn, rec(1, "Halo", alternative_names=[{"name": "HALO"}, {"name": "Ce"}],
+                                     game_localizations=[{"name": "ce"}]), NOW)
+    assert rows(conn, "SELECT alias_norm, kind FROM alias WHERE game_id = ? ORDER BY rowid", gid) == [
+        ("halo", "name"), ("ce", "alternative")]
+    conn.execute("INSERT INTO alias VALUES (?, 'zed', 'manual')", (gid,))
+    upsert_igdb_game(conn, rec(1, "Halo", game_localizations=[{"name": "Zed"}]), NOW)
+    assert ("zed", "localization") in rows(conn, "SELECT alias_norm, kind FROM alias WHERE game_id = ?", gid)
+    assert ("zed", "manual") not in rows(conn, "SELECT alias_norm, kind FROM alias WHERE game_id = ?", gid)
