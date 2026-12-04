@@ -84,7 +84,7 @@ Feed collector (`python -m gamelib.collect`):
 | `PUT /v1/entries/{id}/{key}/title` | admin | `{"title": "..."}`; an empty string clears the override |
 | `PUT /v1/entries/{id}/{key}/ignore` | admin | `{"ignored": true}` |
 | `GET /v1/match?title=&require=&kind=` | read | Is this title mine? See **Matching** |
-| `POST /v1/match` | read | `{"titles": [...], "aliases": {"<title>": [...]}, "require": [...], "kind": [...]}`: up to 200 titles and 200 extra spellings; `{"generated_at", "results": [...]}` in the order given |
+| `POST /v1/match` | read | `{"titles": [...], "aliases": {"<title>": [...]}, "require": [...], "kind": [...]}`: up to 50 titles and 50 extra spellings (each spelling takes ~0.1-0.2 s against ~2k held games: split longer lists into several requests); `{"generated_at", "results": [...]}` in the order given |
 | `GET /v1/games?q=&list=&status=&platform=&format=&kind=&limit=&offset=` | read | Games an active entry attaches to, by name: `{"total", "limit", "offset", "games": [{"id", "igdb_id", "name", "verdict", "in_library", "in_wishlist"}]}` |
 | `GET /v1/games/{id}` | read | One game: `game`, `verdict`, `in_library`, `in_wishlist`, `in_library_or_wishlist`, `owned`, `wishlisted`, `related`, `aliases`, `relations`; 404 for an unknown id, a stub or a provisional game no entry holds |
 | `GET /v1/review?source=&limit=&offset=` | read | The review list: `{"total", "limit", "offset", "entries": [{"source", "key", "title", "state", "method", "confidence", "rule", "candidates"}]}` |

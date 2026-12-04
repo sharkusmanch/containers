@@ -44,8 +44,10 @@ MATCH_QUERY_KEYS = {"title", "require", "kind"}
 MATCH_BODY_KEYS = {"titles", "aliases", "require", "kind"}
 GAMES_QUERY_KEYS = {"q", "list", "status", "platform", "format", "kind", "limit", "offset"}
 REVIEW_QUERY_KEYS = {"source", "limit", "offset"}
-MAX_MATCH_TITLES = 200
-MAX_MATCH_ALIASES = 200  # spellings added by `aliases`, over the whole batch
+# Each spelling costs ~0.1-0.2 s against a library of ~2k held games (difflib over the index), so a full batch
+# stays around 10 s, well inside the ingress's 60 s timeout.
+MAX_MATCH_TITLES = 50
+MAX_MATCH_ALIASES = 50  # spellings added by `aliases`, over the whole batch
 DEFAULT_PAGE, MAX_PAGE = 50, 500
 MAX_JSON_DEPTH = 32  # real payloads nest 4 deep; json and the content hash recurse per level
 _JSON_OUTSIDE = re.compile(r'["\[\]{}]')  # next quote or bracket outside a string

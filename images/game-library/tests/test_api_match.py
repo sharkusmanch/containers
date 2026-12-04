@@ -577,12 +577,21 @@ def test_batch_aliases_that_disagree_are_uncertain(client, path):
 
 
 @pytest.mark.parametrize("body", [
-    [], {"titles": []}, {"titles": "Halo"}, {"titles": [5]}, {"titles": [""]}, {"titles": ["x"] * 201},
+    [], {"titles": []}, {"titles": "Halo"}, {"titles": [5]}, {"titles": [""]}, {"titles": ["x"] * 51},
+    {"titles": ["x"], "aliases": {"x": ["y"] * 51}},
     {"titles": ["x"], "aliases": {"y": ["z"]}}, {"titles": ["x"], "aliases": {"x": "z"}},
     {"titles": ["x"], "aliases": {"x": [1]}}, {"titles": ["x"], "require": "xbox-ta"},
     {"titles": ["x"], "extra": 1}, {"titles": ["x"], "kind": ["app"]}, {"titles": ["x"], "kind": []}])
 def test_batch_bodies_that_are_refused(client, body):
     assert client.post("/v1/match", json=body, headers=R).status_code == 422
+
+
+def test_a_batch_takes_up_to_50_titles_and_50_spellings(client):
+    """I4: at ~0.1-0.2 s a spelling against a ~2k-game library, 50 keeps a batch well inside the ingress timeout."""
+    titles = [f"Title {i}" for i in range(50)]
+    r = client.post("/v1/match", json={"titles": titles, "aliases": {"Title 0": [f"Spelling {i}" for i in range(50)]}},
+                    headers=R)
+    assert r.status_code == 200 and len(r.json()["results"]) == 50
 
 
 def test_match_never_calls_igdb(path, app):
