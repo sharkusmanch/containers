@@ -855,6 +855,21 @@ def test_review_refusals(client, path):
     assert resolution(path, "xbox-ta", "r1")["pinned"] == 0
 
 
+def test_a_pin_to_another_entrys_local_game_is_refused(client, path):
+    """Minor (final review): another entry's provisional game is that entry's own title, not a game this entry
+    can be; pinning to it is 409. The entry's own provisional game is the keep_local decision."""
+    review_library(path)
+    theirs, own = provisional(path, "xbox-ta", "r2"), provisional(path, "xbox-ta", "r1")
+    r = post_review(client, "xbox-ta", "r1", {"game_id": theirs})
+    assert (r.status_code, r.json()["error"]) == (409, "not_this_entrys_local_game")
+    assert resolution(path, "xbox-ta", "r1")["pinned"] == 0
+    r = post_review(client, "xbox-ta", "r1", {"game_id": own})
+    assert r.json() == {"source": "xbox-ta", "key": "r1", "state": "local", "pinned": True,
+                        "game": {"id": own, "igdb_id": None, "name": "Halo"}}
+    load(path, xbox_ta=[ta("r1", "Halo Reach"), ta("r2", "Mystery Game"), ta("r3", "Ignored Thing"), ta("ok", "Fine")])
+    assert match(client, "Halo Reach").json()["game"]["id"] == own  # a pinned local entry follows its title
+
+
 def test_scopes_for_the_new_endpoints(client, path):
     review_library(path)
     for url in ("/v1/match?title=Halo", "/v1/games", "/v1/games/1", "/v1/review"):

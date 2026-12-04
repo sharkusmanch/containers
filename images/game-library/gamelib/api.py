@@ -508,6 +508,9 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
                 raise HTTPException(404, {"error": "unknown_game"}) from e
             except review.Untitled as e:
                 raise _invalid("the entry has no title to keep as a local game") from e
+            except review.OthersLocalGame as e:
+                raise HTTPException(409, {"error": "not_this_entrys_local_game",
+                                          "message": "that game is another entry's own title"}) from e
             except review.Ignored as e:
                 raise HTTPException(409, {"error": "entry_ignored",
                                           "message": "lift the entry's ignore override before deciding it"}) from e

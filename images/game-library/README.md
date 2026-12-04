@@ -159,7 +159,7 @@ had no fitting game) that nobody has decided yet. `POST /v1/review/{source}/{key
 
 | Body | Effect |
 |---|---|
-| `{"game_id": n}` | The entry is local game `n` (a real game: not a stub, not a provisional game no entry holds) |
+| `{"game_id": n}` | The entry is local game `n` (a real game: not a stub, not a provisional game no entry holds). Another entry's provisional game is 409 `not_this_entrys_local_game`; the entry's own is the same as `keep_local` |
 | `{"igdb_id": n}` | Fetches IGDB game `n` (and a bundle's contents), stores it, then as `game_id`. 502 when IGDB fails or has no named record (nothing is pinned); 503 without IGDB credentials |
 | `{"keep_local": true}` | The entry stays its own provisional game, state `local` (needs a title) |
 | `{"ignore": true}` | Sets the entry's ignore override, exactly as `PUT /v1/entries/{id}/{key}/ignore`, and nothing else; `/v1/titles`, readiness and answers leave it out |
