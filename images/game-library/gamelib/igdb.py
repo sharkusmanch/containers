@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
+import math
+import time
+from email.utils import parsedate_to_datetime
 import json
 import logging
 import re
@@ -17,7 +21,7 @@ from .timeutil import fmt_ts, parse_ts
 
 log = logging.getLogger("gamelib.igdb")
 
-Transport = Callable[[str, str, bytes, dict], "tuple[int, bytes]"]
+Transport = Callable[[str, str, bytes, dict[str, str]], "tuple[int, bytes, dict[str, str]]"]
 
 TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 API_URL = "https://api.igdb.com/v4/"
@@ -46,18 +50,18 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def urllib_transport(timeout: float = 20.0) -> Transport:
     opener = urllib.request.build_opener(_NoRedirect)
 
-    def send(method: str, url: str, body: bytes, headers: dict) -> tuple[int, bytes]:
+    def send(method: str, url: str, body: bytes, headers: dict[str, str]):
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            with opener.open(req, timeout=timeout) as r:
-                return r.status, r.read()
-        except urllib.error.HTTPError as e:
-            with e:
-                if e.code == 429:  # the Transport contract has no headers: carry Retry-After as the body
-                    return 429, (e.headers.get("Retry-After") or "").encode()
-                return e.code, e.read()
-        except (urllib.error.URLError, TimeoutError) as e:
-            raise OSError(type(e).__name__) from None
+            try:
+                with opener.open(req, timeout=timeout) as r:
+                    return r.status, r.read(), {k.lower(): v for k, v in r.headers.items()}
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.read(), {k.lower(): v for k, v in e.headers.items()}
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException) as e:
+            name = type(e).__name__
+        raise OSError(name)
 
     return send
 
@@ -66,19 +70,34 @@ def _quote(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _ascii_fragment(text: str) -> str | None:
-    """Longest run of plain ASCII in `text` when it has non-ASCII letters, else None."""
+def _ascii_fragments(text: str) -> list[str]:
+    """Plain-ASCII runs (3+ chars) of `text` when it has non-ASCII letters, else []."""
     if all(ord(c) < 128 or not unicodedata.category(c).startswith("L") for c in text):
-        return None
-    runs = re.findall(r"[\x20-\x7e]+", text)
-    best = max((r.strip() for r in runs), key=len, default="")
-    return best if len(best) >= 3 else None
+        return []
+    runs = (r.strip() for r in re.findall(r"[\x20-\x7e]+", text))
+    return [r for r in runs if len(r) >= 3]
+
+
+def _retry_after(value: str | None, now: datetime) -> float:
+    """Seconds from a Retry-After header (delta-seconds or HTTP-date): finite, > 0, at most 3600."""
+    if value:
+        try:
+            wait = float(value.strip())
+        except ValueError:
+            try:
+                wait = (parsedate_to_datetime(value) - now).total_seconds()
+            except (TypeError, ValueError, IndexError):
+                wait = 0.0
+        if math.isfinite(wait) and wait > 0:
+            return min(wait, 3600.0)
+    return 10.0
 
 
 class Igdb:
     def __init__(self, conn_factory, client_id: str, client_secret: str, transport: Transport,
                  clock: Callable[[], datetime], sleep: Callable[[float], None],
-                 min_interval: float = 0.5, cache_days: int = 30):
+                 min_interval: float = 0.5, cache_days: int = 30,
+                 monotonic: Callable[[], float] = time.monotonic):
         self._conn_factory = conn_factory
         self._client_id = client_id
         self._client_secret = client_secret
@@ -89,58 +108,61 @@ class Igdb:
         self._cache_ttl = timedelta(days=cache_days)
         self._token: str | None = None
         self._token_expires: datetime | None = None
-        self._last_request: datetime | None = None
+        self._monotonic = monotonic
+        self._last_request: float | None = None
 
     def __repr__(self) -> str:
         return "Igdb()"
 
     # -- plumbing -----------------------------------------------------------------------------
-    def _fail(self, what: str, status: int | None, data: bytes = b"") -> IgdbError:
+    def _fail(self, what: str, status: int | None, headers: dict[str, str] | None = None) -> IgdbError:
         if status == 429:
-            try:
-                wait = float(data.decode().strip())
-            except ValueError:
-                wait = 10.0
-            return IgdbError(f"IGDB rate limited ({what})", wait if wait > 0 else 10.0)
-        if status is None or status >= 500:
+            wait = _retry_after((headers or {}).get("retry-after"), self._clock())
+            return IgdbError(f"IGDB rate limited ({what})", wait)
+        if status is None:
+            return IgdbError(f"IGDB unreachable or truncated response ({what})", 60)
+        if status >= 500:
             return IgdbError(f"IGDB unavailable ({what}, status {status})", 60)
         log.error("IGDB %s answered %s", what, status)
         return IgdbError(f"IGDB rejected {what} with status {status}", 3600)
 
-    def _send(self, method: str, url: str, body: bytes, headers: dict, what: str) -> bytes:
+    def _send(self, method: str, url: str, body: bytes, headers: dict[str, str]):
+        """(status, body, headers), or None when the transport could not complete."""
         try:
-            status, data = self._transport(method, url, body, headers)
+            return self._transport(method, url, body, headers)
         except OSError:
-            raise self._fail(what, None) from None
-        if status == 200:
-            return data
-        raise _Status(status, data)
+            return None
 
     def _get_token(self, now: datetime) -> str:
         if self._token and self._token_expires and now < self._token_expires:
             return self._token
         form = urllib.parse.urlencode({"client_id": self._client_id, "client_secret": self._client_secret,
                                        "grant_type": "client_credentials"}).encode()
+        what = "token request"
+        resp = self._send("POST", TOKEN_URL, form, {"Content-Type": "application/x-www-form-urlencoded"})
+        if resp is None:
+            raise self._fail(what, None)
+        status, data, hdrs = resp
+        if status != 200:
+            raise self._fail(what, status, hdrs)
+        token = ttl = None
         try:
-            data = self._send("POST", TOKEN_URL, form,
-                              {"Content-Type": "application/x-www-form-urlencoded"}, "token request")
             payload = json.loads(data)
             token, ttl = payload["access_token"], float(payload.get("expires_in", 3600))
-        except _Status as e:
-            raise self._fail("token request", e.status, e.data) from None
-        except (ValueError, KeyError, TypeError):
-            raise IgdbError("IGDB token response unreadable", 60) from None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+        if token is None:
+            raise IgdbError("IGDB token response unreadable", 60)
         self._token = token
         self._token_expires = now + timedelta(seconds=max(ttl - 60, 0))
         return token
 
     def _throttle(self) -> None:
         if self._last_request is not None:
-            elapsed = (self._clock() - self._last_request).total_seconds()
-            wait = self._min_interval - elapsed
+            wait = self._min_interval - (self._monotonic() - self._last_request)
             if wait > 0:
-                self._sleep(min(wait, self._min_interval))  # clamp if the clock stepped backwards
-        self._last_request = self._clock()
+                self._sleep(min(wait, self._min_interval))
+        self._last_request = self._monotonic()
 
     def _fetch(self, endpoint: str, body: str) -> str:
         what = f"/{endpoint}"
@@ -149,14 +171,16 @@ class Igdb:
             self._throttle()
             headers = {"Client-ID": self._client_id, "Authorization": f"Bearer {token}",
                        "Accept": "application/json", "Content-Type": "text/plain"}
-            try:
-                data = self._send("POST", API_URL + endpoint, body.encode(), headers, what)
-                return data.decode("utf-8")
-            except _Status as e:
-                if e.status == 401 and attempt == 0:
-                    self._token = None
-                    continue
-                raise self._fail(what, e.status, e.data) from None
+            resp = self._send("POST", API_URL + endpoint, body.encode(), headers)
+            if resp is None:
+                raise self._fail(what, None)
+            status, data, hdrs = resp
+            if status == 200:
+                return data.decode("utf-8", "replace")
+            if status == 401 and attempt == 0:
+                self._token = None
+                continue
+            raise self._fail(what, status, hdrs)
         raise AssertionError("unreachable")
 
     # -- public -------------------------------------------------------------------------------
@@ -165,8 +189,10 @@ class Igdb:
         now = self._clock()
         conn = self._conn_factory()
         try:
-            row = conn.execute("SELECT body, fetched_at FROM igdb_cache WHERE request_hash=?",
-                               (key,)).fetchone()
+            cur = conn.execute("SELECT body, fetched_at FROM igdb_cache WHERE request_hash=?", (key,))
+            row = cur.fetchone()
+            cur.fetchall()
+            cur.close()
             if row is not None:
                 try:
                     if now - parse_ts(row["fetched_at"]) < self._cache_ttl:
@@ -187,13 +213,14 @@ class Igdb:
             conn.close()
 
     def by_external(self, source_ids: tuple[int, ...], uids: list[str]) -> dict[str, int]:
+        if not source_ids or not uids:
+            return {}
         sources = ",".join(str(int(s)) for s in source_ids)
         out: dict[str, int] = {}
         for i in range(0, len(uids), _BATCH):
-            chunk = uids[i:i + _BATCH]
-            listing = ",".join(_quote(u) for u in chunk)
+            listing = ",".join(_quote(u) for u in uids[i:i + _BATCH])
             body = (f"fields game,uid,external_game_source; where uid = ({listing}) & "
-                    f"external_game_source = ({sources}); limit 500;")
+                    f"external_game_source = ({sources}); sort id asc; limit 500;")
             for r in self.query("external_games", body):
                 game = r.get("game")
                 if isinstance(game, int) and r.get("uid") is not None:
@@ -214,16 +241,11 @@ class Igdb:
         types = ",".join(str(t) for t in SEARCH_TYPES)
         found = self.query("games", f"search {_quote(text)}; fields {GAME_FIELDS}; "
                                     f"where game_type = ({types}); limit {int(limit)};")
-        fragment = _ascii_fragment(text)
-        if fragment:
-            more = self.query("games", f"fields {GAME_FIELDS}; where name ~ *{_quote(fragment)}* & "
+        fragments = _ascii_fragments(text)
+        if fragments:
+            match = " & ".join(f"name ~ *{_quote(f)}*" for f in fragments)
+            more = self.query("games", f"fields {GAME_FIELDS}; where {match} & "
                                        f"game_type = ({types}); limit {int(limit)};")
             seen = {g.get("id") for g in found}
             found = found + [g for g in more if g.get("id") not in seen]
         return found
-
-
-class _Status(Exception):
-    def __init__(self, status: int, data: bytes):
-        self.status = status
-        self.data = data

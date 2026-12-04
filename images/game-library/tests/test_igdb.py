@@ -4,8 +4,12 @@ from datetime import timedelta
 
 import pytest
 
-from gamelib.db import connect
-from gamelib.igdb import Igdb, IgdbError, SEARCH_TYPES, GAME_FIELDS
+import threading
+from email.utils import format_datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from gamelib.db import connect, migrate
+from gamelib.igdb import Igdb, IgdbError, SEARCH_TYPES, GAME_FIELDS, urllib_transport
 
 SECRET = "s3cret-value-xyz"
 TOKEN = "tok-abc-123"
@@ -15,16 +19,22 @@ class Clock:
     def __init__(self, now):
         self.now = now
         self.sleeps = []
+        self.mono = 1000.0
 
     def __call__(self):
         return self.now
 
+    def monotonic(self):
+        return self.mono
+
     def sleep(self, s):
         self.sleeps.append(s)
-        self.now += timedelta(seconds=s)
+        self.advance(seconds=s)
 
     def advance(self, **kw):
-        self.now += timedelta(**kw)
+        d = timedelta(**kw)
+        self.now += d
+        self.mono += d.total_seconds()
 
 
 class Transport:
@@ -40,10 +50,10 @@ class Transport:
             r = queue.pop(0)
             if isinstance(r, Exception):
                 raise r
-            return r
+            return (*r, {})[:3] if len(r) == 2 else r
         if "twitch" in url:
-            return 200, json.dumps({"access_token": TOKEN, "expires_in": 3600}).encode()
-        return 200, b"[]"
+            return 200, json.dumps({"access_token": TOKEN, "expires_in": 3600}).encode(), {}
+        return 200, b"[]", {}
 
     def api_calls(self):
         return [c for c in self.calls if "igdb.com" in c[1]]
@@ -53,15 +63,19 @@ class Transport:
 
 
 @pytest.fixture
-def rig(tmp_path, conn, T):
-    path = str(tmp_path / "t.sqlite")  # same file the conn fixture migrated
+def rig(tmp_path, T):
+    path = str(tmp_path / "igdb.sqlite")
 
     def factory():
         return connect(path)
 
+    c0 = factory()
+    migrate(c0)
+    c0.close()
+
     clock = Clock(T("2026-12-04T00:00:00Z"))
     tr = Transport()
-    client = Igdb(factory, "cid", SECRET, tr, clock, clock.sleep)
+    client = Igdb(factory, "cid", SECRET, tr, clock, clock.sleep, monotonic=clock.monotonic)
     return client, tr, clock
 
 
@@ -149,20 +163,30 @@ def test_errors_are_not_cached(rig):
     assert c.query("games", "q;") == []
 
 
-def test_429_retry_after(rig):
-    c, tr, _ = rig
-    tr.api = [(429, b"7")]
+def _retry(rig, value):
+    c, tr, clock = rig
+    tr.api = [(429, b"", {} if value is None else {"retry-after": value})]
     with pytest.raises(IgdbError) as e:
         c.query("games", "q;")
-    assert e.value.retry_after == 7
+    return e.value.retry_after
 
 
-def test_429_default_retry_after(rig):
-    c, tr, _ = rig
-    tr.api = [(429, b"")]
-    with pytest.raises(IgdbError) as e:
-        c.query("games", "q;")
-    assert e.value.retry_after == 10
+def test_429_retry_after_seconds(rig):
+    assert _retry(rig, "7") == 7
+
+
+def test_429_retry_after_http_date(rig):
+    now = rig[2].now
+    assert _retry(rig, format_datetime(now + timedelta(seconds=42), usegmt=True)) == 42
+
+
+@pytest.mark.parametrize("value", ["inf", "nan", "abc", None, "0", "-5", ""])
+def test_429_retry_after_unusable_is_10(rig, value):
+    assert _retry(rig, value) == 10
+
+
+def test_429_retry_after_capped(rig):
+    assert _retry(rig, "999999") == 3600
 
 
 @pytest.mark.parametrize("answer", [(503, b""), (500, b"x"), OSError("boom")])
@@ -180,6 +204,25 @@ def test_unreachable_token_endpoint_waits_60(rig):
     with pytest.raises(IgdbError) as e:
         c.query("games", "q;")
     assert e.value.retry_after == 60
+    assert e.value.__context__ is None and e.value.__cause__ is None
+
+
+def test_unreadable_token_response_has_no_context(rig):
+    c, tr, _ = rig
+    tr.token = [(200, TOKEN.encode())]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.retry_after == 60
+    assert e.value.__context__ is None and e.value.__cause__ is None
+    assert TOKEN not in str(e.value)
+
+
+def test_transport_error_has_no_context(rig):
+    c, tr, _ = rig
+    tr.api = [OSError(SECRET)]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.__context__ is None and e.value.__cause__ is None
 
 
 def test_other_4xx_waits_an_hour_and_logs_endpoint_only(rig, caplog):
@@ -218,18 +261,31 @@ def test_by_external_exact_body_and_mapping(rig):
     assert tr.api_calls()[0][1] == "https://api.igdb.com/v4/external_games"
     assert tr.api_calls()[0][2].decode() == (
         'fields game,uid,external_game_source; where uid = ("abc","def","ghi") & '
-        'external_game_source = (11,54); limit 500;')
+        'external_game_source = (11,54); sort id asc; limit 500;')
 
 
-def test_by_external_batches_of_100(rig):
+def test_by_external_batches_of_100_and_merges(rig):
     c, tr, _ = rig
-    c.by_external((1,), [str(i) for i in range(250)])
-    assert len(tr.api_calls()) == 3
+    uids = [str(i) for i in range(250)]
+    tr.api = [(200, json.dumps([{"game": 1000 + i, "uid": str(i)} for i in rng]).encode())
+              for rng in (range(0, 100), range(100, 200), range(200, 250))]
+    out = c.by_external((1,), uids)
+    bodies = [x[2].decode() for x in tr.api_calls()]
+    assert [b.count('"') // 2 for b in bodies] == [100, 100, 50]
+    assert '"99"' in bodies[0] and '"100"' in bodies[1] and '"249"' in bodies[2]
+    assert out == {str(i): 1000 + i for i in range(250)}
+
+
+def test_by_external_first_row_wins(rig):
+    c, tr, _ = rig
+    tr.api = [(200, b'[{"game": 1, "uid": "a"}, {"game": 2, "uid": "a"}]')]
+    assert c.by_external((1,), ["a"]) == {"a": 1}
 
 
 def test_by_external_empty_makes_no_request(rig):
     c, tr, _ = rig
     assert c.by_external((1,), []) == {}
+    assert c.by_external((), ["a"]) == {}
     assert tr.calls == []
 
 
@@ -257,7 +313,9 @@ def test_search_diacritics_adds_tilde_query_and_merges(rig):
     bodies = [x[2].decode() for x in tr.api_calls()]
     assert len(bodies) == 2
     assert bodies[0].startswith('search "Pokémon Red";')
-    assert 'where name ~ *"mon Red"* &' in bodies[1]
+    assert 'where name ~ *"Pok"* & name ~ *"mon Red"* &' in bodies[1]
+    c.search("Sniper Élite 4")
+    assert 'where name ~ *"Sniper"* & name ~ *"lite 4"* & game_type' in tr.api_calls()[3][2].decode()
     assert [g["id"] for g in out] == [1, 2]
 
 
@@ -265,3 +323,76 @@ def test_search_escapes_quotes(rig):
     c, tr, _ = rig
     c.search('The "Best" \\ game')
     assert tr.api_calls()[0][2].decode().startswith('search "The \\"Best\\" \\\\ game";')
+
+
+def test_search_non_ascii_without_usable_run_skips_fallback(rig):
+    c, tr, _ = rig
+    c.search("Éé")
+    assert len(tr.api_calls()) == 1
+
+
+# -- urllib_transport against a local server ---------------------------------------------------
+class _H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/ok")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/limited":
+            self.send_response(429)
+            self.send_header("Retry-After", "7")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/truncated":
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.write(b"abc")
+            self.wfile.flush()
+            self.close_connection = True
+        else:
+            self.send_response(200)
+            self.send_header("X-Thing", "yes")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"[]")
+
+
+@pytest.fixture
+def server():
+    srv = HTTPServer(("127.0.0.1", 0), _H)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_transport_success_lowercases_headers(server):
+    status, body, hdrs = urllib_transport(5)("POST", server + "/ok", b"x", {})
+    assert (status, body, hdrs["x-thing"]) == (200, b"[]", "yes")
+
+
+def test_transport_does_not_follow_redirects(server):
+    status, _body, hdrs = urllib_transport(5)("POST", server + "/redirect", b"x", {})
+    assert status == 302 and hdrs["location"] == "/ok"
+
+
+def test_transport_429_carries_retry_after_header(server):
+    status, _body, hdrs = urllib_transport(5)("POST", server + "/limited", b"x", {})
+    assert status == 429 and hdrs["retry-after"] == "7"
+
+
+def test_transport_truncated_body_raises_oserror(server):
+    with pytest.raises(OSError):
+        urllib_transport(5)("POST", server + "/truncated", b"x", {})
+
+
+def test_transport_connection_refused_raises_oserror():
+    with pytest.raises(OSError):
+        urllib_transport(2)("POST", "http://127.0.0.1:1/", b"x", {})
