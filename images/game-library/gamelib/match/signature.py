@@ -29,6 +29,15 @@ How a title is read:
   A single-letter roman (i, v, x) only counts as the last word of a segment ("I Am Setsuna",
   "Batman v Superman"). A number next to another number ("1 + 2", "I & II", "358/2", "X/X-2") is
   part of a name and stays in the base.
+- `numeral` is the sequel number's canonical written form: the value in arabic digits ("3" for
+  "3" and "III"), except a single-letter roman, which keeps its letter ("i", "v", "x"); None when
+  there is no number. A single letter is often a name rather than a count ("Mega Man X" is not
+  "Mega Man 10"), so it equals only the same letter.
+
+`same_number(a, b)`: whether two signatures' sequel numbers agree. True when neither has one, or
+both have the same value and neither or both are a single-letter roman of it: "Dark Souls 2" ==
+"Dark Souls II", "Kingdom Hearts III" == "Kingdom Hearts 3", "Final Fantasy X" == "Final Fantasy X";
+but "Final Fantasy X" != "Final Fantasy 10" and "Rocky V" != "Rocky 5". Signature equality agrees.
 
 Canonical forms in `markers`:
     remaster       remaster, remastered, deluxe remaster(ed)
@@ -64,6 +73,7 @@ class Signature:
     year: int | None
     markers: frozenset[str]
     ambiguous: frozenset[str]
+    numeral: str | None  # the number's written form: arabic digits, or a single-letter roman's letter
 
 
 # ---------------------------------------------------------------- vocabulary
@@ -204,18 +214,21 @@ def _next_to_a_number(seg: list[_Word], i: int) -> bool:
             or (word(i + 1) == "and" and _numeric(seg, i + 2)))
 
 
-def _value(seg: list[_Word], i: int, single_roman: bool) -> int | None:
+def _value(seg: list[_Word], i: int, single_roman: bool) -> tuple[int, str] | None:
+    """(value, numeral) of the word at `i` when it can be the sequel number."""
     w = seg[i]
     if w.fixed or _next_to_a_number(seg, i):
         return None
     if _ARABIC.fullmatch(w.text):
-        return int(w.text)
-    if w.text in _ROMAN and (single_roman or w.text not in _SINGLE_ROMAN):
-        return _ROMAN[w.text]
+        return int(w.text), w.text
+    if w.text in _SINGLE_ROMAN:
+        return (_ROMAN[w.text], w.text) if single_roman else None
+    if w.text in _ROMAN:
+        return _ROMAN[w.text], str(_ROMAN[w.text])
     return None
 
 
-def _take_number(segs: list[list[_Word]]) -> int | None:
+def _take_number(segs: list[list[_Word]]) -> tuple[int, str] | tuple[None, None]:
     for seg in segs:  # the end of a segment
         if (v := _value(seg, len(seg) - 1, single_roman=True)) is not None:
             del seg[-1]
@@ -225,7 +238,7 @@ def _take_number(segs: list[list[_Word]]) -> int | None:
             if (v := _value(seg, i, single_roman=False)) is not None:
                 del seg[i]
                 return v
-    return None
+    return None, None
 
 
 def signature(title: str) -> Signature:
@@ -233,10 +246,15 @@ def signature(title: str) -> Signature:
     year = _take_year(segs)
     found: dict[str, set[str]] = {"markers": set(), "ambiguous": set()}
     segs = [s for s in (_peel(seg, found) for seg in segs) if s]
-    number = _take_number(segs)
+    number, numeral = _take_number(segs)
     base = " ".join(w.text for seg in segs for w in seg)
-    return Signature(base=base, number=number, year=year,
-                     markers=frozenset(found["markers"]), ambiguous=frozenset(found["ambiguous"]))
+    return Signature(base=base, number=number, year=year, markers=frozenset(found["markers"]),
+                     ambiguous=frozenset(found["ambiguous"]), numeral=numeral)
+
+
+def same_number(a: Signature, b: Signature) -> bool:
+    """Whether the sequel numbers agree: the same value, and a single-letter roman only with itself."""
+    return a.number == b.number and a.numeral == b.numeral
 
 
 def initials(base: str, n: int) -> str:

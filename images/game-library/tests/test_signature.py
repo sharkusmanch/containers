@@ -1,13 +1,15 @@
 import pytest
 
-from gamelib.match.signature import Signature, initials, signature
+from gamelib.match.signature import Signature, initials, same_number, signature
 
 E = frozenset()
 
 
-def S(base, number=None, year=None, markers=(), ambiguous=()):
+def S(base, number=None, year=None, markers=(), ambiguous=(), numeral=None):
+    if numeral is None and number is not None:
+        numeral = str(number)
     return Signature(base=base, number=number, year=year, markers=frozenset(markers),
-                     ambiguous=frozenset(ambiguous))
+                     ambiguous=frozenset(ambiguous), numeral=numeral)
 
 
 @pytest.mark.parametrize("title, want", [
@@ -47,9 +49,9 @@ def S(base, number=None, year=None, markers=(), ambiguous=()):
     # single-letter romans count only at the end of the base or before a separator
     ("I Am Setsuna", S("i am setsuna")),
     ("Batman v Superman", S("batman v superman")),
-    ("Grand Theft Auto V", S("grand theft auto", 5)),
-    ("Grand Theft Auto V: Premium Edition", S("grand theft auto", 5)),
-    ("Star Wars Episode I: The Phantom Menace", S("star wars episode the phantom menace", 1)),
+    ("Grand Theft Auto V", S("grand theft auto", 5, numeral="v")),
+    ("Grand Theft Auto V: Premium Edition", S("grand theft auto", 5, numeral="v")),
+    ("Star Wars Episode I: The Phantom Menace", S("star wars episode the phantom menace", 1, numeral="i")),
     ("Mega Man X Legacy Collection", S("mega man x legacy collection")),
     # multi-letter romans and arabic numbers count mid-title too (Store titles drop the colon)
     ("Assassin's Creed IV Black Flag", S("assassins creed black flag", 4)),
@@ -79,7 +81,7 @@ def S(base, number=None, year=None, markers=(), ambiguous=()):
     ("Example Saga Game of the Year Edition", S("example saga", ambiguous={"goty"})),
     ("Example Saga GOTY Edition", S("example saga", ambiguous={"goty"})),
     ("Mass Effect Legendary Edition", S("mass effect", ambiguous={"legendary"})),
-    ("The Elder Scrolls V: Skyrim Special Edition", S("the elder scrolls skyrim", 5, ambiguous={"special"})),
+    ("The Elder Scrolls V: Skyrim Special Edition", S("the elder scrolls skyrim", 5, ambiguous={"special"}, numeral="v")),
     ("Persona 5 Royal", S("persona", 5, ambiguous={"royal"})),
     ("Grand Theft Auto IV: The Complete Edition", S("grand theft auto", 4, ambiguous={"complete"})),
     # plain tiers are dropped only before "edition"/"bundle"; a bare tier word is part of the name
@@ -120,7 +122,6 @@ def test_signature(title, want):
     ("Dark Souls III", "Dark Souls 3"),
     ("Pokémon Red", "Pokemon Red"),
     ("Track Master 7 Deluxe Edition", "Track Master 7"),
-    ("Final Fantasy X", "Final Fantasy 10"),
     ("Assassin’s Creed® IV: Black Flag™", "Assassin's Creed IV Black Flag"),
     ("Example Saga Remastered", "Example Saga Remaster"),
 ])
@@ -130,6 +131,8 @@ def test_same_signature(a, b):
 
 @pytest.mark.parametrize("a, b", [
     ("Dark Souls II", "Dark Souls III"),
+    ("Final Fantasy X", "Final Fantasy 10"),
+    ("Mega Man X", "Mega Man 10"),
     ("Final Fantasy VII", "Final Fantasy VIII"),
     ("Track Master 7 Ultimate Edition", "Track Master 7"),
     ("Space Hall (2008)", "Space Hall"),
@@ -139,6 +142,30 @@ def test_same_signature(a, b):
 ])
 def test_different_signature(a, b):
     assert signature(a) != signature(b)
+
+
+@pytest.mark.parametrize("a, b, want", [
+    ("Mega Man X", "Mega Man 10", False),
+    ("Final Fantasy X", "Final Fantasy X", True),
+    ("Final Fantasy X", "Final Fantasy 10", False),
+    ("Dark Souls 2", "Dark Souls II", True),
+    ("Kingdom Hearts III", "Kingdom Hearts 3", True),
+    ("Rocky V", "Rocky 5", False),
+    ("Final Fantasy VII", "Final Fantasy VIII", False),
+    ("Sea of Thieves", "Sea of Thieves", True),
+    ("Dark Souls", "Dark Souls III", False),
+])
+def test_same_number(a, b, want):
+    assert same_number(signature(a), signature(b)) is want
+    assert same_number(signature(b), signature(a)) is want
+
+
+def test_a_single_letter_roman_keeps_its_written_form():
+    assert signature("Mega Man X").numeral == "x"
+    assert signature("Mega Man 10").numeral == "10"
+    assert signature("Dark Souls III").numeral == signature("Dark Souls 3").numeral == "3"
+    assert signature("Sea of Thieves").numeral is None
+    assert signature("Mega Man X") != signature("Mega Man 10")
 
 
 def test_signature_is_frozen_and_hashable():
