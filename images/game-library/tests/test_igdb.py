@@ -325,6 +325,17 @@ def test_search_escapes_quotes(rig):
     assert tr.api_calls()[0][2].decode().startswith('search "The \\"Best\\" \\\\ game";')
 
 
+def test_search_sends_typographic_quotes_as_ascii_and_drops_trademark_signs(rig):
+    """Task 9, real data: IGDB's search finds nothing for TA's "Assassin’s Creed® IV: Black Flag"."""
+    c, tr, _ = rig
+    c.search("Assassin’s Creed® IV: Black Flag")
+    c.search("“Fuzzy” Game™ ©")
+    bodies = [x[2].decode() for x in tr.api_calls()]
+    assert len(bodies) == 2  # nothing non-ASCII is left, so no fallback query
+    assert bodies[0].startswith('search "Assassin\'s Creed IV: Black Flag"; fields ')
+    assert bodies[1].startswith('search "\\"Fuzzy\\" Game"; fields ')
+
+
 def test_search_non_ascii_without_usable_run_skips_fallback(rig):
     c, tr, _ = rig
     c.search("Éé")
@@ -419,7 +430,7 @@ def test_unreadable_json_has_no_context(rig):
     assert e.value.__context__ is None and e.value.__cause__ is None
 
 
-@pytest.mark.parametrize("ttl", ["Infinity", "NaN", "-5", "0", "1e12"])
+@pytest.mark.parametrize("ttl", ["Infinity", "NaN", "-5", "0"])
 def test_bad_expires_in_is_a_bad_token_response(rig, ttl):
     c, tr, _ = rig
     tr.token = [(200, f'{{"access_token": "{TOKEN}", "expires_in": {ttl}}}'.encode())]
@@ -428,6 +439,21 @@ def test_bad_expires_in_is_a_bad_token_response(rig, ttl):
     assert e.value.retry_after == 60
     assert e.value.__context__ is None and e.value.__cause__ is None
     assert TOKEN not in str(e.value)
+
+
+@pytest.mark.parametrize("ttl", ["5515921", "1e12"])
+def test_a_long_expires_in_is_capped_not_refused(rig, ttl):
+    """Twitch answers about 55 to 65 days (Task 9 saw 4780651 to 5593727 s); anything longer than 60 days is
+    used for 60 days, minus the usual minute, then refreshed."""
+    c, tr, clock = rig
+    tr.token = [(200, f'{{"access_token": "{TOKEN}", "expires_in": {ttl}}}'.encode())]
+    c.query("games", "a;")
+    clock.advance(seconds=86400 * 60 - 61)
+    c.query("games", "b;")
+    assert len(tr.token_calls()) == 1
+    clock.advance(seconds=2)
+    c.query("games", "c;")
+    assert len(tr.token_calls()) == 2
 
 
 # -- ruling I11: an error is transient (stop and wait) unless IGDB rejected the query itself -------

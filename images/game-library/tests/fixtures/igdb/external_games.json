@@ -1,0 +1,86 @@
+[
+ {
+  "endpoint": "external_games",
+  "body": "fields game,uid,external_game_source; where uid = (\"242050\") & external_game_source = (1); sort id asc; limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 12567,
+    "game": 1970,
+    "uid": "242050",
+    "external_game_source": 1
+   }
+  ]
+ },
+ {
+  "endpoint": "external_games",
+  "body": "fields game,uid,external_game_source; where uid = (\"9N5JX0CG1SVC\") & external_game_source = (11,54); sort id asc; limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 2082308,
+    "game": 121828,
+    "uid": "9N5JX0CG1SVC",
+    "external_game_source": 11
+   }
+  ]
+ },
+ {
+  "endpoint": "external_games",
+  "body": "fields game,uid,external_game_source; where uid = (\"9N5KX36SQJ9Q\") & external_game_source = (11,54); sort id asc; limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 2179493,
+    "game": 164846,
+    "uid": "9N5KX36SQJ9Q",
+    "external_game_source": 11
+   }
+  ]
+ },
+ {
+  "endpoint": "external_games",
+  "body": "fields game,uid,external_game_source; where uid = (\"9PMWVQCJV04Q\") & external_game_source = (11,54); sort id asc; limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 2867411,
+    "game": 135565,
+    "uid": "9PMWVQCJV04Q",
+    "external_game_source": 11
+   }
+  ]
+ },
+ {
+  "endpoint": "external_games",
+  "body": "fields game,uid,external_game_source; where uid = (\"BRKMHZX1RCF2\") & external_game_source = (11,54); sort id asc; limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 210298,
+    "game": 1970,
+    "uid": "BRKMHZX1RCF2",
+    "external_game_source": 11
+   },
+   {
+    "id": 3132535,
+    "game": 1970,
+    "uid": "BRKMHZX1RCF2",
+    "external_game_source": 54
+   }
+  ]
+ },
+ {
+  "endpoint": "external_games",
+  "body": "fields game,uid,external_game_source; where uid = (\"C0W6P6N2Q4QF\") & external_game_source = (11,54); sort id asc; limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 212318,
+    "game": 20744,
+    "uid": "C0W6P6N2Q4QF",
+    "external_game_source": 11
+   }
+  ]
+ }
+]

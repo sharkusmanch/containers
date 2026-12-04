@@ -1,0 +1,1586 @@
+[
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where bundles = (119402); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 1942,
+    "alternative_names": [
+     {
+      "id": 173745,
+      "comment": "Alternative title",
+      "name": "Witcher III"
+     },
+     {
+      "id": 2427,
+      "comment": "Russian Title",
+      "name": "Ведьмак 3: Дикая охота"
+     },
+     {
+      "id": 2495,
+      "comment": "Polish title",
+      "name": "Wiedźmin 3: Dziki Gon"
+     },
+     {
+      "id": 71879,
+      "comment": "Chinese title - simplified",
+      "name": "巫师3：狂猎"
+     },
+     {
+      "id": 51941,
+      "comment": "Alternative spelling",
+      "name": "The Witcher III: Wild Hunt"
+     },
+     {
+      "id": 74560,
+      "comment": "Alternative title",
+      "name": "Witcher 3"
+     },
+     {
+      "id": 74561,
+      "comment": "Acronym",
+      "name": "TW3"
+     },
+     {
+      "id": 121895,
+      "comment": "Chinese title - traditional",
+      "name": "巫師3：狂獵"
+     },
+     {
+      "id": 179756,
+      "comment": "Windows Executable",
+      "name": "redprelauncher.exe"
+     },
+     {
+      "id": 256031,
+      "comment": "Czech title",
+      "name": "Zaklínač 3: Divoký hon"
+     },
+     {
+      "id": 276816,
+      "comment": "Alternative title",
+      "name": "Вещерът 3 - Дивият лов"
+     },
+     {
+      "id": 282455,
+      "comment": "Japanese title - stylized",
+      "name": "ウィッチャー３　ワイルドハント"
+     },
+     {
+      "id": 276919,
+      "comment": "Alternative title",
+      "name": "Вещерът 3: Дивият лов"
+     }
+    ],
+    "bundles": [
+     22439,
+     119402,
+     141472
+    ],
+    "first_release_date": 1431993600,
+    "name": "The Witcher 3: Wild Hunt",
+    "slug": "the-witcher-3-wild-hunt",
+    "remasters": [
+     415005
+    ],
+    "game_localizations": [
+     {
+      "id": 181,
+      "name": "ウィッチャー3 ワイルドハント"
+     },
+     {
+      "id": 182,
+      "name": "더 위쳐 3: 와일드 헌트"
+     },
+     {
+      "id": 48892
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 170450,
+    "bundles": [
+     22439,
+     119402
+    ],
+    "first_release_date": 1433808000,
+    "name": "The Witcher 3: Wild Hunt - New Quest 'Fool's Gold'",
+    "parent_game": 1942,
+    "slug": "the-witcher-3-wild-hunt-new-quest-fools-gold",
+    "game_type": 1
+   },
+   {
+    "id": 157580,
+    "bundles": [
+     22439,
+     119402
+    ],
+    "first_release_date": 1435017600,
+    "name": "The Witcher 3: Wild Hunt - New Quest 'Contract: Skellige's Most Wanted'",
+    "parent_game": 1942,
+    "slug": "the-witcher-3-wild-hunt-new-quest-contract-skelliges-most-wanted",
+    "game_type": 1
+   },
+   {
+    "id": 12503,
+    "alternative_names": [
+     {
+      "id": 49557,
+      "comment": "Russian title",
+      "name": "Ведьмак 3: Дикая Охота - Каменные сердца"
+     },
+     {
+      "id": 8058,
+      "comment": "Polish title",
+      "name": "Wiedźmin 3: Dziki Gon - Serca z kamienia"
+     }
+    ],
+    "bundles": [
+     22439,
+     119402
+    ],
+    "first_release_date": 1444608000,
+    "name": "The Witcher 3: Wild Hunt - Hearts of Stone",
+    "parent_game": 1942,
+    "slug": "the-witcher-3-wild-hunt-hearts-of-stone",
+    "game_localizations": [
+     {
+      "id": 25247,
+      "name": "더 위쳐 3: 와일드 헌트 - 하츠 오브 스톤"
+     },
+     {
+      "id": 27964,
+      "name": "ウィッチャー 3: ワイルドハント - 無情なる心"
+     }
+    ],
+    "game_type": 2
+   },
+   {
+    "id": 13166,
+    "alternative_names": [
+     {
+      "id": 49556,
+      "comment": "Russian title",
+      "name": "Ведьмак 3: Дикая Охота - Кровь и Вино"
+     },
+     {
+      "id": 8059,
+      "comment": "Polish title",
+      "name": "Wiedźmin 3: Dziki Gon - Krew i wino"
+     }
+    ],
+    "bundles": [
+     22439,
+     119402
+    ],
+    "first_release_date": 1464566400,
+    "name": "The Witcher 3: Wild Hunt - Blood and Wine",
+    "parent_game": 1942,
+    "slug": "the-witcher-3-wild-hunt-blood-and-wine",
+    "game_localizations": [
+     {
+      "id": 25112,
+      "name": "더 위쳐3: 와일드 헌트 블러드 앤드 와인"
+     },
+     {
+      "id": 28116,
+      "name": "ウィッチャー3: ワイルドハント - 血塗られた美酒"
+     }
+    ],
+    "game_type": 2
+   },
+   {
+    "id": 170449,
+    "bundles": [
+     22439,
+     119402
+    ],
+    "first_release_date": 1435622400,
+    "name": "The Witcher 3: Wild Hunt - New Quest 'Where the Cat and Wolf Play...'",
+    "parent_game": 1942,
+    "slug": "the-witcher-3-wild-hunt-new-quest-where-the-cat-and-wolf-play-dot-dot-dot",
+    "game_type": 1
+   },
+   {
+    "id": 170451,
+    "bundles": [
+     22439,
+     119402
+    ],
+    "first_release_date": 1432598400,
+    "name": "The Witcher 3: Wild Hunt - New Quest 'Contract: Missing Miners'",
+    "parent_game": 1942,
+    "slug": "the-witcher-3-wild-hunt-new-quest-contract-missing-miners",
+    "game_type": 1
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where bundles = (121828); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 103016,
+    "alternative_names": [
+     {
+      "id": 167613,
+      "comment": "Abbreviation",
+      "name": "Y4"
+     },
+     {
+      "id": 61546,
+      "comment": "Japanese title - romanization",
+      "name": "Ryuu ga Gotoku 4: Densetsu wo Tsugu Mono"
+     }
+    ],
+    "bundles": [
+     121828,
+     254290
+    ],
+    "first_release_date": 1547683200,
+    "name": "Yakuza 4 Remastered",
+    "parent_game": 2062,
+    "slug": "yakuza-4-remastered",
+    "game_localizations": [
+     {
+      "id": 1901,
+      "name": "용과같이 4 리마스터"
+     },
+     {
+      "id": 55,
+      "name": "龍が如く4 伝説を継ぐもの"
+     }
+    ],
+    "game_type": 9
+   },
+   {
+    "id": 103017,
+    "alternative_names": [
+     {
+      "id": 167614,
+      "comment": "Abbreviation",
+      "name": "Y5"
+     },
+     {
+      "id": 304124,
+      "comment": "Japanese title - romanization",
+      "name": "Ryuu ga Gotoku 5: Yume, Kanaeshi Mono"
+     },
+     {
+      "id": 255083,
+      "comment": "Japanese title - translated",
+      "name": "Like a Dragon 5: Fulfiller of Dreams"
+     }
+    ],
+    "bundles": [
+     121828,
+     254290
+    ],
+    "first_release_date": 1560988800,
+    "name": "Yakuza 5 Remastered",
+    "parent_game": 2063,
+    "slug": "yakuza-5-remastered",
+    "game_localizations": [
+     {
+      "id": 56,
+      "name": "龍が如く5 夢、叶えし者"
+     },
+     {
+      "id": 47536,
+      "name": "용과 같이5 꿈을 이루는 자"
+     }
+    ],
+    "game_type": 9
+   },
+   {
+    "id": 103015,
+    "alternative_names": [
+     {
+      "id": 167612,
+      "comment": "Abbreviation",
+      "name": "Y3"
+     },
+     {
+      "id": 61548,
+      "comment": "Japanese title - romanization",
+      "name": "Ryuu ga Gotoku 3"
+     },
+     {
+      "id": 201211,
+      "comment": "Windows Executable",
+      "name": "Yakuza3.exe"
+     }
+    ],
+    "bundles": [
+     121828,
+     254290
+    ],
+    "first_release_date": 1533772800,
+    "name": "Yakuza 3 Remastered",
+    "parent_game": 2061,
+    "slug": "yakuza-3-remastered",
+    "game_localizations": [
+     {
+      "id": 57,
+      "name": "龍が如く３"
+     },
+     {
+      "id": 31704,
+      "name": "용과 같이 3"
+     }
+    ],
+    "game_type": 9
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where bundles = (164846); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 135565,
+    "bundles": [
+     132145,
+     164846
+    ],
+    "first_release_date": 1593561600,
+    "name": "Minecraft Dungeons: Jungle Awakens",
+    "parent_game": 110474,
+    "slug": "minecraft-dungeons-jungle-awakens",
+    "game_localizations": [
+     {
+      "id": 33709,
+      "name": "Minecraft Dungeons: 깨어난 정글"
+     }
+    ],
+    "game_type": 1
+   },
+   {
+    "id": 164849,
+    "bundles": [
+     164846
+    ],
+    "first_release_date": 1627430400,
+    "name": "Minecraft Dungeons: Echoing Void",
+    "parent_game": 110474,
+    "slug": "minecraft-dungeons-echoing-void",
+    "game_localizations": [
+     {
+      "id": 31717,
+      "name": "Minecraft Dungeons: 메아리치는 공허"
+     }
+    ],
+    "game_type": 1
+   },
+   {
+    "id": 142160,
+    "alternative_names": [
+     {
+      "id": 53633,
+      "comment": "Abbreviation",
+      "name": "Howling Peaks"
+     }
+    ],
+    "bundles": [
+     164846
+    ],
+    "first_release_date": 1607472000,
+    "name": "Minecraft Dungeons: Howling Peaks",
+    "parent_game": 110474,
+    "slug": "minecraft-dungeons-howling-peaks",
+    "game_localizations": [
+     {
+      "id": 31726,
+      "name": "Minecraft Dungeons: 울부짖는 봉우리"
+     }
+    ],
+    "game_type": 1
+   },
+   {
+    "id": 137133,
+    "bundles": [
+     132145,
+     164846
+    ],
+    "first_release_date": 1599523200,
+    "name": "Minecraft Dungeons: Creeping Winter",
+    "parent_game": 110474,
+    "slug": "minecraft-dungeons-creeping-winter",
+    "game_localizations": [
+     {
+      "id": 33708,
+      "name": "Minecraft Dungeons: 오싹한 겨울"
+     }
+    ],
+    "game_type": 1
+   },
+   {
+    "id": 153049,
+    "bundles": [
+     164846
+    ],
+    "first_release_date": 1621900800,
+    "name": "Minecraft Dungeons: Hidden Depths",
+    "parent_game": 110474,
+    "slug": "minecraft-dungeons-hidden-depths",
+    "game_localizations": [
+     {
+      "id": 31720,
+      "name": "Minecraft Dungeons: 숨겨진 깊은 곳"
+     }
+    ],
+    "game_type": 1
+   },
+   {
+    "id": 146161,
+    "bundles": [
+     164846
+    ],
+    "first_release_date": 1614124800,
+    "name": "Minecraft Dungeons: Flames of the Nether",
+    "parent_game": 110474,
+    "slug": "minecraft-dungeons-flames-of-the-nether",
+    "game_localizations": [
+     {
+      "id": 31721,
+      "name": "Minecraft Dungeons: 네더의 불꽃"
+     }
+    ],
+    "game_type": 1
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where id = (121828); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 121828,
+    "alternative_names": [
+     {
+      "id": 53655,
+      "comment": "Alternative title",
+      "name": "Yakuza Remastered Collection "
+     }
+    ],
+    "first_release_date": 1566259200,
+    "name": "The Yakuza Remastered Collection",
+    "slug": "the-yakuza-remastered-collection",
+    "game_localizations": [
+     {
+      "id": 1926,
+      "name": "용과 같이 리마스터 컬렉션"
+     }
+    ],
+    "game_type": 3
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where id = (133236,11169,404721,146620,1512,231706,128069); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 1512,
+    "alternative_names": [
+     {
+      "id": 37508,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Yellow"
+     },
+     {
+      "id": 30008,
+      "comment": "Italian title",
+      "name": "Pokémon Giallo"
+     },
+     {
+      "id": 30050,
+      "comment": "French title",
+      "name": "Pokémon Jaune"
+     },
+     {
+      "id": 30053,
+      "comment": "Spanish title",
+      "name": "Pokémon Amarillo"
+     },
+     {
+      "id": 55305,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Yellow: Special Pikachu Edition"
+     },
+     {
+      "id": 55301,
+      "comment": "German title",
+      "name": "Pokémon Gelb"
+     },
+     {
+      "id": 115891,
+      "comment": "French alternative title",
+      "name": "Pokémon Version Jaune : Edition Spéciale Pikachu"
+     },
+     {
+      "id": 115892,
+      "comment": "Italian alternative title",
+      "name": "Pokémon Versione Gialla: Speciale Edizione Pikachu"
+     },
+     {
+      "id": 115893,
+      "comment": "German alternative title",
+      "name": "Pokémon Gelbe Edition"
+     },
+     {
+      "id": 115894,
+      "comment": "Japanese title - romanization",
+      "name": "Pocket Monsters Pikachu"
+     },
+     {
+      "id": 115895,
+      "comment": "Spanish alternative title",
+      "name": "Pokémon Edición Amarilla"
+     },
+     {
+      "id": 115896,
+      "comment": "German alternative title",
+      "name": "Pokémon Special Pikachu Edition"
+     },
+     {
+      "id": 115897,
+      "comment": "French alternative title",
+      "name": "Pokémon Version Jaune"
+     },
+     {
+      "id": 137464,
+      "comment": "Alternative spelling",
+      "name": "Pokémon Yellow Version"
+     },
+     {
+      "id": 137463,
+      "comment": "Portuguese title",
+      "name": "Pokémon Versão Amarela: Edição Especial Pikachu"
+     },
+     {
+      "id": 137465,
+      "comment": "Abbreviation",
+      "name": "Pokémon Yellow"
+     }
+    ],
+    "first_release_date": 905558400,
+    "name": "Pokémon Yellow Version: Special Pikachu Edition",
+    "parent_game": 1561,
+    "slug": "pokemon-yellow-version-special-pikachu-edition",
+    "remakes": [
+     102873,
+     25877,
+     153546,
+     136786
+    ],
+    "game_localizations": [
+     {
+      "id": 415
+     },
+     {
+      "id": 2811,
+      "name": "ポケットモンスターピカチュウ"
+     }
+    ],
+    "game_type": 10
+   },
+   {
+    "id": 11169,
+    "alternative_names": [
+     {
+      "id": 39907,
+      "comment": "Alternative title",
+      "name": "Final Fantasy 7 Remake"
+     },
+     {
+      "id": 32111,
+      "comment": "Chinese title - simplified",
+      "name": "最终幻想VII 重制版"
+     },
+     {
+      "id": 56075,
+      "comment": "Alternative spelling",
+      "name": "FFVII Remake"
+     },
+     {
+      "id": 56076,
+      "comment": "Alternative spelling",
+      "name": "FF7 Remake"
+     },
+     {
+      "id": 62794,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VII REMAKE"
+     }
+    ],
+    "bundles": [
+     133299,
+     144024
+    ],
+    "first_release_date": 1586476800,
+    "name": "Final Fantasy VII Remake",
+    "parent_game": 427,
+    "slug": "final-fantasy-vii-remake",
+    "game_localizations": [
+     {
+      "id": 4864,
+      "name": "ファイナルファンタジーVII リメイク"
+     },
+     {
+      "id": 26114,
+      "name": "파이널 판타지 VII 리메이크"
+     },
+     {
+      "id": 52388
+     }
+    ],
+    "game_type": 8
+   },
+   {
+    "id": 128069,
+    "alternative_names": [
+     {
+      "id": 30281,
+      "comment": "French title",
+      "name": "Pokémon Donjon Mystère : Équipe de Secours DX"
+     },
+     {
+      "id": 30283,
+      "comment": "German title",
+      "name": "Pokémon Mystery Dungeon: Retterteam DX"
+     },
+     {
+      "id": 30284,
+      "comment": "Spanish title",
+      "name": "Pokémon Mundo Misterioso: Equipo de Rescate DX"
+     },
+     {
+      "id": 30282,
+      "comment": "Italian title",
+      "name": "Pokémon Mystery Dungeon: Squadra di Soccorso DX"
+     },
+     {
+      "id": 74210,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Mystery Dungeon: Rescue Team DX"
+     }
+    ],
+    "first_release_date": 1583452800,
+    "name": "Pokémon Mystery Dungeon: Rescue Team DX",
+    "parent_game": 2319,
+    "slug": "pokemon-mystery-dungeon-rescue-team-dx",
+    "game_localizations": [
+     {
+      "id": 12610,
+      "name": "ポケモン不思議のダンジョン 救助隊 DX"
+     }
+    ],
+    "game_type": 8
+   },
+   {
+    "id": 133236,
+    "alternative_names": [
+     {
+      "id": 91873,
+      "comment": "Rumored title",
+      "name": "Final Fantasy VII Remake Part II"
+     },
+     {
+      "id": 149102,
+      "comment": "Chinese title - traditional",
+      "name": "Final Fantasy VII 重生"
+     },
+     {
+      "id": 134716,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7 Rebirth"
+     },
+     {
+      "id": 134717,
+      "comment": "Alternative spelling",
+      "name": "FFVII Rebirth"
+     },
+     {
+      "id": 134718,
+      "comment": "Alternative spelling",
+      "name": "FF7 Rebirth"
+     },
+     {
+      "id": 140556,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VII REBIRTH"
+     }
+    ],
+    "bundles": [
+     266737,
+     416148
+    ],
+    "first_release_date": 1709164800,
+    "name": "Final Fantasy VII Rebirth",
+    "parent_game": 427,
+    "slug": "final-fantasy-vii-rebirth",
+    "game_localizations": [
+     {
+      "id": 33997,
+      "name": "파이널 판타지 VII 리버스"
+     },
+     {
+      "id": 29973,
+      "name": "ファイナルファンタジーVII リバース"
+     }
+    ],
+    "game_type": 8
+   },
+   {
+    "id": 146620,
+    "alternative_names": [
+     {
+      "id": 60498,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7 International"
+     },
+     {
+      "id": 60499,
+      "comment": "Alternative spelling",
+      "name": "FF7 International"
+     },
+     {
+      "id": 60500,
+      "comment": "Acronym",
+      "name": "FFVII International"
+     },
+     {
+      "id": 60501,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7"
+     },
+     {
+      "id": 60502,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy VII"
+     },
+     {
+      "id": 60503,
+      "comment": "Alternative spelling",
+      "name": "FF7"
+     },
+     {
+      "id": 60504,
+      "comment": "Alternative spelling",
+      "name": "FFVII"
+     }
+    ],
+    "bundles": [
+     215412,
+     282727
+    ],
+    "first_release_date": 875750400,
+    "name": "Final Fantasy VII International",
+    "parent_game": 427,
+    "slug": "final-fantasy-vii-international",
+    "game_localizations": [
+     {
+      "id": 14414,
+      "name": "ファイナルファンタジー VII: インターナショナル版"
+     }
+    ],
+    "game_type": 11
+   },
+   {
+    "id": 231706,
+    "name": "Pokémon Pink",
+    "parent_game": 1561,
+    "slug": "pokemon-pink",
+    "game_type": 10
+   },
+   {
+    "id": 404721,
+    "alternative_names": [
+     {
+      "id": 279475,
+      "comment": "Acronym",
+      "name": "FF7R3"
+     },
+     {
+      "id": 279476,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7 Revelation"
+     },
+     {
+      "id": 279477,
+      "comment": "Alternative title",
+      "name": "Final Fantasy VII Remake 3: Revelation"
+     },
+     {
+      "id": 279478,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7 Remake 3: Revelation"
+     },
+     {
+      "id": 279479,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VII REVELATION"
+     }
+    ],
+    "bundles": [
+     416142,
+     416148,
+     416154
+    ],
+    "first_release_date": 1807142400,
+    "name": "Final Fantasy VII Revelation",
+    "parent_game": 427,
+    "slug": "final-fantasy-vii-revelation",
+    "game_type": 8
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where id = (135565); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 135565,
+    "bundles": [
+     132145,
+     164846
+    ],
+    "first_release_date": 1593561600,
+    "name": "Minecraft Dungeons: Jungle Awakens",
+    "parent_game": 110474,
+    "slug": "minecraft-dungeons-jungle-awakens",
+    "game_localizations": [
+     {
+      "id": 33709,
+      "name": "Minecraft Dungeons: 깨어난 정글"
+     }
+    ],
+    "game_type": 1
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where id = (164846); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 164846,
+    "alternative_names": [
+     {
+      "id": 102379,
+      "comment": "Japanese title - original",
+      "name": "Minecraft Dungeons Ultimate DLC バンドル"
+     },
+     {
+      "id": 106562,
+      "comment": "Korean title",
+      "name": "Minecraft Dungeons 얼티밋 DLC 번들"
+     }
+    ],
+    "bundles": [
+     164776
+    ],
+    "first_release_date": 1627430400,
+    "name": "Minecraft Dungeons: Ultimate DLC Bundle",
+    "slug": "minecraft-dungeons-ultimate-dlc-bundle",
+    "game_localizations": [
+     {
+      "id": 21598,
+      "name": "Minecraft Dungeons 얼티밋 DLC 번들"
+     }
+    ],
+    "game_type": 3
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where id = (1970); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 1970,
+    "alternative_names": [
+     {
+      "id": 68488,
+      "comment": "Acronym",
+      "name": "AC4"
+     },
+     {
+      "id": 68490,
+      "comment": "Abbreviation",
+      "name": "Assassins Creed 4"
+     },
+     {
+      "id": 68491,
+      "comment": "Alternative spelling",
+      "name": "Assassin's Creed 4: Black Flag"
+     },
+     {
+      "id": 88537,
+      "comment": "Russian title",
+      "name": "Assassin's Creed IV Черный флаг"
+     },
+     {
+      "id": 88538,
+      "comment": "Alternative spelling",
+      "name": "ACIV"
+     },
+     {
+      "id": 164395,
+      "comment": "Alternative spelling",
+      "name": "Assassin's Creed IV: Black Flag"
+     },
+     {
+      "id": 184300,
+      "comment": "Windows Executable",
+      "name": "AC4BFSP.exe"
+     }
+    ],
+    "bundles": [
+     22815,
+     118861,
+     122236,
+     164674,
+     164778,
+     167003,
+     219000,
+     230702
+    ],
+    "first_release_date": 1383004800,
+    "name": "Assassin's Creed IV Black Flag",
+    "slug": "assassins-creed-iv-black-flag",
+    "remakes": [
+     337738
+    ],
+    "game_localizations": [
+     {
+      "id": 3400,
+      "name": "アサシン クリード IV ブラック フラッグ"
+     },
+     {
+      "id": 19300,
+      "name": "어쌔신 크리드 IV 블랙플래그"
+     }
+    ],
+    "game_type": 0
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where id = (20744); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 20744,
+    "alternative_names": [
+     {
+      "id": 190597,
+      "comment": "Windows Executable",
+      "name": "okami.exe"
+     },
+     {
+      "id": 254641,
+      "comment": "Stylized title",
+      "name": "ŌKAMI HD"
+     },
+     {
+      "id": 254642,
+      "comment": "Alternative spelling",
+      "name": "OKAMI HD"
+     },
+     {
+      "id": 254643,
+      "comment": "Alternative spelling",
+      "name": "Okami HD"
+     }
+    ],
+    "bundles": [
+     331481
+    ],
+    "first_release_date": 1351555200,
+    "name": "Ōkami HD",
+    "parent_game": 1271,
+    "slug": "okami-hd",
+    "expanded_games": [
+     136788
+    ],
+    "game_localizations": [
+     {
+      "id": 5795,
+      "name": "大神 絶景版"
+     }
+    ],
+    "game_type": 9
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where id = (337738,2062,2063,2061,110474,1271,136788,7570,1512,231706,128069,415005); limit 500;",
+  "status": 200,
+  "response": [
+   {
+    "id": 1271,
+    "alternative_names": [
+     {
+      "id": 71585,
+      "comment": "Alternative spelling",
+      "name": "Okami"
+     },
+     {
+      "id": 71586,
+      "comment": "Alternative spelling",
+      "name": "Ookami"
+     }
+    ],
+    "first_release_date": 1145491200,
+    "name": "Ōkami",
+    "slug": "okami",
+    "remasters": [
+     20744
+    ],
+    "game_localizations": [
+     {
+      "id": 3128,
+      "name": "大神"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 1512,
+    "alternative_names": [
+     {
+      "id": 37508,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Yellow"
+     },
+     {
+      "id": 30008,
+      "comment": "Italian title",
+      "name": "Pokémon Giallo"
+     },
+     {
+      "id": 30050,
+      "comment": "French title",
+      "name": "Pokémon Jaune"
+     },
+     {
+      "id": 30053,
+      "comment": "Spanish title",
+      "name": "Pokémon Amarillo"
+     },
+     {
+      "id": 55305,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Yellow: Special Pikachu Edition"
+     },
+     {
+      "id": 55301,
+      "comment": "German title",
+      "name": "Pokémon Gelb"
+     },
+     {
+      "id": 115891,
+      "comment": "French alternative title",
+      "name": "Pokémon Version Jaune : Edition Spéciale Pikachu"
+     },
+     {
+      "id": 115892,
+      "comment": "Italian alternative title",
+      "name": "Pokémon Versione Gialla: Speciale Edizione Pikachu"
+     },
+     {
+      "id": 115893,
+      "comment": "German alternative title",
+      "name": "Pokémon Gelbe Edition"
+     },
+     {
+      "id": 115894,
+      "comment": "Japanese title - romanization",
+      "name": "Pocket Monsters Pikachu"
+     },
+     {
+      "id": 115895,
+      "comment": "Spanish alternative title",
+      "name": "Pokémon Edición Amarilla"
+     },
+     {
+      "id": 115896,
+      "comment": "German alternative title",
+      "name": "Pokémon Special Pikachu Edition"
+     },
+     {
+      "id": 115897,
+      "comment": "French alternative title",
+      "name": "Pokémon Version Jaune"
+     },
+     {
+      "id": 137464,
+      "comment": "Alternative spelling",
+      "name": "Pokémon Yellow Version"
+     },
+     {
+      "id": 137463,
+      "comment": "Portuguese title",
+      "name": "Pokémon Versão Amarela: Edição Especial Pikachu"
+     },
+     {
+      "id": 137465,
+      "comment": "Abbreviation",
+      "name": "Pokémon Yellow"
+     }
+    ],
+    "first_release_date": 905558400,
+    "name": "Pokémon Yellow Version: Special Pikachu Edition",
+    "parent_game": 1561,
+    "slug": "pokemon-yellow-version-special-pikachu-edition",
+    "remakes": [
+     102873,
+     25877,
+     153546,
+     136786
+    ],
+    "game_localizations": [
+     {
+      "id": 415
+     },
+     {
+      "id": 2811,
+      "name": "ポケットモンスターピカチュウ"
+     }
+    ],
+    "game_type": 10
+   },
+   {
+    "id": 2061,
+    "alternative_names": [
+     {
+      "id": 255053,
+      "comment": "Japanese title - romanization",
+      "name": "Ryu ga Gotoku 3"
+     },
+     {
+      "id": 255054,
+      "comment": "Japanese title - translated",
+      "name": "Like a Dragon 3"
+     },
+     {
+      "id": 282312,
+      "comment": "Japanese title - stylized",
+      "name": "龍が如く3"
+     }
+    ],
+    "first_release_date": 1235606400,
+    "name": "Yakuza 3",
+    "slug": "yakuza-3",
+    "remakes": [
+     368182
+    ],
+    "remasters": [
+     103015
+    ],
+    "game_localizations": [
+     {
+      "id": 39,
+      "name": "용과 같이 3"
+     },
+     {
+      "id": 38,
+      "name": "龍が如く3"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 2062,
+    "alternative_names": [
+     {
+      "id": 304122,
+      "comment": "Japanese title - romanization",
+      "name": "Ryuu ga Gotoku 4: Densetsu wo Tsugu Mono"
+     },
+     {
+      "id": 255056,
+      "comment": "Japanese title - translated",
+      "name": "Like a Dragon 4: Heir to the Legend"
+     }
+    ],
+    "first_release_date": 1268006400,
+    "name": "Yakuza 4",
+    "slug": "yakuza-4",
+    "remasters": [
+     103016
+    ],
+    "game_localizations": [
+     {
+      "id": 41,
+      "name": "용과 같이 4 –전설을 잇는 자-"
+     },
+     {
+      "id": 40,
+      "name": "龍が如く4 伝説を継ぐもの"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 2063,
+    "alternative_names": [
+     {
+      "id": 61545,
+      "comment": "Japanese title - romanization",
+      "name": "Ryuu ga Gotoku 5: Yume, Kanaeshi Mono"
+     }
+    ],
+    "first_release_date": 1354752000,
+    "name": "Yakuza 5",
+    "slug": "yakuza-5",
+    "remasters": [
+     103017
+    ],
+    "game_localizations": [
+     {
+      "id": 19303,
+      "name": "용과 같이5 꿈을 이루는 자"
+     },
+     {
+      "id": 42,
+      "name": "龍が如く5 夢、叶えし者"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 7570,
+    "alternative_names": [
+     {
+      "id": 2456,
+      "comment": "Russian title",
+      "name": "Assassin’s Creed: Изгой"
+     },
+     {
+      "id": 68498,
+      "comment": "Abbreviation",
+      "name": "AC Rogue"
+     },
+     {
+      "id": 250004,
+      "comment": "Windows Executable",
+      "name": "ACC.exe"
+     }
+    ],
+    "bundles": [
+     118861,
+     122236,
+     167003,
+     219000
+    ],
+    "first_release_date": 1415664000,
+    "name": "Assassin's Creed Rogue",
+    "slug": "assassins-creed-rogue",
+    "remasters": [
+     81205
+    ],
+    "game_localizations": [
+     {
+      "id": 19522,
+      "name": "어쌔신 크리드 로그"
+     },
+     {
+      "id": 27761,
+      "name": "アサシン クリード ローグ"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 110474,
+    "alternative_names": [
+     {
+      "id": 201441,
+      "comment": "Windows Executable",
+      "name": "Dungeons.exe"
+     }
+    ],
+    "bundles": [
+     132145,
+     164776,
+     334490
+    ],
+    "first_release_date": 1590451200,
+    "name": "Minecraft Dungeons",
+    "slug": "minecraft-dungeons",
+    "game_localizations": [
+     {
+      "id": 26103,
+      "name": "마인크래프트 던전스"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 128069,
+    "alternative_names": [
+     {
+      "id": 30281,
+      "comment": "French title",
+      "name": "Pokémon Donjon Mystère : Équipe de Secours DX"
+     },
+     {
+      "id": 30283,
+      "comment": "German title",
+      "name": "Pokémon Mystery Dungeon: Retterteam DX"
+     },
+     {
+      "id": 30284,
+      "comment": "Spanish title",
+      "name": "Pokémon Mundo Misterioso: Equipo de Rescate DX"
+     },
+     {
+      "id": 30282,
+      "comment": "Italian title",
+      "name": "Pokémon Mystery Dungeon: Squadra di Soccorso DX"
+     },
+     {
+      "id": 74210,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Mystery Dungeon: Rescue Team DX"
+     }
+    ],
+    "first_release_date": 1583452800,
+    "name": "Pokémon Mystery Dungeon: Rescue Team DX",
+    "parent_game": 2319,
+    "slug": "pokemon-mystery-dungeon-rescue-team-dx",
+    "game_localizations": [
+     {
+      "id": 12610,
+      "name": "ポケモン不思議のダンジョン 救助隊 DX"
+     }
+    ],
+    "game_type": 8
+   },
+   {
+    "id": 136788,
+    "alternative_names": [
+     {
+      "id": 39071,
+      "comment": "Alternative title",
+      "name": "Okami HD Remaster Limited Edition Japanese Furoshiki & Amaterasu poster"
+     },
+     {
+      "id": 39072,
+      "comment": "Alternative title",
+      "name": "Okami Spectacular Version Sachi Tsutsumi"
+     }
+    ],
+    "first_release_date": 1513123200,
+    "name": "Okami HD: Limited Edition",
+    "parent_game": 20744,
+    "slug": "okami-hd-limited-edition",
+    "version_parent": 20744,
+    "version_title": "Limited Edition",
+    "game_localizations": [
+     {
+      "id": 13300,
+      "name": "大神 絶景版 幸 (さち) つつみ"
+     }
+    ],
+    "game_type": 10
+   },
+   {
+    "id": 231706,
+    "name": "Pokémon Pink",
+    "parent_game": 1561,
+    "slug": "pokemon-pink",
+    "game_type": 10
+   },
+   {
+    "id": 337738,
+    "alternative_names": [
+     {
+      "id": 283313,
+      "comment": "Windows Executable",
+      "name": "ACBlackFlag.exe"
+     },
+     {
+      "id": 283459,
+      "comment": "Alternative spelling",
+      "name": "Assassin's Creed: Black Flag Resynced"
+     },
+     {
+      "id": 265324,
+      "comment": "Alternative title",
+      "name": "Assassin's Creed Black Flag Remake"
+     },
+     {
+      "id": 274768,
+      "comment": "Acronym",
+      "name": "AC4 Remake"
+     }
+    ],
+    "first_release_date": 1783555200,
+    "name": "Assassin's Creed Black Flag Resynced",
+    "parent_game": 1970,
+    "slug": "assassins-creed-black-flag-resynced",
+    "game_localizations": [
+     {
+      "id": 57275,
+      "name": "アサシン クリード ブラック フラッグ RE:シンクロ"
+     },
+     {
+      "id": 57276,
+      "name": "어쌔신 크리드 블랙 플래그 리싱크드"
+     }
+    ],
+    "game_type": 8
+   },
+   {
+    "id": 415005,
+    "alternative_names": [
+     {
+      "id": 289552,
+      "comment": "Abbreviation",
+      "name": "The Witcher 3 Remastered"
+     }
+    ],
+    "first_release_date": 1790640000,
+    "name": "The Witcher 3: Wild Hunt Remastered",
+    "parent_game": 1942,
+    "slug": "the-witcher-3-wild-hunt-remastered",
+    "game_type": 9
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where name ~ *\"Pok\"* & name ~ *\"mon Red\"* & game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 165582,
+    "alternative_names": [
+     {
+      "id": 71998,
+      "comment": "Alternative title",
+      "name": "Pokémon Red, White, and Blue: An Unofficial PETA Parody"
+     }
+    ],
+    "first_release_date": 1381363200,
+    "name": "Pokémon Red, White, and Blue",
+    "slug": "pokemon-red-white-and-blue",
+    "game_type": 0
+   },
+   {
+    "id": 1561,
+    "alternative_names": [
+     {
+      "id": 29990,
+      "comment": "French title",
+      "name": "Pokémon Rouge"
+     },
+     {
+      "id": 30041,
+      "comment": "Italian title",
+      "name": "Pokémon Rosso"
+     },
+     {
+      "id": 30047,
+      "comment": "Spanish title",
+      "name": "Pokémon Rojo"
+     },
+     {
+      "id": 66276,
+      "comment": "French alternative title",
+      "name": "Pokemon Version Rouge"
+     },
+     {
+      "id": 66277,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Red"
+     },
+     {
+      "id": 66278,
+      "comment": "Spanish alternative title",
+      "name": "Pokémon Edicion Roja"
+     },
+     {
+      "id": 66279,
+      "comment": "Italian alternative title",
+      "name": "Pokémon Versione Rossa"
+     },
+     {
+      "id": 115880,
+      "comment": "German title",
+      "name": "Pokémon Rot"
+     },
+     {
+      "id": 115881,
+      "comment": "German alternative title",
+      "name": "Pokémon Rote Edition"
+     },
+     {
+      "id": 137440,
+      "comment": "Portuguese title",
+      "name": "Pokémon Versão Vermelha"
+     },
+     {
+      "id": 137468,
+      "comment": "Abbreviation",
+      "name": "Pokémon Red"
+     },
+     {
+      "id": 140367,
+      "comment": "Alternative title",
+      "name": "Pocket Monsters Red"
+     },
+     {
+      "id": 182173,
+      "comment": "Japanese title - translated",
+      "name": "Pocket Monster Red"
+     },
+     {
+      "id": 182206,
+      "comment": "Japanese title - romanization",
+      "name": "pokettomonsutaa akai"
+     }
+    ],
+    "first_release_date": 825379200,
+    "name": "Pokémon Red Version",
+    "slug": "pokemon-red-version",
+    "remakes": [
+     1559
+    ],
+    "expanded_games": [
+     1512,
+     231706
+    ],
+    "game_localizations": [
+     {
+      "id": 417
+     },
+     {
+      "id": 2805,
+      "name": "ポケットモンスター 赤"
+     },
+     {
+      "id": 25940,
+      "name": "포켓몬스터 레드"
+     }
+    ],
+    "game_type": 0
+   }
+  ]
+ }
+]

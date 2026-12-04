@@ -217,7 +217,7 @@ def test_the_worker_resolves_the_example_through_the_fake_transport(path, app, c
     record = {"id": 1970, "name": "Assassin's Creed IV Black Flag", "game_type": 0,
               "alternative_names": [{"name": "AC4"}]}
     tr = FakeTransport(external={"BRKMHZX1RCF2": 1970}, records=[record],
-                       searches={"Assassin’s Creed® IV: Black Flag": [1970]})
+                       searches={"Assassin's Creed IV: Black Flag": [1970]})  # the TA title as searched
     with app(creds=True, transport=tr) as client:
         deadline = time.monotonic() + 15
         body = None

@@ -1,0 +1,2235 @@
+[
+ {
+  "endpoint": "games",
+  "body": "search \"Assassin's Creed IV: Black Flag\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 167003,
+    "first_release_date": 1514678400,
+    "name": "Assassin's Creed IV Black Flag + Assassin's Creed Rogue Double Pack",
+    "slug": "assassins-creed-iv-black-flag-plus-assassins-creed-rogue-double-pack",
+    "game_type": 3
+   },
+   {
+    "id": 1970,
+    "alternative_names": [
+     {
+      "id": 68488,
+      "comment": "Acronym",
+      "name": "AC4"
+     },
+     {
+      "id": 68490,
+      "comment": "Abbreviation",
+      "name": "Assassins Creed 4"
+     },
+     {
+      "id": 68491,
+      "comment": "Alternative spelling",
+      "name": "Assassin's Creed 4: Black Flag"
+     },
+     {
+      "id": 88537,
+      "comment": "Russian title",
+      "name": "Assassin's Creed IV Черный флаг"
+     },
+     {
+      "id": 88538,
+      "comment": "Alternative spelling",
+      "name": "ACIV"
+     },
+     {
+      "id": 164395,
+      "comment": "Alternative spelling",
+      "name": "Assassin's Creed IV: Black Flag"
+     },
+     {
+      "id": 184300,
+      "comment": "Windows Executable",
+      "name": "AC4BFSP.exe"
+     }
+    ],
+    "bundles": [
+     22815,
+     118861,
+     122236,
+     164674,
+     164778,
+     167003,
+     219000,
+     230702
+    ],
+    "first_release_date": 1383004800,
+    "name": "Assassin's Creed IV Black Flag",
+    "slug": "assassins-creed-iv-black-flag",
+    "remakes": [
+     337738
+    ],
+    "game_localizations": [
+     {
+      "id": 3400,
+      "name": "アサシン クリード IV ブラック フラッグ"
+     },
+     {
+      "id": 19300,
+      "name": "어쌔신 크리드 IV 블랙플래그"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 100553,
+    "alternative_names": [
+     {
+      "id": 22212,
+      "name": "Assassin's Creed IV: Black Flag Collector's Edition"
+     }
+    ],
+    "first_release_date": 1395964800,
+    "name": "Assassin's Creed IV: Black Flag - Jackdaw Edition",
+    "slug": "assassins-creed-iv-black-flag-jackdaw-edition",
+    "version_parent": 1970,
+    "version_title": "Jackdaw Edition",
+    "game_type": 0
+   },
+   {
+    "id": 44665,
+    "first_release_date": 1385683200,
+    "name": "Assassin's Creed IV: Black Flag - Skull Edition",
+    "slug": "assassins-creed-iv-black-flag-skull-edition",
+    "version_parent": 1970,
+    "version_title": "Skull Edition",
+    "game_type": 0
+   },
+   {
+    "id": 52431,
+    "first_release_date": 1384819200,
+    "name": "Assassin's Creed IV: Black Flag - Gold Edition",
+    "slug": "assassins-creed-iv-black-flag-gold-edition",
+    "version_parent": 1970,
+    "version_title": "Gold Edition",
+    "game_localizations": [
+     {
+      "id": 27831,
+      "name": "Assassin's Creed IV: Black Flag - 골드 에디션"
+     },
+     {
+      "id": 27827,
+      "name": "アサシン クリード4 ブラック フラッグ ゴールドエディション"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 118927,
+    "first_release_date": 1388448000,
+    "name": "Assassin's Creed IV: Black Flag - Deluxe Edition",
+    "slug": "assassins-creed-iv-black-flag-deluxe-edition",
+    "version_parent": 1970,
+    "version_title": "Deluxe Edition",
+    "game_type": 0
+   },
+   {
+    "id": 42911,
+    "first_release_date": 1384819200,
+    "name": "Assassin's Creed IV: Black Flag - Limited Edition",
+    "slug": "assassins-creed-iv-black-flag-limited-edition",
+    "version_parent": 1970,
+    "version_title": "Limited Edition",
+    "game_type": 0
+   },
+   {
+    "id": 89872,
+    "first_release_date": 1383004800,
+    "name": "Assassin's Creed IV: Black Flag - Buccaneer Edition",
+    "slug": "assassins-creed-iv-black-flag-buccaneer-edition",
+    "version_parent": 1970,
+    "version_title": "Buccaneer Edition",
+    "game_type": 0
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Assassin's Creed Rogue Remastered\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 81205,
+    "bundles": [
+     164778
+    ],
+    "first_release_date": 1521504000,
+    "name": "Assassin's Creed: Rogue Remastered",
+    "parent_game": 7570,
+    "slug": "assassins-creed-rogue-remastered",
+    "game_localizations": [
+     {
+      "id": 10141,
+      "name": "アサシン クリード ローグ リマスター"
+     }
+    ],
+    "game_type": 9
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Assassin's Creed Rogue\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 7570,
+    "alternative_names": [
+     {
+      "id": 2456,
+      "comment": "Russian title",
+      "name": "Assassin’s Creed: Изгой"
+     },
+     {
+      "id": 68498,
+      "comment": "Abbreviation",
+      "name": "AC Rogue"
+     },
+     {
+      "id": 250004,
+      "comment": "Windows Executable",
+      "name": "ACC.exe"
+     }
+    ],
+    "bundles": [
+     118861,
+     122236,
+     167003,
+     219000
+    ],
+    "first_release_date": 1415664000,
+    "name": "Assassin's Creed Rogue",
+    "slug": "assassins-creed-rogue",
+    "remasters": [
+     81205
+    ],
+    "game_localizations": [
+     {
+      "id": 19522,
+      "name": "어쌔신 크리드 로그"
+     },
+     {
+      "id": 27761,
+      "name": "アサシン クリード ローグ"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 218995,
+    "alternative_names": [
+     {
+      "id": 106375,
+      "comment": "Korean title",
+      "name": "어쌔신 크리드 로그: 디지털 디럭스 에디션"
+     },
+     {
+      "id": 106354,
+      "comment": "Korean title",
+      "name": "Assassin's Creed Rogue - 디지털 디럭스 에디션"
+     },
+     {
+      "id": 106285,
+      "comment": "Japanese title - original",
+      "name": "アサシン クリード　ローグ　デラックスエディション"
+     }
+    ],
+    "bundles": [
+     230702
+    ],
+    "name": "Assassin's Creed Rogue: Deluxe Edition",
+    "slug": "assassins-creed-rogue-deluxe-edition",
+    "version_parent": 7570,
+    "version_title": "Deluxe Edition",
+    "game_localizations": [
+     {
+      "id": 22048,
+      "name": "어쌔신 크리드 로그: 디지털 디럭스 에디션"
+     },
+     {
+      "id": 18231,
+      "name": "アサシン クリード ローグ デラックスエディション"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 81205,
+    "bundles": [
+     164778
+    ],
+    "first_release_date": 1521504000,
+    "name": "Assassin's Creed: Rogue Remastered",
+    "parent_game": 7570,
+    "slug": "assassins-creed-rogue-remastered",
+    "game_localizations": [
+     {
+      "id": 10141,
+      "name": "アサシン クリード ローグ リマスター"
+     }
+    ],
+    "game_type": 9
+   },
+   {
+    "id": 25379,
+    "first_release_date": 1419984000,
+    "name": "Assassin's Creed: Rogue - Digital Deluxe Edition",
+    "slug": "assassins-creed-rogue-digital-deluxe-edition",
+    "version_parent": 7570,
+    "version_title": "Digital Deluxe Edition",
+    "game_type": 0
+   },
+   {
+    "id": 167003,
+    "first_release_date": 1514678400,
+    "name": "Assassin's Creed IV Black Flag + Assassin's Creed Rogue Double Pack",
+    "slug": "assassins-creed-iv-black-flag-plus-assassins-creed-rogue-double-pack",
+    "game_type": 3
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Assassin’s Creed® IV: Black Flag\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": []
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Dark Souls II\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 2368,
+    "alternative_names": [
+     {
+      "id": 38382,
+      "comment": "Alternative spelling",
+      "name": "Dark Souls 2"
+     },
+     {
+      "id": 119904,
+      "comment": "Abbreviation",
+      "name": "DS2"
+     }
+    ],
+    "first_release_date": 1394496000,
+    "name": "Dark Souls II",
+    "slug": "dark-souls-ii",
+    "expanded_games": [
+     8222
+    ],
+    "game_localizations": [
+     {
+      "id": 1882,
+      "name": "다크 소울 2"
+     },
+     {
+      "id": 3476,
+      "name": "ダークソウル2"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 425730,
+    "name": "Dark Souls II: Season Pass",
+    "slug": "dark-souls-ii-season-pass",
+    "game_type": 3
+   },
+   {
+    "id": 8222,
+    "alternative_names": [
+     {
+      "id": 69527,
+      "comment": "Stylized title",
+      "name": "DARK SOULS II: Scholar of the First Sin"
+     },
+     {
+      "id": 69528,
+      "comment": "Abbreviation",
+      "name": "Dark Souls II SotFS"
+     }
+    ],
+    "bundles": [
+     81201,
+     114143,
+     114144
+    ],
+    "first_release_date": 1427932800,
+    "name": "Dark Souls II: Scholar of the First Sin",
+    "parent_game": 2368,
+    "slug": "dark-souls-ii-scholar-of-the-first-sin",
+    "game_localizations": [
+     {
+      "id": 26074,
+      "name": "다크 소울 2: 스콜라 오브 더 퍼스트 신"
+     },
+     {
+      "id": 4535,
+      "name": "ダークソウルⅡ スカラー オブ ザ ファースト シン"
+     }
+    ],
+    "game_type": 10
+   },
+   {
+    "id": 42996,
+    "first_release_date": 1397174400,
+    "name": "Dark Souls II: Webhallen Edition",
+    "slug": "dark-souls-ii-webhallen-edition",
+    "version_parent": 2368,
+    "version_title": "Webhallen Edition",
+    "game_localizations": [
+     {
+      "id": 37052
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 42988,
+    "first_release_date": 1397174400,
+    "name": "Dark Souls II: Collector's Edition",
+    "slug": "dark-souls-ii-collectors-edition",
+    "version_parent": 2368,
+    "version_title": "Collector's Edition",
+    "game_type": 0
+   },
+   {
+    "id": 222664,
+    "first_release_date": 1394496000,
+    "name": "Dark Souls II: Black Armor Edition",
+    "slug": "dark-souls-ii-black-armor-edition",
+    "version_parent": 2368,
+    "version_title": "Black Armor Edition",
+    "game_type": 0
+   },
+   {
+    "id": 31407,
+    "alternative_names": [
+     {
+      "id": 241165,
+      "comment": "Alternative title",
+      "name": "Dark Souls 2"
+     }
+    ],
+    "first_release_date": 1480636800,
+    "name": "Fated Souls 2",
+    "slug": "fated-souls-2",
+    "game_type": 0
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Dark Souls III\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 11133,
+    "alternative_names": [
+     {
+      "id": 133222,
+      "comment": "Stylized title",
+      "name": "DARK SOULS III"
+     },
+     {
+      "id": 69524,
+      "comment": "Alternative spelling",
+      "name": "Dark Souls 3"
+     },
+     {
+      "id": 69526,
+      "comment": "Chinese title - traditional",
+      "name": "黑暗之魂III"
+     },
+     {
+      "id": 86585,
+      "comment": "Korean title - alternative",
+      "name": "다크 소울 3"
+     },
+     {
+      "id": 119903,
+      "comment": "Abbreviation",
+      "name": "DS3"
+     }
+    ],
+    "bundles": [
+     28210,
+     47486,
+     141472
+    ],
+    "first_release_date": 1458777600,
+    "name": "Dark Souls III",
+    "slug": "dark-souls-iii",
+    "game_localizations": [
+     {
+      "id": 1665,
+      "name": "다크 소울 3"
+     },
+     {
+      "id": 1602,
+      "name": "ダークソウル III"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 141472,
+    "alternative_names": [
+     {
+      "id": 52901,
+      "comment": "Alternative title",
+      "name": "The Witcher III Wild Hunt + Dark Souls III Compilation"
+     },
+     {
+      "id": 52902,
+      "comment": "Alternative title",
+      "name": "The Witcher 3: Wild Hunt / Dark Souls III"
+     }
+    ],
+    "first_release_date": 1540512000,
+    "name": "The Witcher 3: Wild Hunt + Dark Souls III",
+    "slug": "the-witcher-3-wild-hunt-plus-dark-souls-iii",
+    "game_type": 3
+   },
+   {
+    "id": 89841,
+    "alternative_names": [
+     {
+      "id": 168019,
+      "comment": "Alternative spelling",
+      "name": "Dark Souls III: Day 1 Edition"
+     }
+    ],
+    "first_release_date": 1458777600,
+    "name": "Dark Souls III: Day One Edition",
+    "slug": "dark-souls-iii-day-one-edition",
+    "version_parent": 11133,
+    "version_title": "Day One Edition",
+    "game_type": 0
+   },
+   {
+    "id": 28210,
+    "alternative_names": [
+     {
+      "id": 8438,
+      "comment": "Steam title",
+      "name": "DARK SOULS III Deluxe Edition"
+     }
+    ],
+    "bundles": [
+     81201,
+     114143,
+     114144
+    ],
+    "first_release_date": 1492732800,
+    "name": "Dark Souls III: The Fire Fades Edition",
+    "slug": "dark-souls-iii-the-fire-fades-edition",
+    "version_parent": 11133,
+    "version_title": "The Fire Fades Edition",
+    "game_localizations": [
+     {
+      "id": 6526,
+      "name": "ダークソウル Ⅲ ザ ファイア フェーズ エディション"
+     }
+    ],
+    "game_type": 3
+   },
+   {
+    "id": 47486,
+    "first_release_date": 1460332800,
+    "name": "Dark Souls III: Deluxe Edition",
+    "slug": "dark-souls-iii-deluxe-edition",
+    "version_parent": 11133,
+    "version_title": "Deluxe Edition",
+    "game_type": 3
+   },
+   {
+    "id": 42941,
+    "first_release_date": 1460419200,
+    "name": "Dark Souls III: Collector's Edition",
+    "slug": "dark-souls-iii-collectors-edition",
+    "version_parent": 11133,
+    "version_title": "Collector's Edition",
+    "game_type": 0
+   },
+   {
+    "id": 41637,
+    "first_release_date": 1463011200,
+    "name": "Dark Souls III: Apocalypse Edition",
+    "slug": "dark-souls-iii-apocalypse-edition",
+    "version_parent": 11133,
+    "version_title": "Apocalypse Edition",
+    "game_type": 0
+   },
+   {
+    "id": 10139,
+    "alternative_names": [
+     {
+      "id": 78146,
+      "comment": "Alternative title",
+      "name": "Dark Fall 3"
+     }
+    ],
+    "first_release_date": 1259884800,
+    "name": "Dark Fall: Lost Souls",
+    "slug": "dark-fall-lost-souls",
+    "game_type": 0
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Final Fantasy VII\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 127879,
+    "alternative_names": [
+     {
+      "id": 53298,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy VII/Final Fantasy VIII Remastered Twin Pack "
+     }
+    ],
+    "first_release_date": 1574985600,
+    "name": "Final Fantasy VII & Final Fantasy VIII Remastered Twin Pack",
+    "slug": "final-fantasy-vii-and-final-fantasy-viii-remastered-twin-pack",
+    "game_type": 3
+   },
+   {
+    "id": 207021,
+    "alternative_names": [
+     {
+      "id": 93860,
+      "comment": "Acronym",
+      "name": "FFVII"
+     },
+     {
+      "id": 93857,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VII"
+     },
+     {
+      "id": 93858,
+      "comment": "Alternative spelling",
+      "name": "FF7"
+     },
+     {
+      "id": 93859,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7"
+     }
+    ],
+    "first_release_date": 898646400,
+    "name": "Final Fantasy VII",
+    "parent_game": 427,
+    "slug": "final-fantasy-vii--5",
+    "ports": [
+     392808
+    ],
+    "game_localizations": [
+     {
+      "id": 541
+     }
+    ],
+    "game_type": 11
+   },
+   {
+    "id": 207026,
+    "alternative_names": [
+     {
+      "id": 93861,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VII"
+     },
+     {
+      "id": 93862,
+      "comment": "Alternative spelling",
+      "name": "FF7"
+     },
+     {
+      "id": 93863,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7 International"
+     },
+     {
+      "id": 93864,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy VII International"
+     },
+     {
+      "id": 93865,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7"
+     },
+     {
+      "id": 93866,
+      "comment": "Chinese title - simplified",
+      "name": "最終幻想VII"
+     },
+     {
+      "id": 93867,
+      "comment": "Acronym",
+      "name": "FFVII"
+     },
+     {
+      "id": 93869,
+      "comment": "Russian title",
+      "name": "Финальная Фантазия 7"
+     },
+     {
+      "id": 239450,
+      "comment": "Windows Executable",
+      "name": "FF7_Launcher.exe"
+     }
+    ],
+    "bundles": [
+     55049,
+     127879
+    ],
+    "first_release_date": 1449273600,
+    "name": "Final Fantasy VII",
+    "parent_game": 392808,
+    "slug": "final-fantasy-vii--6",
+    "ports": [
+     207028
+    ],
+    "game_localizations": [
+     {
+      "id": 17631,
+      "name": "ファイナルファンタジー VII"
+     }
+    ],
+    "game_type": 11
+   },
+   {
+    "id": 207028,
+    "alternative_names": [
+     {
+      "id": 93871,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VII"
+     },
+     {
+      "id": 93872,
+      "comment": "Alternative spelling",
+      "name": "FF7"
+     },
+     {
+      "id": 93873,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7 International"
+     },
+     {
+      "id": 93874,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy VII International"
+     },
+     {
+      "id": 93875,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7"
+     },
+     {
+      "id": 93876,
+      "comment": "Chinese title - simplified",
+      "name": "最終幻想VII"
+     },
+     {
+      "id": 93877,
+      "comment": "Acronym",
+      "name": "FFVII"
+     },
+     {
+      "id": 93879,
+      "comment": "Russian title",
+      "name": "Финальная Фантазия 7"
+     }
+    ],
+    "first_release_date": 1439942400,
+    "name": "Final Fantasy VII",
+    "parent_game": 207026,
+    "slug": "final-fantasy-vii--7",
+    "game_localizations": [
+     {
+      "id": 21960,
+      "name": "파이널 판타지 7"
+     },
+     {
+      "id": 17632,
+      "name": "ファイナルファンタジー VII"
+     }
+    ],
+    "game_type": 11
+   },
+   {
+    "id": 393025,
+    "alternative_names": [
+     {
+      "id": 263802,
+      "comment": "Acronym",
+      "name": "FFVII"
+     },
+     {
+      "id": 263803,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7"
+     },
+     {
+      "id": 263804,
+      "comment": "Alternative spelling",
+      "name": "FF7"
+     },
+     {
+      "id": 263805,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VII"
+     }
+    ],
+    "first_release_date": 854668800,
+    "name": "Final Fantasy VII",
+    "slug": "final-fantasy-vii--12",
+    "expanded_games": [
+     427
+    ],
+    "game_localizations": [
+     {
+      "id": 55137,
+      "name": "ファイナルファンタジーVII"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 427,
+    "alternative_names": [
+     {
+      "id": 2950,
+      "comment": "Russian title",
+      "name": "Финальная Фантазия 7"
+     },
+     {
+      "id": 52451,
+      "comment": "Acronym",
+      "name": "FFVII"
+     },
+     {
+      "id": 60302,
+      "comment": "Chinese title - simplified",
+      "name": "最終幻想VII"
+     },
+     {
+      "id": 60303,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7"
+     },
+     {
+      "id": 60304,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy VII International"
+     },
+     {
+      "id": 60305,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 7 International"
+     },
+     {
+      "id": 60306,
+      "comment": "Alternative spelling",
+      "name": "FF7"
+     },
+     {
+      "id": 62795,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VII"
+     }
+    ],
+    "bundles": [
+     213365
+    ],
+    "first_release_date": 873590400,
+    "name": "Final Fantasy VII",
+    "parent_game": 393025,
+    "slug": "final-fantasy-vii",
+    "remakes": [
+     133236,
+     11169,
+     404721
+    ],
+    "ports": [
+     146620,
+     207021
+    ],
+    "game_localizations": [
+     {
+      "id": 2948,
+      "name": "파이널 판타지 VII"
+     },
+     {
+      "id": 545
+     },
+     {
+      "id": 20,
+      "name": "ファイナルファンタジー VII: インターナショナル版"
+     }
+    ],
+    "game_type": 10
+   },
+   {
+    "id": 2406,
+    "alternative_names": [
+     {
+      "id": 74339,
+      "comment": "Alternative title",
+      "name": "Final Fantasy VII: Advent Children"
+     },
+     {
+      "id": 70944,
+      "comment": "Chinese title - simplified",
+      "name": "最终幻想7"
+     },
+     {
+      "id": 70945,
+      "comment": "Chinese title - traditional",
+      "name": "最終幻想7"
+     },
+     {
+      "id": 70946,
+      "comment": "Chinese title - romanization",
+      "name": "Zuì Zhōng Huàn Xiǎng 7"
+     },
+     {
+      "id": 180832,
+      "comment": "Alternative title",
+      "name": "Final Fantasy VII Demake"
+     }
+    ],
+    "first_release_date": 1135987200,
+    "name": "Final Fantasy VII",
+    "slug": "final-fantasy-vii--1",
+    "game_type": 0
+   },
+   {
+    "id": 381337,
+    "name": "Final Fantasy VII",
+    "slug": "final-fantasy-vii--10",
+    "game_type": 0
+   },
+   {
+    "id": 392808,
+    "alternative_names": [
+     {
+      "id": 297161,
+      "comment": "Alternative title",
+      "name": "Final Fantasy VII (2013)"
+     }
+    ],
+    "first_release_date": 1344902400,
+    "name": "Final Fantasy VII",
+    "parent_game": 207021,
+    "slug": "final-fantasy-vii--11",
+    "ports": [
+     207026
+    ],
+    "game_localizations": [
+     {
+      "id": 55075,
+      "name": "ファイナルファンタジーVII"
+     }
+    ],
+    "game_type": 11
+   },
+   {
+    "id": 350141,
+    "name": "Final Fantasy VII",
+    "slug": "final-fantasy-vii--9",
+    "game_type": 0
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Final Fantasy VIII\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 203538,
+    "alternative_names": [
+     {
+      "id": 90703,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VIII"
+     },
+     {
+      "id": 90705,
+      "comment": "Chinese title - simplified",
+      "name": "最终幻想8"
+     },
+     {
+      "id": 90706,
+      "comment": "Alternative spelling",
+      "name": "FF8"
+     },
+     {
+      "id": 90707,
+      "comment": "Acronym",
+      "name": "FFVIII"
+     },
+     {
+      "id": 90708,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 8"
+     },
+     {
+      "id": 90709,
+      "comment": "Russian title",
+      "name": "Финальная Фантазия 8"
+     }
+    ],
+    "bundles": [
+     55049
+    ],
+    "first_release_date": 1386201600,
+    "name": "Final Fantasy VIII",
+    "parent_game": 425,
+    "slug": "final-fantasy-viii--2",
+    "game_localizations": [
+     {
+      "id": 17352,
+      "name": "ファイナルファンタジー VIII"
+     }
+    ],
+    "game_type": 11
+   },
+   {
+    "id": 203524,
+    "alternative_names": [
+     {
+      "id": 90696,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VIII"
+     },
+     {
+      "id": 90698,
+      "comment": "Chinese title - simplified",
+      "name": "最终幻想8"
+     },
+     {
+      "id": 90699,
+      "comment": "Alternative spelling",
+      "name": "FF8"
+     },
+     {
+      "id": 90700,
+      "comment": "Acronym",
+      "name": "FFVIII"
+     },
+     {
+      "id": 90701,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 8"
+     },
+     {
+      "id": 90702,
+      "comment": "Russian title",
+      "name": "Финальная Фантазия 8"
+     }
+    ],
+    "first_release_date": 948758400,
+    "name": "Final Fantasy VIII",
+    "parent_game": 425,
+    "slug": "final-fantasy-viii--1",
+    "game_localizations": [
+     {
+      "id": 539
+     },
+     {
+      "id": 540,
+      "name": "ファイナルファンタジーVIII"
+     }
+    ],
+    "game_type": 11
+   },
+   {
+    "id": 425,
+    "alternative_names": [
+     {
+      "id": 2958,
+      "comment": "Russian title",
+      "name": "Финальная Фантазия 8"
+     },
+     {
+      "id": 62781,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VIII"
+     },
+     {
+      "id": 60540,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 8"
+     },
+     {
+      "id": 60541,
+      "comment": "Acronym",
+      "name": "FFVIII"
+     },
+     {
+      "id": 60542,
+      "comment": "Alternative spelling",
+      "name": "FF8"
+     },
+     {
+      "id": 60543,
+      "comment": "Chinese title - simplified",
+      "name": "最终幻想8"
+     },
+     {
+      "id": 186835,
+      "comment": "Chinese title - traditional",
+      "name": "太空戰士 8"
+     }
+    ],
+    "bundles": [
+     282727
+    ],
+    "first_release_date": 918691200,
+    "name": "Final Fantasy VIII",
+    "slug": "final-fantasy-viii",
+    "remasters": [
+     119374
+    ],
+    "ports": [
+     203538,
+     203524
+    ],
+    "game_localizations": [
+     {
+      "id": 537
+     },
+     {
+      "id": 538,
+      "name": "ファイナルファンタジーVIII"
+     },
+     {
+      "id": 26182,
+      "name": "파이널 판타지 VIII"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 340338,
+    "alternative_names": [
+     {
+      "id": 170806,
+      "comment": "Acronym",
+      "name": "FFVIII Remastered"
+     },
+     {
+      "id": 170807,
+      "comment": "Alternative spelling",
+      "name": "FF8 Remastered"
+     },
+     {
+      "id": 170808,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy VIII"
+     },
+     {
+      "id": 170809,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 8"
+     },
+     {
+      "id": 170804,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 8 Remastered"
+     },
+     {
+      "id": 170805,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VIII Remastered"
+     },
+     {
+      "id": 170810,
+      "comment": "Alternative spelling",
+      "name": "FF8"
+     },
+     {
+      "id": 170811,
+      "comment": "Alternative spelling",
+      "name": "FFVIII"
+     }
+    ],
+    "first_release_date": 1615852800,
+    "name": "Final Fantasy VIII Remastered",
+    "parent_game": 119374,
+    "slug": "final-fantasy-viii-remastered--2",
+    "game_type": 11
+   },
+   {
+    "id": 119374,
+    "alternative_names": [
+     {
+      "id": 56223,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 8 Remastered"
+     },
+     {
+      "id": 62777,
+      "comment": "Stylized title",
+      "name": "FINAL FANTASY VIII Remastered"
+     },
+     {
+      "id": 60571,
+      "comment": "Acronym",
+      "name": "FFVIII Remastered"
+     },
+     {
+      "id": 60572,
+      "comment": "Alternative spelling",
+      "name": "FF8 Remastered"
+     },
+     {
+      "id": 60573,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy VIII"
+     },
+     {
+      "id": 60574,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy 8"
+     },
+     {
+      "id": 60575,
+      "comment": "Alternative spelling",
+      "name": "FF8"
+     },
+     {
+      "id": 60576,
+      "comment": "Alternative spelling",
+      "name": "FFVIII"
+     },
+     {
+      "id": 217304,
+      "comment": "Windows Executable",
+      "name": "FFVIII_LAUNCHER.exe"
+     }
+    ],
+    "bundles": [
+     127879
+    ],
+    "first_release_date": 1567468800,
+    "name": "Final Fantasy VIII Remastered",
+    "parent_game": 425,
+    "slug": "final-fantasy-viii-remastered",
+    "ports": [
+     340338
+    ],
+    "game_localizations": [
+     {
+      "id": 1907,
+      "name": "파이널 판타지 VIII 리마스터"
+     },
+     {
+      "id": 32284
+     },
+     {
+      "id": 54396
+     }
+    ],
+    "game_type": 9
+   },
+   {
+    "id": 127879,
+    "alternative_names": [
+     {
+      "id": 53298,
+      "comment": "Alternative spelling",
+      "name": "Final Fantasy VII/Final Fantasy VIII Remastered Twin Pack "
+     }
+    ],
+    "first_release_date": 1574985600,
+    "name": "Final Fantasy VII & Final Fantasy VIII Remastered Twin Pack",
+    "slug": "final-fantasy-vii-and-final-fantasy-viii-remastered-twin-pack",
+    "game_type": 3
+   },
+   {
+    "id": 55049,
+    "first_release_date": 1466121600,
+    "name": "Final Fantasy VII + VIII Double Pack",
+    "slug": "final-fantasy-vii-plus-viii-double-pack",
+    "game_type": 3
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Hollow Knight\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 14593,
+    "alternative_names": [
+     {
+      "id": 169043,
+      "comment": "Alternative title",
+      "name": "Hollow Knight: Voidheart Edition"
+     },
+     {
+      "id": 182108,
+      "comment": "Windows Executable",
+      "name": "hollow_knight.exe"
+     }
+    ],
+    "bundles": [
+     116151
+    ],
+    "first_release_date": 1487894400,
+    "name": "Hollow Knight",
+    "slug": "hollow-knight",
+    "game_localizations": [
+     {
+      "id": 25686,
+      "name": "할로우 나이트"
+     },
+     {
+      "id": 5259,
+      "name": "ホロウナイト"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 372563,
+    "alternative_names": [
+     {
+      "id": 192699,
+      "comment": "Alternative title",
+      "name": "Hollow Knight Silksong Demake"
+     }
+    ],
+    "first_release_date": 1627430400,
+    "name": "Hollow Knight Silksong",
+    "slug": "hollow-knight-silksong--2",
+    "game_type": 0
+   },
+   {
+    "id": 115289,
+    "alternative_names": [
+     {
+      "id": 182388,
+      "comment": "Alternative title",
+      "name": "Silksong"
+     },
+     {
+      "id": 184785,
+      "comment": "Windows Executable",
+      "name": "Hollow Knight Silksong.exe"
+     }
+    ],
+    "first_release_date": 1756944000,
+    "name": "Hollow Knight: Silksong",
+    "slug": "hollow-knight-silksong",
+    "game_localizations": [
+     {
+      "id": 26188,
+      "name": "할로우 나이트: 실크송"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 116151,
+    "first_release_date": 1559260800,
+    "name": "Hollow Knight: Collector's Edition",
+    "slug": "hollow-knight-collectors-edition",
+    "version_parent": 14593,
+    "version_title": "Collector's Edition",
+    "game_type": 3
+   },
+   {
+    "id": 231055,
+    "first_release_date": 1672876800,
+    "name": "Hollow World: Dark Knight",
+    "slug": "hollow-world-dark-knight",
+    "game_type": 0
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Minecraft Dungeons\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 395525,
+    "alternative_names": [
+     {
+      "id": 296049,
+      "comment": "Windows Executable",
+      "name": "Dungeons.exe"
+     },
+     {
+      "id": 269184,
+      "comment": "Alternative spelling",
+      "name": "Minecraft Dungeons 2"
+     },
+     {
+      "id": 270062,
+      "comment": "Working title",
+      "name": "Spicewood"
+     }
+    ],
+    "bundles": [
+     407111
+    ],
+    "first_release_date": 1790640000,
+    "name": "Minecraft Dungeons II",
+    "slug": "minecraft-dungeons-ii",
+    "game_type": 0
+   },
+   {
+    "id": 110474,
+    "alternative_names": [
+     {
+      "id": 201441,
+      "comment": "Windows Executable",
+      "name": "Dungeons.exe"
+     }
+    ],
+    "bundles": [
+     132145,
+     164776,
+     334490
+    ],
+    "first_release_date": 1590451200,
+    "name": "Minecraft Dungeons",
+    "slug": "minecraft-dungeons",
+    "game_localizations": [
+     {
+      "id": 26103,
+      "name": "마인크래프트 던전스"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 210757,
+    "first_release_date": 1619827200,
+    "name": "Minecraft Dungeons Arcade",
+    "slug": "minecraft-dungeons-arcade",
+    "game_type": 0
+   },
+   {
+    "id": 164846,
+    "alternative_names": [
+     {
+      "id": 102379,
+      "comment": "Japanese title - original",
+      "name": "Minecraft Dungeons Ultimate DLC バンドル"
+     },
+     {
+      "id": 106562,
+      "comment": "Korean title",
+      "name": "Minecraft Dungeons 얼티밋 DLC 번들"
+     }
+    ],
+    "bundles": [
+     164776
+    ],
+    "first_release_date": 1627430400,
+    "name": "Minecraft Dungeons: Ultimate DLC Bundle",
+    "slug": "minecraft-dungeons-ultimate-dlc-bundle",
+    "game_localizations": [
+     {
+      "id": 21598,
+      "name": "Minecraft Dungeons 얼티밋 DLC 번들"
+     }
+    ],
+    "game_type": 3
+   },
+   {
+    "id": 132145,
+    "first_release_date": 1590451200,
+    "name": "Minecraft Dungeons: Hero Edition",
+    "slug": "minecraft-dungeons-hero-edition",
+    "version_parent": 110474,
+    "version_title": "Hero Edition",
+    "game_type": 3
+   },
+   {
+    "id": 407111,
+    "first_release_date": 1790640000,
+    "name": "Minecraft Dungeons II: Deluxe Edition",
+    "slug": "minecraft-dungeons-ii-deluxe-edition",
+    "version_parent": 395525,
+    "version_title": "Deluxe Edition",
+    "game_type": 3
+   },
+   {
+    "id": 164776,
+    "alternative_names": [
+     {
+      "id": 97044,
+      "comment": "Korean title",
+      "name": "마인크래프트 던전스 얼티밋 에디션"
+     }
+    ],
+    "first_release_date": 1627430400,
+    "name": "Minecraft Dungeons: Ultimate Edition",
+    "slug": "minecraft-dungeons-ultimate-edition",
+    "version_parent": 110474,
+    "version_title": "Ultimate Edition",
+    "game_localizations": [
+     {
+      "id": 21595,
+      "name": "마인크래프트 던전스 얼티밋 에디션"
+     },
+     {
+      "id": 15519,
+      "name": "マインクラフトダンジョンズアルティメットエディション"
+     }
+    ],
+    "game_type": 3
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Pokemon Red\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 1561,
+    "alternative_names": [
+     {
+      "id": 29990,
+      "comment": "French title",
+      "name": "Pokémon Rouge"
+     },
+     {
+      "id": 30041,
+      "comment": "Italian title",
+      "name": "Pokémon Rosso"
+     },
+     {
+      "id": 30047,
+      "comment": "Spanish title",
+      "name": "Pokémon Rojo"
+     },
+     {
+      "id": 66276,
+      "comment": "French alternative title",
+      "name": "Pokemon Version Rouge"
+     },
+     {
+      "id": 66277,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Red"
+     },
+     {
+      "id": 66278,
+      "comment": "Spanish alternative title",
+      "name": "Pokémon Edicion Roja"
+     },
+     {
+      "id": 66279,
+      "comment": "Italian alternative title",
+      "name": "Pokémon Versione Rossa"
+     },
+     {
+      "id": 115880,
+      "comment": "German title",
+      "name": "Pokémon Rot"
+     },
+     {
+      "id": 115881,
+      "comment": "German alternative title",
+      "name": "Pokémon Rote Edition"
+     },
+     {
+      "id": 137440,
+      "comment": "Portuguese title",
+      "name": "Pokémon Versão Vermelha"
+     },
+     {
+      "id": 137468,
+      "comment": "Abbreviation",
+      "name": "Pokémon Red"
+     },
+     {
+      "id": 140367,
+      "comment": "Alternative title",
+      "name": "Pocket Monsters Red"
+     },
+     {
+      "id": 182173,
+      "comment": "Japanese title - translated",
+      "name": "Pocket Monster Red"
+     },
+     {
+      "id": 182206,
+      "comment": "Japanese title - romanization",
+      "name": "pokettomonsutaa akai"
+     }
+    ],
+    "first_release_date": 825379200,
+    "name": "Pokémon Red Version",
+    "slug": "pokemon-red-version",
+    "remakes": [
+     1559
+    ],
+    "expanded_games": [
+     1512,
+     231706
+    ],
+    "game_localizations": [
+     {
+      "id": 417
+     },
+     {
+      "id": 2805,
+      "name": "ポケットモンスター 赤"
+     },
+     {
+      "id": 25940,
+      "name": "포켓몬스터 레드"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 2319,
+    "alternative_names": [
+     {
+      "id": 30229,
+      "comment": "Italian title",
+      "name": "Pokémon Mystery Dungeon: Squadra Rossa"
+     },
+     {
+      "id": 30230,
+      "comment": "German title",
+      "name": "Pokémon Mystery Dungeon: Team Rot"
+     },
+     {
+      "id": 30231,
+      "comment": "Spanish title",
+      "name": "Pokémon Mundo Misterioso: Equipo de Rescate Rojo"
+     },
+     {
+      "id": 74086,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Mystery Dungeon: Red Rescue Team"
+     },
+     {
+      "id": 74087,
+      "comment": "French title",
+      "name": "Pokémon Donjon Mystère : Équipe de Secours Rouge"
+     },
+     {
+      "id": 74089,
+      "comment": "Japanese title - romanization",
+      "name": "Pokémon Fushigi no Dungeon: Aka no Kyoujotai"
+     },
+     {
+      "id": 74090,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Mystery Dungeon: Blue/Red Rescue Team"
+     }
+    ],
+    "first_release_date": 1132185600,
+    "name": "Pokémon Mystery Dungeon: Red Rescue Team",
+    "slug": "pokemon-mystery-dungeon-red-rescue-team",
+    "remakes": [
+     128069
+    ],
+    "game_localizations": [
+     {
+      "id": 3453,
+      "name": "ポケモン不思議のダンジョン 赤の救助隊"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 1559,
+    "alternative_names": [
+     {
+      "id": 30094,
+      "comment": "Italian title",
+      "name": "Pokémon Rosso Fuoco"
+     },
+     {
+      "id": 30096,
+      "comment": "Spanish title",
+      "name": "Pokémon Rojo Fuego"
+     },
+     {
+      "id": 30093,
+      "comment": "French title",
+      "name": "Pokémon Rouge Feu"
+     },
+     {
+      "id": 67925,
+      "comment": "Alternative spelling",
+      "name": "Pokemon FireRed"
+     },
+     {
+      "id": 134536,
+      "comment": "German title",
+      "name": "Pokémon Feuerrot"
+     },
+     {
+      "id": 137547,
+      "comment": "Abbreviation",
+      "name": "Pokémon FireRed"
+     },
+     {
+      "id": 137589,
+      "comment": "Japanese title - romanization",
+      "name": "Pocket Monsters FireRed"
+     },
+     {
+      "id": 176059,
+      "comment": "Alternative spelling",
+      "name": "Pokémon Fire Red"
+     }
+    ],
+    "first_release_date": 1075334400,
+    "name": "Pokémon FireRed Version",
+    "parent_game": 1561,
+    "slug": "pokemon-firered-version",
+    "game_localizations": [
+     {
+      "id": 26050,
+      "name": "포켓몬스터 파이어레드"
+     },
+     {
+      "id": 3258,
+      "name": "ポケットモンスター ファイアレッド"
+     }
+    ],
+    "game_type": 8
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"Pokémon Red\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 1561,
+    "alternative_names": [
+     {
+      "id": 29990,
+      "comment": "French title",
+      "name": "Pokémon Rouge"
+     },
+     {
+      "id": 30041,
+      "comment": "Italian title",
+      "name": "Pokémon Rosso"
+     },
+     {
+      "id": 30047,
+      "comment": "Spanish title",
+      "name": "Pokémon Rojo"
+     },
+     {
+      "id": 66276,
+      "comment": "French alternative title",
+      "name": "Pokemon Version Rouge"
+     },
+     {
+      "id": 66277,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Red"
+     },
+     {
+      "id": 66278,
+      "comment": "Spanish alternative title",
+      "name": "Pokémon Edicion Roja"
+     },
+     {
+      "id": 66279,
+      "comment": "Italian alternative title",
+      "name": "Pokémon Versione Rossa"
+     },
+     {
+      "id": 115880,
+      "comment": "German title",
+      "name": "Pokémon Rot"
+     },
+     {
+      "id": 115881,
+      "comment": "German alternative title",
+      "name": "Pokémon Rote Edition"
+     },
+     {
+      "id": 137440,
+      "comment": "Portuguese title",
+      "name": "Pokémon Versão Vermelha"
+     },
+     {
+      "id": 137468,
+      "comment": "Abbreviation",
+      "name": "Pokémon Red"
+     },
+     {
+      "id": 140367,
+      "comment": "Alternative title",
+      "name": "Pocket Monsters Red"
+     },
+     {
+      "id": 182173,
+      "comment": "Japanese title - translated",
+      "name": "Pocket Monster Red"
+     },
+     {
+      "id": 182206,
+      "comment": "Japanese title - romanization",
+      "name": "pokettomonsutaa akai"
+     }
+    ],
+    "first_release_date": 825379200,
+    "name": "Pokémon Red Version",
+    "slug": "pokemon-red-version",
+    "remakes": [
+     1559
+    ],
+    "expanded_games": [
+     1512,
+     231706
+    ],
+    "game_localizations": [
+     {
+      "id": 417
+     },
+     {
+      "id": 2805,
+      "name": "ポケットモンスター 赤"
+     },
+     {
+      "id": 25940,
+      "name": "포켓몬스터 레드"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 2319,
+    "alternative_names": [
+     {
+      "id": 30229,
+      "comment": "Italian title",
+      "name": "Pokémon Mystery Dungeon: Squadra Rossa"
+     },
+     {
+      "id": 30230,
+      "comment": "German title",
+      "name": "Pokémon Mystery Dungeon: Team Rot"
+     },
+     {
+      "id": 30231,
+      "comment": "Spanish title",
+      "name": "Pokémon Mundo Misterioso: Equipo de Rescate Rojo"
+     },
+     {
+      "id": 74086,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Mystery Dungeon: Red Rescue Team"
+     },
+     {
+      "id": 74087,
+      "comment": "French title",
+      "name": "Pokémon Donjon Mystère : Équipe de Secours Rouge"
+     },
+     {
+      "id": 74089,
+      "comment": "Japanese title - romanization",
+      "name": "Pokémon Fushigi no Dungeon: Aka no Kyoujotai"
+     },
+     {
+      "id": 74090,
+      "comment": "Alternative spelling",
+      "name": "Pokemon Mystery Dungeon: Blue/Red Rescue Team"
+     }
+    ],
+    "first_release_date": 1132185600,
+    "name": "Pokémon Mystery Dungeon: Red Rescue Team",
+    "slug": "pokemon-mystery-dungeon-red-rescue-team",
+    "remakes": [
+     128069
+    ],
+    "game_localizations": [
+     {
+      "id": 3453,
+      "name": "ポケモン不思議のダンジョン 赤の救助隊"
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 1559,
+    "alternative_names": [
+     {
+      "id": 30094,
+      "comment": "Italian title",
+      "name": "Pokémon Rosso Fuoco"
+     },
+     {
+      "id": 30096,
+      "comment": "Spanish title",
+      "name": "Pokémon Rojo Fuego"
+     },
+     {
+      "id": 30093,
+      "comment": "French title",
+      "name": "Pokémon Rouge Feu"
+     },
+     {
+      "id": 67925,
+      "comment": "Alternative spelling",
+      "name": "Pokemon FireRed"
+     },
+     {
+      "id": 134536,
+      "comment": "German title",
+      "name": "Pokémon Feuerrot"
+     },
+     {
+      "id": 137547,
+      "comment": "Abbreviation",
+      "name": "Pokémon FireRed"
+     },
+     {
+      "id": 137589,
+      "comment": "Japanese title - romanization",
+      "name": "Pocket Monsters FireRed"
+     },
+     {
+      "id": 176059,
+      "comment": "Alternative spelling",
+      "name": "Pokémon Fire Red"
+     }
+    ],
+    "first_release_date": 1075334400,
+    "name": "Pokémon FireRed Version",
+    "parent_game": 1561,
+    "slug": "pokemon-firered-version",
+    "game_localizations": [
+     {
+      "id": 26050,
+      "name": "포켓몬스터 파이어레드"
+     },
+     {
+      "id": 3258,
+      "name": "ポケットモンスター ファイアレッド"
+     }
+    ],
+    "game_type": 8
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"The Witcher 3: Wild Hunt – Complete Edition\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 119402,
+    "alternative_names": [
+     {
+      "id": 40212,
+      "comment": "Polish title",
+      "name": "Wiedźmin 3: Dziki Gon - Edycja Kompletna"
+     },
+     {
+      "id": 57257,
+      "comment": "Alternative title",
+      "name": "The Switcher"
+     },
+     {
+      "id": 81366,
+      "name": "Ведьмак 3: Дикая Охота – Полное Издание"
+     }
+    ],
+    "first_release_date": 1472428800,
+    "name": "The Witcher 3: Wild Hunt - Complete Edition",
+    "slug": "the-witcher-3-wild-hunt-complete-edition--1",
+    "version_parent": 1942,
+    "version_title": "Complete Edition",
+    "game_localizations": [
+     {
+      "id": 11983,
+      "name": "ウィッチャー３ ワイルドハント コンプリートエディション"
+     }
+    ],
+    "game_type": 3
+   },
+   {
+    "id": 372654,
+    "first_release_date": 1760054400,
+    "name": "The Witcher 3: Wild Hunt - Complete Edition: 10th Anniversary Edition",
+    "slug": "the-witcher-3-wild-hunt-complete-edition-10th-anniversary-edition",
+    "version_parent": 119402,
+    "version_title": "10th Anniversary Edition",
+    "game_type": 0
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"The Witcher 3: Wild Hunt\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 141472,
+    "alternative_names": [
+     {
+      "id": 52901,
+      "comment": "Alternative title",
+      "name": "The Witcher III Wild Hunt + Dark Souls III Compilation"
+     },
+     {
+      "id": 52902,
+      "comment": "Alternative title",
+      "name": "The Witcher 3: Wild Hunt / Dark Souls III"
+     }
+    ],
+    "first_release_date": 1540512000,
+    "name": "The Witcher 3: Wild Hunt + Dark Souls III",
+    "slug": "the-witcher-3-wild-hunt-plus-dark-souls-iii",
+    "game_type": 3
+   },
+   {
+    "id": 1942,
+    "alternative_names": [
+     {
+      "id": 173745,
+      "comment": "Alternative title",
+      "name": "Witcher III"
+     },
+     {
+      "id": 2427,
+      "comment": "Russian Title",
+      "name": "Ведьмак 3: Дикая охота"
+     },
+     {
+      "id": 2495,
+      "comment": "Polish title",
+      "name": "Wiedźmin 3: Dziki Gon"
+     },
+     {
+      "id": 71879,
+      "comment": "Chinese title - simplified",
+      "name": "巫师3：狂猎"
+     },
+     {
+      "id": 51941,
+      "comment": "Alternative spelling",
+      "name": "The Witcher III: Wild Hunt"
+     },
+     {
+      "id": 74560,
+      "comment": "Alternative title",
+      "name": "Witcher 3"
+     },
+     {
+      "id": 74561,
+      "comment": "Acronym",
+      "name": "TW3"
+     },
+     {
+      "id": 121895,
+      "comment": "Chinese title - traditional",
+      "name": "巫師3：狂獵"
+     },
+     {
+      "id": 179756,
+      "comment": "Windows Executable",
+      "name": "redprelauncher.exe"
+     },
+     {
+      "id": 256031,
+      "comment": "Czech title",
+      "name": "Zaklínač 3: Divoký hon"
+     },
+     {
+      "id": 276816,
+      "comment": "Alternative title",
+      "name": "Вещерът 3 - Дивият лов"
+     },
+     {
+      "id": 282455,
+      "comment": "Japanese title - stylized",
+      "name": "ウィッチャー３　ワイルドハント"
+     },
+     {
+      "id": 276919,
+      "comment": "Alternative title",
+      "name": "Вещерът 3: Дивият лов"
+     }
+    ],
+    "bundles": [
+     22439,
+     119402,
+     141472
+    ],
+    "first_release_date": 1431993600,
+    "name": "The Witcher 3: Wild Hunt",
+    "slug": "the-witcher-3-wild-hunt",
+    "remasters": [
+     415005
+    ],
+    "game_localizations": [
+     {
+      "id": 181,
+      "name": "ウィッチャー3 ワイルドハント"
+     },
+     {
+      "id": 182,
+      "name": "더 위쳐 3: 와일드 헌트"
+     },
+     {
+      "id": 48892
+     }
+    ],
+    "game_type": 0
+   },
+   {
+    "id": 22439,
+    "alternative_names": [
+     {
+      "id": 36162,
+      "comment": "Acronym",
+      "name": "The Witcher 3: Wild Hunt - GOTY"
+     }
+    ],
+    "bundles": [
+     154960
+    ],
+    "first_release_date": 1472428800,
+    "name": "The Witcher 3: Wild Hunt - Game of the Year Edition",
+    "slug": "the-witcher-3-wild-hunt-game-of-the-year-edition",
+    "version_parent": 1942,
+    "version_title": "Game of the Year Edition",
+    "game_localizations": [
+     {
+      "id": 5992,
+      "name": "ウィッチャー 3 ワイルドハント"
+     },
+     {
+      "id": 19831,
+      "name": "더 위쳐3: 와일드 헌트 - 게임 오브 더 이어 에디션"
+     }
+    ],
+    "game_type": 3
+   },
+   {
+    "id": 415005,
+    "alternative_names": [
+     {
+      "id": 289552,
+      "comment": "Abbreviation",
+      "name": "The Witcher 3 Remastered"
+     }
+    ],
+    "first_release_date": 1790640000,
+    "name": "The Witcher 3: Wild Hunt Remastered",
+    "parent_game": 1942,
+    "slug": "the-witcher-3-wild-hunt-remastered",
+    "game_type": 9
+   },
+   {
+    "id": 119402,
+    "alternative_names": [
+     {
+      "id": 40212,
+      "comment": "Polish title",
+      "name": "Wiedźmin 3: Dziki Gon - Edycja Kompletna"
+     },
+     {
+      "id": 57257,
+      "comment": "Alternative title",
+      "name": "The Switcher"
+     },
+     {
+      "id": 81366,
+      "name": "Ведьмак 3: Дикая Охота – Полное Издание"
+     }
+    ],
+    "first_release_date": 1472428800,
+    "name": "The Witcher 3: Wild Hunt - Complete Edition",
+    "slug": "the-witcher-3-wild-hunt-complete-edition--1",
+    "version_parent": 1942,
+    "version_title": "Complete Edition",
+    "game_localizations": [
+     {
+      "id": 11983,
+      "name": "ウィッチャー３ ワイルドハント コンプリートエディション"
+     }
+    ],
+    "game_type": 3
+   },
+   {
+    "id": 44549,
+    "first_release_date": 1434672000,
+    "name": "The Witcher 3: Wild Hunt - Collector's Edition",
+    "slug": "the-witcher-3-wild-hunt-collectors-edition",
+    "version_parent": 1942,
+    "version_title": "Collector's Edition",
+    "game_type": 0
+   },
+   {
+    "id": 372654,
+    "first_release_date": 1760054400,
+    "name": "The Witcher 3: Wild Hunt - Complete Edition: 10th Anniversary Edition",
+    "slug": "the-witcher-3-wild-hunt-complete-edition-10th-anniversary-edition",
+    "version_parent": 119402,
+    "version_title": "10th Anniversary Edition",
+    "game_type": 0
+   }
+  ]
+ },
+ {
+  "endpoint": "games",
+  "body": "search \"The \\\"Dark Souls\\\" Trilogy\"; fields name,slug,game_type,first_release_date,version_parent,version_title,parent_game,alternative_names.name,alternative_names.comment,game_localizations.name,bundles,remasters,remakes,ports,expanded_games; where game_type = (0,3,4,8,9,10,11); limit 10;",
+  "status": 200,
+  "response": [
+   {
+    "id": 114143,
+    "first_release_date": 1539907200,
+    "name": "Dark Souls Trilogy",
+    "slug": "dark-souls-trilogy",
+    "game_type": 3
+   },
+   {
+    "id": 81201,
+    "first_release_date": 1527120000,
+    "name": "Dark Souls Trilogy Box",
+    "slug": "dark-souls-trilogy-box",
+    "game_type": 3
+   },
+   {
+    "id": 114144,
+    "first_release_date": 1559260800,
+    "name": "Dark Souls Trilogy: Collector's Edition",
+    "slug": "dark-souls-trilogy-collectors-edition",
+    "version_parent": 114143,
+    "game_type": 3
+   }
+  ]
+ }
+]

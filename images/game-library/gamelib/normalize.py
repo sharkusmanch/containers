@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-_QUOTES = {
+QUOTES = {  # typographic quotes and their ASCII forms (also used for IGDB search text)
     "‘": "'", "’": "'", "‚": "'", "‛": "'",
     "´": "'", "`": "'", "ʼ": "'", "′": "'",
     "“": '"', "”": '"', "„": '"',
@@ -14,7 +14,7 @@ _QUOTES = {
 
 def norm(title: str) -> str:
     s = title
-    for ch, rep in _QUOTES.items():
+    for ch, rep in QUOTES.items():
         s = s.replace(ch, rep)
     # Drop these before NFKD, which would otherwise turn the trademark sign into "TM".
     s = re.sub(r"[™®©]", "", s).lower()

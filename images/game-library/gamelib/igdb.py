@@ -18,6 +18,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from typing import Callable
 
+from .normalize import QUOTES
 from .timeutil import fmt_ts, parse_ts
 
 log = logging.getLogger("gamelib.igdb")
@@ -30,10 +31,10 @@ GAME_FIELDS = ("name,slug,game_type,first_release_date,version_parent,version_ti
                "alternative_names.name,alternative_names.comment,game_localizations.name,"
                "bundles,remasters,remakes,ports,expanded_games")
 # main game, bundle, standalone expansion, remake, remaster, expanded game, port
-# (confirm against IGDB's game_types endpoint in Task 9)
+# (ids confirmed against IGDB's game_types endpoint: tests/fixtures/igdb/game_types.json)
 SEARCH_TYPES = (0, 3, 4, 8, 9, 10, 11)
 _BATCH = 100
-_MAX_TOKEN_TTL = 86400 * 60
+_MAX_TOKEN_TTL = 86400 * 60  # longest token life used (Twitch's own varies around it)
 
 
 class IgdbError(Exception):
@@ -84,6 +85,15 @@ def urllib_transport(timeout: float = 20.0) -> Transport:
 
 def _quote(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+# Typographic quotes as ASCII ones, trademark signs dropped: IGDB's search finds nothing for TA's
+# "Assassin’s Creed® IV: Black Flag" (Task 9, recorded) but finds "Assassin's Creed IV: Black Flag".
+_SEARCH_FOLD = str.maketrans({**QUOTES, "™": None, "®": None, "©": None})
+
+
+def _search_text(text: str) -> str:
+    return text.translate(_SEARCH_FOLD).strip()
 
 
 def _ascii_fragments(text: str) -> list[str]:
@@ -181,10 +191,11 @@ class Igdb:
             token, ttl = payload["access_token"], float(payload.get("expires_in", 3600))
         except (ValueError, KeyError, TypeError, AttributeError):
             token = None
-        if token is not None and not (math.isfinite(ttl) and 0 < ttl <= _MAX_TOKEN_TTL):
+        if token is not None and not (math.isfinite(ttl) and ttl > 0):
             token = None
         if token is None:
             raise IgdbError("IGDB token response unreadable", 60)
+        ttl = min(ttl, _MAX_TOKEN_TTL)  # Twitch answers ~55-65 days; a longer life is cut, never refused
         self._token = token
         self._token_expires = now + timedelta(seconds=max(ttl - 60, 0))
         return token
@@ -297,6 +308,7 @@ class Igdb:
         return self.query("games", f"fields {GAME_FIELDS}; where bundles = ({int(bundle_id)}); limit 500;")
 
     def search(self, text: str, limit: int = 10) -> list[dict]:
+        text = _search_text(text)
         types = ",".join(str(t) for t in SEARCH_TYPES)
         found = self.query("games", f"search {_quote(text)}; fields {GAME_FIELDS}; "
                                     f"where game_type = ({types}); limit {int(limit)};")
