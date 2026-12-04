@@ -1,0 +1,141 @@
+"""Per-game answers: the copies, wishlist entries and related games behind a verdict (spec "Consumer
+interface", "Xbox status mapping and precedence").
+
+Entries are read exactly as `/v1/titles` reads them (`titles.ENTRY_FROM`, `titles.ACTIVE`): active entries,
+after the ignore and title overrides. An entry belongs to the game its current resolution points at: its IGDB
+game when resolved, otherwise its own provisional game (pending, in review or local). An ignored entry, or an
+untitled one no id lookup resolved, has no game. (Title rows differ on purpose: `titles.title_rows` gives a
+pending or in-review entry no game id, so unrelated entries that share a title still merge into one row.)
+
+- **Copies** (`owned`): the active copies of the game's library entries, each with its own status, plus a
+  *derived* copy for every active copy of a bundle that contains the game (`bundle_contains`): the bundle
+  copy's fields and status, `via_bundle` = the bundle's game id. Only entries of effective kind `game`
+  derive anything, so a DLC-only bundle grants nothing.
+- **Kind**: an entry whose effective kind is not `game` (`resolve.EFFECTIVE_KIND`) counts only towards a game
+  that is itself a DLC type. DLC therefore never makes a base game owned, and apps or demos stay out.
+- **Wishlisted**: the game's active wishlist entries, plus those of a wishlisted bundle that contains it
+  (`via_bundle`); a wishlist entry never makes anything owned.
+- `in_library`: any copy is `owned`. `in_wishlist`: anything is wishlisted. `verdict`: the strongest of
+  `VERDICTS` present (copy statuses, and `wishlisted`), else `none`.
+- **Related**: games linked by `remaster_of`, `remake_of` or `port_of` in either direction, with their own
+  `in_library` / `in_wishlist`, never as owned. `relation` reads from the related game's side: `remaster_of`
+  (it is a remaster of this game) or `has_remaster` (this game is a remaster of it).
+
+`answer_for` raises `KeyError` for an unknown id, a stub (`games.STUB_WHERE`) and an orphaned provisional
+game (no current resolution of an active entry points at it); none of them is ever listed as related. Run it
+inside the caller's read transaction for one consistent snapshot.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Collection
+from dataclasses import dataclass
+
+from .games import DLC_TYPES, STUB_WHERE
+from .readiness import EFFECTIVE_TITLE
+from .resolve import EFFECTIVE_KIND
+from .titles import ACTIVE, COPY_JOIN, ENTRY_FROM
+
+VERDICTS = ("owned", "subscription", "wishlisted", "unconfirmed", "no_longer_have")  # strongest first
+_RELATED_KINDS = {"remaster_of": "has_remaster", "remake_of": "has_remake", "port_of": "has_port"}
+_DLC_SQL = ", ".join(f"'{t}'" for t in sorted(DLC_TYPES))
+# The entry may count towards its resolution's game `g`: a game-kind entry, or any entry of a DLC-type game.
+_COUNTS = f"({EFFECTIVE_KIND} = 'game' OR g.game_type IN ({_DLC_SQL}))"
+_IN_SOURCES = "e.source_id IN (SELECT value FROM json_each(?))"
+_IN_BUNDLE = ("r.state = 'resolved' AND " + EFFECTIVE_KIND + " = 'game' AND r.game_id IN "
+              "(SELECT game_id FROM relation WHERE kind = 'bundle_contains' AND other_id = ?)")
+_COPY_COLS = ("e.source_id, e.source_key, c.platforms, c.platform_basis, c.storefront, c.format, c.status, "
+              "c.status_detail, c.evidence, c.acquired_at")
+
+
+@dataclass(frozen=True)
+class CopyView:
+    platforms: tuple[str, ...]
+    platform_basis: str
+    storefront: str
+    format: str
+    status: str
+    status_detail: str | None
+    evidence: str | None
+    source: str
+    acquired_at: str | None
+    via_bundle: int | None
+
+
+@dataclass(frozen=True)
+class GameAnswer:
+    game: dict
+    owned: tuple[CopyView, ...]
+    wishlisted: tuple[dict, ...]
+    related: tuple[dict, ...]
+    in_library: bool
+    in_wishlist: bool
+    verdict: str
+
+
+def _game(conn: sqlite3.Connection, game_id: int) -> sqlite3.Row:
+    """The game row, or KeyError for an unknown id, a stub or an orphaned provisional game."""
+    row = conn.execute(f"SELECT id, igdb_id, name, provisional_source, ({STUB_WHERE}) AS stub FROM game WHERE id = ?",
+                       (game_id,)).fetchone()
+    if row is None or row["stub"]:
+        raise KeyError(game_id)
+    if row["provisional_source"] is not None and conn.execute(
+            f"SELECT 1 {ENTRY_FROM} WHERE {ACTIVE} AND r.game_id = ? LIMIT 1", (game_id,)).fetchone() is None:
+        raise KeyError(game_id)
+    return row
+
+
+def _copies(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[CopyView, ...]:
+    base = f"{ENTRY_FROM} {COPY_JOIN} WHERE {ACTIVE} AND s.list = 'library' AND {_IN_SOURCES}"
+    rows = conn.execute(f"SELECT {_COPY_COLS}, NULL AS via {base} AND r.game_id = ? AND {_COUNTS}",
+                        (sources, game_id)).fetchall()
+    rows += conn.execute(f"SELECT {_COPY_COLS}, r.game_id AS via {base} AND {_IN_BUNDLE}",
+                         (sources, game_id)).fetchall()
+    rows.sort(key=lambda r: (r["via"] is not None, r["via"] or 0, r["source_id"], r["source_key"], r["format"]))
+    return tuple(CopyView(tuple(json.loads(r["platforms"])), r["platform_basis"], r["storefront"], r["format"],
+                          r["status"], r["status_detail"] or None, r["evidence"], r["source_id"], r["acquired_at"],
+                          r["via"]) for r in rows)
+
+
+def _wishes(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[dict, ...]:
+    base = (f"SELECT e.source_id, e.source_key, {EFFECTIVE_TITLE} AS title, {{via}} AS via {ENTRY_FROM} "
+            f"WHERE {ACTIVE} AND s.list = 'wishlist' AND {_IN_SOURCES}")
+    rows = conn.execute(base.format(via="NULL") + f" AND r.game_id = ? AND {_COUNTS}", (sources, game_id)).fetchall()
+    rows += conn.execute(base.format(via="r.game_id") + f" AND {_IN_BUNDLE}", (sources, game_id)).fetchall()
+    rows.sort(key=lambda r: (r["via"] is not None, r["via"] or 0, r["source_id"], r["source_key"]))
+    return tuple({"source": r["source_id"], "title": r["title"], "via_bundle": r["via"]} for r in rows)
+
+
+def _related(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[dict, ...]:
+    kinds = json.dumps(sorted(_RELATED_KINDS))
+    links = [(r[0], r[1]) for r in conn.execute(
+        "SELECT game_id, kind FROM relation WHERE other_id = ? AND kind IN (SELECT value FROM json_each(?))",
+        (game_id, kinds))]
+    links += [(r[0], _RELATED_KINDS[r[1]]) for r in conn.execute(
+        "SELECT other_id, kind FROM relation WHERE game_id = ? AND kind IN (SELECT value FROM json_each(?))",
+        (game_id, kinds))]
+    found = []
+    for other, relation in sorted(links):
+        try:
+            g = _game(conn, other)
+        except KeyError:  # a stub, not fetched yet
+            continue
+        owned, wishes = _copies(conn, other, sources), _wishes(conn, other, sources)
+        found.append({"id": g["id"], "igdb_id": g["igdb_id"], "name": g["name"], "relation": relation,
+                      "in_library": any(c.status == "owned" for c in owned), "in_wishlist": bool(wishes)})
+    return tuple(found)
+
+
+def answer_for(conn: sqlite3.Connection, game_id: int, sources: Collection[str]) -> GameAnswer:
+    """The answer for one game from the entries of `sources` (see the module docstring)."""
+    g = _game(conn, game_id)
+    src = json.dumps(sorted(sources))
+    owned, wishes = _copies(conn, game_id, src), _wishes(conn, game_id, src)
+    present = {c.status for c in owned} | ({"wishlisted"} if wishes else set())
+    return GameAnswer(
+        game={"id": g["id"], "igdb_id": g["igdb_id"], "name": g["name"]},
+        owned=owned, wishlisted=wishes, related=_related(conn, game_id, src),
+        in_library=any(c.status == "owned" for c in owned), in_wishlist=bool(wishes),
+        verdict=next((v for v in VERDICTS if v in present), "none"))
