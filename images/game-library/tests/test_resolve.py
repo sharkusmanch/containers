@@ -1,0 +1,639 @@
+"""The resolver: entries to games by id, then by title, with review, retry and stub back-fill."""
+import json
+import logging
+import sqlite3
+import threading
+import time
+from datetime import timedelta
+
+import pytest
+
+from gamelib.db import connect, migrate
+from gamelib.games import is_stub, upsert_igdb_game
+from gamelib.igdb import IgdbError
+from gamelib.ingest import apply_snapshot
+from gamelib.overrides import set_ignored, set_title
+from gamelib.resolve import (BUSY_DELAY, IDLE_DELAY, Worker, basis_of, effective_kind, ids_for,
+                             resolve_one, resolve_pending)
+from gamelib.sources import REGISTRY, ensure_sources
+from gamelib.timeutil import fmt_ts, parse_ts
+
+NOW = parse_ts("2026-12-04T10:00:00Z")
+COUNT_KEYS = {"resolved", "needs_review", "local", "deferred", "skipped", "stubs_filled"}
+
+
+def rec(igdb_id, name, game_type=0, **kw):
+    return {"id": igdb_id, "name": name, "game_type": game_type, **kw}
+
+
+class FakeIgdb:
+    """The four methods the resolver uses, answering from dicts; `fail` makes a method raise."""
+
+    def __init__(self, external=None, records=(), searches=None, bundles=None):
+        self.external = dict(external or {})  # uid -> IGDB id
+        self.records = {r["id"]: r for r in records}  # IGDB id -> record
+        self.searches = dict(searches or {})  # exact text -> [records]
+        self.bundles = dict(bundles or {})  # bundle IGDB id -> [records]
+        self.calls: list[tuple] = []
+        self.fail: dict[str, Exception] = {}
+
+    def _call(self, name, *args):
+        self.calls.append((name, *args))
+        if name in self.fail:
+            raise self.fail[name]
+
+    def by_external(self, source_ids, uids):
+        self._call("by_external", tuple(source_ids), tuple(uids))
+        return {u: self.external[u] for u in uids if u in self.external}
+
+    def games(self, ids):
+        self._call("games", tuple(ids))
+        return [self.records[i] for i in ids if i in self.records]
+
+    def bundle_contents(self, bundle_id):
+        self._call("bundle_contents", bundle_id)
+        return list(self.bundles.get(bundle_id, ()))
+
+    def search(self, text, limit=10):
+        self._call("search", text)
+        return list(self.searches.get(text, ()))
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+_gen = [0]
+
+
+def ingest(conn, source_id, entries, now=NOW):
+    _gen[0] += 1
+    at = fmt_ts(now + timedelta(microseconds=_gen[0]))
+    apply_snapshot(conn, source_id, {"generation": at, "attempt_at": at, "completeness": {"proof": "none"},
+                                     "entries": entries}, now + timedelta(seconds=1))
+
+
+def steam(appid, title, kind="game"):
+    return {"key": str(appid), "title": title, "kind": kind, "fields": {"appid": appid}}
+
+
+def ms(key, title):
+    return {"key": key, "title": title, "kind": "Game", "fields": {"platforms": ["Xbox"], "evidence": "paid"}}
+
+
+def ta(key, title):
+    return {"key": key, "title": title, "fields": {"platform": "Xbox One", "ownership": "Owned", "media": "Digital"}}
+
+
+def res(conn, source_id, key):
+    row = conn.execute("SELECT * FROM resolution WHERE source_id = ? AND source_key = ?", (source_id, key)).fetchone()
+    return dict(row) if row else None
+
+
+def game(conn, game_id):
+    return dict(conn.execute("SELECT * FROM game WHERE id = ?", (game_id,)).fetchone())
+
+
+def igdb_game(conn, igdb_id):
+    return dict(conn.execute("SELECT * FROM game WHERE igdb_id = ?", (igdb_id,)).fetchone())
+
+
+def states(conn):
+    return {r[0] for r in conn.execute("SELECT state FROM resolution")}
+
+
+# -- ids and basis ------------------------------------------------------------------------------
+
+def test_ids_for_each_source():
+    assert ids_for("steam-wishlist", "242050", {"appid": 242050}) == ((1,), "242050")
+    assert ids_for("xbox-microsoft", "9ABC", {}) == ((11, 54), "9ABC")
+    assert ids_for("xbox-wishlist", "9XYZ", {"platforms": None}) == ((11, 54), "9XYZ")
+    assert ids_for("xbox-ta", "ta-1", {"platform": "Xbox One"}) is None
+    assert ids_for("steam-wishlist", "5", {}) is None
+    assert ids_for("steam-wishlist", "5", {"appid": True}) is None
+
+
+def test_basis_uses_normalised_title_and_lookup_ids():
+    assert basis_of("xbox-microsoft", "Halo™", {}) == basis_of("xbox-microsoft", "  HALO ", {})
+    assert basis_of("xbox-microsoft", "Halo", {}) != basis_of("xbox-microsoft", "Halo 2", {})
+    assert basis_of("steam-wishlist", "Halo", {"appid": 1}) != basis_of("steam-wishlist", "Halo", {"appid": 2})
+    assert basis_of("xbox-ta", "!!!", {}) != basis_of("xbox-ta", "???", {})
+    assert len(basis_of("xbox-ta", "Halo", {})) == 64
+
+
+# -- the outcomes -------------------------------------------------------------------------------
+
+def test_steam_appid_hit_resolves_by_id(conn):
+    ingest(conn, "steam-wishlist", [steam(242050, "Hollow Knight")])
+    igdb = FakeIgdb(external={"242050": 7}, records=[rec(7, "Hollow Knight")])
+    counts = resolve_pending(conn, igdb, NOW)
+    assert counts == {**dict.fromkeys(COUNT_KEYS, 0), "resolved": 1}
+    r = res(conn, "steam-wishlist", "242050")
+    assert (r["state"], r["method"], r["confidence"], r["attempts"], r["next_try_at"]) == (
+        "resolved", "id:steam", 1.0, 0, None)
+    assert game(conn, r["game_id"])["igdb_id"] == 7
+    assert igdb.calls[0] == ("by_external", (1,), ("242050",))
+    assert "search" not in igdb.names()
+
+
+def test_microsoft_id_miss_then_title_hit(conn):
+    ingest(conn, "xbox-microsoft", [ms("9ABC", "Hollow Knight")])
+    igdb = FakeIgdb(searches={"Hollow Knight": [rec(7, "Hollow Knight")]})
+    assert resolve_pending(conn, igdb, NOW)["resolved"] == 1
+    r = res(conn, "xbox-microsoft", "9ABC")
+    assert (r["state"], r["method"], r["rule"], r["confidence"]) == ("resolved", "title", "exact-alias", 0.95)
+    assert game(conn, r["game_id"])["igdb_id"] == 7
+    assert igdb.calls[0] == ("by_external", (11, 54), ("9ABC",))
+    assert igdb.calls[-1] == ("search", "Hollow Knight")
+
+
+def test_ta_title_uncertain_goes_to_review_with_candidates(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Space Hall")])
+    igdb = FakeIgdb(searches={"Space Hall": [rec(8, "Space Hall (2008)")]})
+    assert resolve_pending(conn, igdb, NOW)["needs_review"] == 1
+    r = res(conn, "xbox-ta", "ta-1")
+    assert (r["state"], r["method"], r["rule"]) == ("needs_review", "title", "exact-alias")
+    cands = json.loads(r["candidates"])
+    assert [c["game_id"] for c in cands] == [igdb_game(conn, 8)["id"]]
+    assert "by_external" not in igdb.names()  # TA rows carry no store id
+    # still queryable by its own title: a provisional game of its own, never the candidate
+    g = game(conn, r["game_id"])
+    assert (g["provisional_source"], g["provisional_key"], g["name"], g["igdb_id"]) == (
+        "xbox-ta", "ta-1", "Space Hall", None)
+
+
+def test_no_candidate_goes_local_with_provisional_game(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Homebrew Thing")])
+    assert resolve_pending(conn, FakeIgdb(), NOW)["local"] == 1
+    r = res(conn, "xbox-ta", "ta-1")
+    assert r["state"] == "local"
+    g = game(conn, r["game_id"])
+    assert (g["provisional_source"], g["provisional_key"], g["name"]) == ("xbox-ta", "ta-1", "Homebrew Thing")
+
+
+def test_dlc_product_by_id_makes_effective_kind_dlc(conn):
+    ingest(conn, "xbox-microsoft", [ms("9DLC", "Some Game: Season Pass")])
+    igdb = FakeIgdb(external={"9DLC": 70}, records=[rec(70, "Some Game: Season Pass", game_type=7)])
+    resolve_pending(conn, igdb, NOW)
+    r = res(conn, "xbox-microsoft", "9DLC")
+    assert (r["state"], r["method"]) == ("resolved", "id:microsoft")
+    assert conn.execute("SELECT kind FROM entry WHERE source_key = '9DLC'").fetchone()[0] == "game"
+    assert effective_kind(conn, "xbox-microsoft", "9DLC") == "dlc"
+
+
+def test_game_by_id_keeps_entry_kind(conn):
+    ingest(conn, "steam-wishlist", [steam(242050, "Hollow Knight")])
+    resolve_pending(conn, FakeIgdb(external={"242050": 7}, records=[rec(7, "Hollow Knight")]), NOW)
+    assert effective_kind(conn, "steam-wishlist", "242050") == "game"
+
+
+def test_dlc_by_title_goes_to_review(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Some Game Season Pass")])
+    igdb = FakeIgdb(searches={"Some Game Season Pass": [rec(70, "Some Game Season Pass", game_type=7)]})
+    assert resolve_pending(conn, igdb, NOW)["needs_review"] == 1
+    r = res(conn, "xbox-ta", "ta-1")
+    assert r["state"] == "needs_review"
+    assert [c["game_id"] for c in json.loads(r["candidates"])] == [igdb_game(conn, 70)["id"]]
+    assert effective_kind(conn, "xbox-ta", "ta-1") == "game"
+
+
+def test_bundle_by_id_links_children(conn):
+    ingest(conn, "xbox-microsoft", [ms("9YAK", "The Yakuza Remastered Collection")])
+    igdb = FakeIgdb(external={"9YAK": 50}, records=[rec(50, "The Yakuza Remastered Collection", game_type=3)],
+                    bundles={50: [rec(51, "Yakuza 3 Remastered", game_type=9), rec(52, "Yakuza 4 Remastered", game_type=9),
+                                  rec(53, "Yakuza Bonus Pack", game_type=13)]})
+    resolve_pending(conn, igdb, NOW)
+    r = res(conn, "xbox-microsoft", "9YAK")
+    assert r["state"] == "resolved"
+    children = {row[0] for row in conn.execute(
+        "SELECT g.igdb_id FROM relation rel JOIN game g ON g.id = rel.other_id "
+        "WHERE rel.game_id = ? AND rel.kind = 'bundle_contains'", (r["game_id"],))}
+    assert children == {51, 52}
+    assert ("bundle_contents", 50) in igdb.calls
+
+
+def test_title_match_sees_the_family_of_a_search_result(conn):
+    """An edition from search plus its base already known locally: both reach match_title, which folds."""
+    upsert_igdb_game(conn, rec(300, "Persona 4 Golden"), NOW)
+    ingest(conn, "xbox-ta", [ta("ta-1", "Persona 4")])
+    igdb = FakeIgdb(searches={"Persona 4": [rec(301, "Persona 4 Golden Complete Edition", version_parent=300)]})
+    resolve_pending(conn, igdb, NOW)
+    r = res(conn, "xbox-ta", "ta-1")
+    assert (r["state"], r["rule"]) == ("resolved", "edition-subset")
+    assert game(conn, r["game_id"])["igdb_id"] == 300
+
+
+def test_a_stub_family_member_is_never_a_candidate(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Persona 4")])
+    igdb = FakeIgdb(searches={"Persona 4": [rec(301, "Persona 4 Golden Complete Edition", version_parent=300)]})
+    resolve_pending(conn, igdb, NOW, budget=1)  # no budget left for back-fill: 300 stays a stub
+    stub = igdb_game(conn, 300)
+    assert is_stub(stub)
+    r = res(conn, "xbox-ta", "ta-1")
+    assert r["state"] == "needs_review"
+    assert stub["id"] not in {c["game_id"] for c in json.loads(r["candidates"])}
+    assert r["game_id"] != stub["id"]
+
+
+# -- stubs: unknown, never resolved to ----------------------------------------------------------
+
+def test_id_hit_on_a_stub_fetches_the_record(conn):
+    upsert_igdb_game(conn, rec(1, "Halo 3: ODST", version_parent=7), NOW)  # 7 becomes a stub
+    assert is_stub(igdb_game(conn, 7))
+    ingest(conn, "steam-wishlist", [steam(400, "Halo 3")])
+    igdb = FakeIgdb(external={"400": 7}, records=[rec(7, "Halo 3")])
+    resolve_pending(conn, igdb, NOW)
+    r = res(conn, "steam-wishlist", "400")
+    assert r["state"] == "resolved"
+    g = game(conn, r["game_id"])
+    assert (g["igdb_id"], g["name"]) == (7, "Halo 3")
+    assert ("games", (7,)) in igdb.calls
+
+
+def test_never_resolved_to_a_stub_igdb_does_not_return(conn):
+    upsert_igdb_game(conn, rec(1, "Halo 3: ODST", version_parent=7), NOW)
+    stub_id = igdb_game(conn, 7)["id"]
+    ingest(conn, "steam-wishlist", [steam(400, "Halo 3")])
+    igdb = FakeIgdb(external={"400": 7})  # IGDB maps the appid, then has no record for the game
+    resolve_pending(conn, igdb, NOW)
+    r = res(conn, "steam-wishlist", "400")
+    assert r["state"] == "local" and r["game_id"] != stub_id
+    assert is_stub(igdb_game(conn, 7))
+
+
+def test_nameless_record_is_not_resolved_to(conn):
+    ingest(conn, "steam-wishlist", [steam(400, "Halo 3")])
+    igdb = FakeIgdb(external={"400": 7}, records=[{"id": 7, "name": ""}],
+                    searches={"Halo 3": [{"id": 7, "name": ""}]})
+    resolve_pending(conn, igdb, NOW)
+    r = res(conn, "steam-wishlist", "400")
+    assert r["state"] == "local"
+    assert conn.execute("SELECT COUNT(*) FROM game WHERE igdb_id = 7").fetchone()[0] == 0
+
+
+def test_stubs_are_back_filled_with_leftover_budget(conn):
+    upsert_igdb_game(conn, rec(1, "Halo 3: ODST", version_parent=7, remasters=[8]), NOW)
+    igdb = FakeIgdb(records=[rec(7, "Halo 3"), rec(8, "Halo 3: ODST Remastered", game_type=9)])
+    counts = resolve_pending(conn, igdb, NOW)
+    assert counts == {**dict.fromkeys(COUNT_KEYS, 0), "stubs_filled": 2}
+    assert igdb_game(conn, 7)["name"] == "Halo 3" and igdb_game(conn, 8)["name"] == "Halo 3: ODST Remastered"
+
+
+def test_stub_back_fill_counts_against_the_budget(conn):
+    upsert_igdb_game(conn, rec(1, "Hub", remasters=[11, 12, 13]), NOW)
+    ingest(conn, "xbox-ta", [ta("ta-1", "Homebrew Thing")])
+    igdb = FakeIgdb(records=[rec(11, "A"), rec(12, "B"), rec(13, "C")])
+    counts = resolve_pending(conn, igdb, NOW, budget=3)
+    assert counts["local"] == 1 and counts["stubs_filled"] == 2
+    assert [c for c in igdb.calls if c[0] == "games"] == [("games", (11, 12))]
+
+
+def test_a_missing_stub_does_not_spin(conn):
+    upsert_igdb_game(conn, rec(1, "Halo 3: ODST", version_parent=7), NOW)
+    igdb = FakeIgdb()  # IGDB never returns 7
+    assert resolve_pending(conn, igdb, NOW)["stubs_filled"] == 0
+    assert resolve_pending(conn, igdb, NOW + timedelta(minutes=5))["stubs_filled"] == 0
+    assert igdb.names() == ["games"]  # asked once, not again on the next pass
+    assert is_stub(igdb_game(conn, 7))
+    resolve_pending(conn, igdb, NOW + timedelta(days=2))
+    assert igdb.names() == ["games", "games"]  # retried a day later
+
+
+def test_igdb_error_during_back_fill_stops_without_damage(conn):
+    upsert_igdb_game(conn, rec(1, "Halo 3: ODST", version_parent=7), NOW)
+    igdb = FakeIgdb(records=[rec(7, "Halo 3")])
+    igdb.fail["games"] = IgdbError("IGDB unavailable", 60)
+    assert resolve_pending(conn, igdb, NOW)["stubs_filled"] == 0
+    assert is_stub(igdb_game(conn, 7))
+    del igdb.fail["games"]
+    assert resolve_pending(conn, igdb, NOW)["stubs_filled"] == 1
+
+
+# -- outages ------------------------------------------------------------------------------------
+
+def test_igdb_error_mid_batch_defers_and_stops(conn):
+    ingest(conn, "xbox-ta", [ta("a", "Alpha"), ta("b", "Bravo"), ta("c", "Charlie")])
+    igdb = FakeIgdb(searches={"Alpha": [rec(1, "Alpha")], "Bravo": [rec(2, "Bravo")], "Charlie": [rec(3, "Charlie")]})
+    real_search = igdb.search
+
+    def search(text, limit=10):
+        if text == "Bravo":
+            igdb.calls.append(("search", text))
+            raise IgdbError("IGDB unavailable (/games, status 503)", 60)
+        return real_search(text, limit)
+
+    igdb.search = search
+    counts = resolve_pending(conn, igdb, NOW)
+    assert counts == {**dict.fromkeys(COUNT_KEYS, 0), "resolved": 1, "deferred": 1}
+    assert res(conn, "xbox-ta", "a")["state"] == "resolved"
+    b, c = res(conn, "xbox-ta", "b"), res(conn, "xbox-ta", "c")
+    assert (b["state"], b["attempts"], b["next_try_at"], b["game_id"]) == (
+        "pending", 1, fmt_ts(NOW + timedelta(seconds=60)), None)
+    assert (c["state"], c["attempts"], c["next_try_at"]) == ("pending", 0, None)
+    assert ("search", "Charlie") not in igdb.calls  # the batch stopped
+    assert states(conn) == {"resolved", "pending"}  # nothing went to review or local
+    assert conn.execute("SELECT COUNT(*) FROM game WHERE provisional_source IS NOT NULL").fetchone()[0] == 0
+    igdb.search = real_search
+    later = resolve_pending(conn, igdb, NOW + timedelta(seconds=61))
+    assert later["resolved"] == 2
+    assert res(conn, "xbox-ta", "b")["attempts"] == 0
+
+
+@pytest.mark.parametrize("stage", ["by_external", "games", "bundle_contents", "search"])
+def test_an_outage_at_any_stage_leaves_the_entry_pending(conn, stage):
+    ingest(conn, "xbox-microsoft", [ms("9YAK", "The Yakuza Remastered Collection")])
+    hit = stage != "search"
+    igdb = FakeIgdb(external={"9YAK": 50} if hit else {},
+                    records=[rec(50, "The Yakuza Remastered Collection", game_type=3)],
+                    bundles={50: [rec(51, "Yakuza 3 Remastered", game_type=9)]},
+                    searches={"The Yakuza Remastered Collection": []})
+    igdb.fail[stage] = IgdbError("IGDB rate limited", 60)
+    counts = resolve_pending(conn, igdb, NOW)
+    assert counts["deferred"] == 1 and counts["local"] == counts["needs_review"] == counts["resolved"] == 0
+    r = res(conn, "xbox-microsoft", "9YAK")
+    assert (r["state"], r["game_id"], r["attempts"], r["next_try_at"]) == (
+        "pending", None, 1, fmt_ts(NOW + timedelta(seconds=60)))
+    assert igdb.calls[-1][0] == stage
+    assert resolve_pending(conn, igdb, NOW + timedelta(seconds=30))["deferred"] == 0  # waits it out
+
+
+def test_an_outage_on_a_resolved_entry_never_moves_it_to_review(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Alpha")])
+    igdb = FakeIgdb(searches={"Alpha": [rec(1, "Alpha")]})
+    resolve_pending(conn, igdb, NOW)
+    set_title(conn, "xbox-ta", "ta-1", "Alpha Remake", NOW)
+    igdb.fail["search"] = IgdbError("IGDB unavailable", 60)
+    resolve_pending(conn, igdb, NOW)
+    assert res(conn, "xbox-ta", "ta-1")["state"] == "pending"
+    assert res(conn, "xbox-ta", "ta-1")["attempts"] == 1
+
+
+def test_untitled_entry_with_no_id_hit_waits(conn):
+    ingest(conn, "steam-wishlist", [steam(999, "")])
+    igdb = FakeIgdb()
+    counts = resolve_pending(conn, igdb, NOW)
+    assert counts["deferred"] == 1 and counts["local"] == 0
+    r = res(conn, "steam-wishlist", "999")
+    assert (r["state"], r["attempts"]) == ("pending", 0)
+    assert "search" not in igdb.names()
+    assert resolve_pending(conn, igdb, NOW + timedelta(minutes=5))["deferred"] == 0
+    ingest(conn, "steam-wishlist", [steam(999, "Hollow Knight")], now=NOW + timedelta(minutes=10))
+    igdb.searches["Hollow Knight"] = [rec(7, "Hollow Knight")]
+    assert resolve_pending(conn, igdb, NOW + timedelta(minutes=10))["resolved"] == 1
+
+
+# -- titles that change -------------------------------------------------------------------------
+
+def test_title_gaining_trademark_is_not_re_resolved(conn):
+    ingest(conn, "xbox-microsoft", [ms("9H", "Halo Infinite")])
+    igdb = FakeIgdb(searches={"Halo Infinite": [rec(5, "Halo Infinite")]})
+    resolve_pending(conn, igdb, NOW)
+    before, calls = res(conn, "xbox-microsoft", "9H"), len(igdb.calls)
+    ingest(conn, "xbox-microsoft", [ms("9H", "Halo Infinite™")], now=NOW + timedelta(hours=1))
+    assert res(conn, "xbox-microsoft", "9H") == before
+    assert resolve_pending(conn, igdb, NOW + timedelta(hours=1)) == dict.fromkeys(COUNT_KEYS, 0)
+    assert len(igdb.calls) == calls
+
+
+def test_renamed_entry_is_re_resolved_once(conn):
+    ingest(conn, "xbox-wishlist", [ms("9W", "Project Codename")])
+    igdb = FakeIgdb(searches={"Project Codename": [], "Real Name": [rec(9, "Real Name")]})
+    resolve_pending(conn, igdb, NOW)
+    assert res(conn, "xbox-wishlist", "9W")["state"] == "local"
+    later = NOW + timedelta(hours=1)
+    ingest(conn, "xbox-wishlist", [ms("9W", "Real Name")], now=later)
+    assert res(conn, "xbox-wishlist", "9W")["state"] == "pending"
+    assert resolve_pending(conn, igdb, later)["resolved"] == 1
+    assert game(conn, res(conn, "xbox-wishlist", "9W")["game_id"])["igdb_id"] == 9
+    calls = len(igdb.calls)
+    ingest(conn, "xbox-wishlist", [ms("9W", "Real Name")], now=later + timedelta(hours=1))
+    assert resolve_pending(conn, igdb, later + timedelta(hours=1)) == dict.fromkeys(COUNT_KEYS, 0)
+    assert len(igdb.calls) == calls
+
+
+def test_override_title_change_is_re_resolved_with_the_override(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Wrong Name")])
+    igdb = FakeIgdb(searches={"Right Name": [rec(9, "Right Name")]})
+    resolve_pending(conn, igdb, NOW)
+    set_title(conn, "xbox-ta", "ta-1", "Right Name", NOW)
+    assert resolve_pending(conn, igdb, NOW)["resolved"] == 1
+    assert igdb.calls[-1] == ("search", "Right Name")
+
+
+def test_pinned_resolution_survives_a_rename(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Alpha")])
+    igdb = FakeIgdb(searches={"Alpha": [rec(1, "Alpha")], "Bravo": [rec(2, "Bravo")]})
+    resolve_pending(conn, igdb, NOW)
+    conn.execute("UPDATE resolution SET pinned = 1, method = 'override'")
+    pinned, calls = res(conn, "xbox-ta", "ta-1"), len(igdb.calls)
+    later = NOW + timedelta(hours=1)
+    ingest(conn, "xbox-ta", [ta("ta-1", "Bravo")], now=later)
+    assert res(conn, "xbox-ta", "ta-1") == pinned
+    assert resolve_pending(conn, igdb, later) == dict.fromkeys(COUNT_KEYS, 0)
+    assert resolve_one(conn, igdb, "xbox-ta", "ta-1", later) == "resolved"
+    assert res(conn, "xbox-ta", "ta-1") == pinned and len(igdb.calls) == calls
+
+
+def test_ignored_entry_is_skipped(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Alpha"), ta("ta-2", "Bravo")])
+    set_ignored(conn, "xbox-ta", "ta-1", True, NOW)
+    igdb = FakeIgdb(searches={"Alpha": [rec(1, "Alpha")], "Bravo": [rec(2, "Bravo")]})
+    counts = resolve_pending(conn, igdb, NOW)
+    assert counts["skipped"] == 1 and counts["resolved"] == 1
+    assert ("search", "Alpha") not in igdb.calls
+    r = res(conn, "xbox-ta", "ta-1")
+    assert (r["state"], r["game_id"]) == ("ignored", None)
+    assert resolve_pending(conn, igdb, NOW)["skipped"] == 0  # not revisited
+    set_ignored(conn, "xbox-ta", "ta-1", False, NOW)
+    assert resolve_pending(conn, igdb, NOW)["resolved"] == 1
+    assert res(conn, "xbox-ta", "ta-1")["state"] == "resolved"
+
+
+def test_resolve_one_returns_the_new_state(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Alpha")])
+    assert resolve_one(conn, FakeIgdb(), "xbox-ta", "ta-1", NOW) == "local"
+    igdb = FakeIgdb(searches={"Alpha": [rec(1, "Alpha")]})
+    assert resolve_one(conn, igdb, "xbox-ta", "ta-1", NOW) == "resolved"
+    igdb.fail["search"] = IgdbError("IGDB unavailable", 60)
+    with pytest.raises(IgdbError):
+        resolve_one(conn, igdb, "xbox-ta", "ta-1", NOW)
+    assert res(conn, "xbox-ta", "ta-1")["state"] == "pending"
+
+
+def test_gone_entries_are_not_resolved(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Alpha")])
+    conn.execute("UPDATE entry SET gone_at = ?", (fmt_ts(NOW),))
+    igdb = FakeIgdb()
+    assert resolve_pending(conn, igdb, NOW) == dict.fromkeys(COUNT_KEYS, 0)
+    assert igdb.calls == []
+
+
+# -- ingest -------------------------------------------------------------------------------------
+
+def test_ingest_marks_new_entries_pending_in_its_transaction(tmp_path):
+    path = str(tmp_path / "db.sqlite")
+    c = connect(path)
+    migrate(c)
+    ensure_sources(c, REGISTRY)
+    ingest(c, "steam-wishlist", [steam(1, "One"), steam(2, "")])
+    c.close()  # a crash after the commit: the rows are there
+    c = connect(path)
+    rows = {r["source_key"]: dict(r) for r in c.execute("SELECT * FROM resolution")}
+    assert set(rows) == {"1", "2"}
+    assert rows["1"]["state"] == rows["2"]["state"] == "pending"
+    assert rows["1"]["basis"] == basis_of("steam-wishlist", "One", {"appid": 1})
+    c.close()
+
+
+def test_a_failed_ingest_leaves_no_pending_rows(conn):
+    conn.execute("CREATE TRIGGER boom BEFORE UPDATE OF accepted_generation ON source "
+                 "BEGIN SELECT RAISE(ABORT, 'boom'); END")
+    with pytest.raises(sqlite3.IntegrityError):
+        ingest(conn, "xbox-ta", [ta("ta-1", "Alpha")])
+    assert conn.execute("SELECT COUNT(*) FROM resolution").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM entry").fetchone()[0] == 0
+
+
+def test_ingest_basis_uses_the_kept_title_and_the_override(conn):
+    ingest(conn, "steam-wishlist", [steam(1, "One")])
+    resolve_pending(conn, FakeIgdb(external={"1": 3}, records=[rec(3, "One")]), NOW)
+    ingest(conn, "steam-wishlist", [steam(1, "")])  # an untitled delivery keeps the stored title
+    assert res(conn, "steam-wishlist", "1")["state"] == "resolved"
+    ingest(conn, "xbox-ta", [ta("ta-1", "Alpha")])
+    resolve_pending(conn, FakeIgdb(searches={"Better": [rec(4, "Better")]}), NOW)
+    set_title(conn, "xbox-ta", "ta-1", "Better", NOW)
+    resolve_pending(conn, FakeIgdb(searches={"Better": [rec(4, "Better")]}), NOW)
+    assert res(conn, "xbox-ta", "ta-1")["state"] == "resolved"
+    ingest(conn, "xbox-ta", [ta("ta-1", "Alpha")])  # same source title, override unchanged
+    assert res(conn, "xbox-ta", "ta-1")["state"] == "resolved"
+
+
+# -- the worker ---------------------------------------------------------------------------------
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = str(tmp_path / "w.sqlite")
+    c = connect(path)
+    migrate(c)
+    ensure_sources(c, REGISTRY)
+    c.close()
+    return path
+
+
+def _ingest_at(path, source_id, entries):
+    c = connect(path)
+    ingest(c, source_id, entries)
+    c.close()
+
+
+def make_worker(path, igdb, **kw):
+    made = []
+
+    def factory():
+        made.append(igdb)
+        return igdb
+
+    w = Worker(lambda: connect(path), factory, clock=lambda: NOW, **kw)
+    return w, made
+
+
+def test_worker_idle_busy_and_outage_delays(db_path):
+    igdb = FakeIgdb(searches={"Alpha": [rec(1, "Alpha")], "Bravo": [rec(2, "Bravo")]})
+    w, made = make_worker(db_path, igdb, budget=1)
+    assert w.run_once() == IDLE_DELAY == 300
+    _ingest_at(db_path, "xbox-ta", [ta("a", "Alpha"), ta("b", "Bravo")])
+    assert w.run_once() == BUSY_DELAY == 30  # one done, one left
+    assert w.run_once() == IDLE_DELAY
+    _ingest_at(db_path, "xbox-ta", [ta("c", "Charlie")])
+    igdb.fail["search"] = IgdbError("IGDB rate limited", 42)
+    assert w.run_once() == 42
+    assert len(made) == 1  # one Igdb for the worker's life
+
+
+def test_worker_crash_is_logged_without_titles_and_the_loop_goes_on(db_path, caplog):
+    _ingest_at(db_path, "xbox-ta", [ta("a", "Alpha")])
+    igdb = FakeIgdb(searches={"Alpha": [rec(1, "Alpha")]})
+    delays, opened = [], []
+    w = None
+
+    def factory():
+        opened.append(1)
+        if len(opened) == 1:
+            raise sqlite3.OperationalError("disk I/O error near Secret Title")
+        return connect(db_path)
+
+    def sleep(s):
+        delays.append(s)
+        if len(delays) == 2:
+            w.stop(timeout=0)
+
+    w = Worker(factory, lambda: igdb, clock=lambda: NOW, sleep=sleep)
+    with caplog.at_level(logging.INFO, logger="gamelib.resolve"):
+        w.start()
+        w._thread.join(5)
+    assert not w._thread.is_alive()
+    assert delays == [IDLE_DELAY, IDLE_DELAY]  # the crashed pass, then a normal one
+    c = connect(db_path)
+    assert res(c, "xbox-ta", "a")["state"] == "resolved"
+    c.close()
+    warned = [r.getMessage() for r in caplog.records if r.levelno > logging.DEBUG]
+    assert warned and all("Secret Title" not in m for m in warned)
+
+
+def test_an_entry_that_raises_does_not_block_the_rest(conn, caplog):
+    ingest(conn, "xbox-ta", [ta("a", "Secret Title"), ta("b", "Bravo")])
+    igdb = FakeIgdb(searches={"Bravo": [rec(2, "Bravo")]})
+    real_search = igdb.search
+
+    def search(text, limit=10):
+        if text == "Secret Title":
+            raise RuntimeError("bad record shape near Secret Title")
+        return real_search(text, limit)
+
+    igdb.search = search
+    with caplog.at_level(logging.INFO, logger="gamelib.resolve"):
+        counts = resolve_pending(conn, igdb, NOW)
+    assert counts["resolved"] == 1 and counts["deferred"] == 1
+    a = res(conn, "xbox-ta", "a")
+    assert (a["state"], a["attempts"], a["game_id"], a["next_try_at"]) == (
+        "pending", 1, None, fmt_ts(NOW + timedelta(hours=1)))
+    assert res(conn, "xbox-ta", "b")["state"] == "resolved"
+    warned = [r.getMessage() for r in caplog.records if r.levelno > logging.DEBUG]
+    assert warned and all("Secret Title" not in m for m in warned)
+    assert resolve_pending(conn, igdb, NOW + timedelta(minutes=5))["deferred"] == 0  # waits, no spin
+
+
+def test_a_blank_title_is_treated_as_untitled(conn):
+    """Ingest strips such titles already; SQL TRIM (the effective title) only strips spaces."""
+    ingest(conn, "xbox-ta", [ta("a", "Alpha")])
+    conn.execute("UPDATE entry SET title = '\t'")
+    igdb = FakeIgdb()
+    assert resolve_pending(conn, igdb, NOW)["deferred"] == 1
+    assert igdb.calls == []
+    assert res(conn, "xbox-ta", "a")["state"] == "pending"
+
+
+def test_worker_stop_returns_promptly(db_path):
+    w, _ = make_worker(db_path, FakeIgdb())
+    w.start()
+    time.sleep(0.05)
+    t0 = time.monotonic()
+    w.stop()
+    assert time.monotonic() - t0 < 1.0
+    assert not any(t.name == "game-library-resolver" for t in threading.enumerate())
+
+
+def test_worker_uses_a_fresh_connection_per_pass(db_path):
+    opened = []
+
+    def factory():
+        c = connect(db_path)
+        opened.append(c)
+        return c
+
+    w = Worker(factory, lambda: FakeIgdb(), clock=lambda: NOW)
+    w.run_once()
+    w.run_once()
+    assert len(opened) == 2
+    for c in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            c.execute("SELECT 1")

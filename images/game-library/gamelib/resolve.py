@@ -1,0 +1,429 @@
+"""Resolve entries to games: by store id, then by title, with review and retry (spec "Resolving entries to
+games").
+
+Which entries need work (`resolve_pending`): active entries whose resolution is not pinned and that have no
+resolution row, a `pending` one, a `basis` that differs from the entry's current `basis_of`, a flipped ignore
+override, or a `next_try_at` that has passed. While a `next_try_at` lies ahead the entry waits, whatever else
+holds. A pinned resolution is never recomputed, and ingest never touches it.
+
+For one entry (`resolve_one`):
+
+1. An ignored entry is skipped: no IGDB call; its resolution is marked `ignored` so it is not revisited
+   until the override or the basis changes.
+2. Id lookup when `ids_for` gives ids: `by_external`, then the game record itself (`games`). An id IGDB has
+   no named record for counts as a miss (a stub is never resolved to). Hit: `resolved`, method
+   `id:<store>`, confidence 1.0. A DLC-type game resolved by id makes the entry's effective kind `dlc`
+   (`EFFECTIVE_KIND`); the entry's own `kind` column is not changed.
+3. Title: `search(effective title)`; the named results are upserted, and they plus each one's
+   `same_identity` family already known locally (stubs excluded by `candidates`) go to `match_title`.
+   `match` resolves (method `title`, with the rule and confidence) unless the game is a DLC type, which goes
+   to review; `uncertain` goes to `needs_review` with the candidates; `none` goes `local`. An entry in
+   review or local gets a provisional game of its own, so it stays queryable by its own title.
+4. A resolved bundle gets its contents (`bundle_contents` → `add_bundle_contents`).
+5. No title and no id hit: the entry stays `pending` and waits `UNTITLED_RETRY` (a title arriving changes
+   its basis, which ends the wait at once).
+
+An `IgdbError` at any stage leaves the entry `pending` (attempts + 1, `next_try_at = now + retry_after`, no
+game) and stops the batch: an outage never sends an entry to review or local. Any other exception while
+resolving one entry is logged (its type only) and that entry waits `ERROR_RETRY` the same way, while the
+batch goes on, so one entry that cannot be handled never blocks the rest. Network calls run outside any
+write transaction; each entry's writes are short `BEGIN IMMEDIATE` transactions.
+
+After the entries, leftover budget back-fills stub games (`STUB_WHERE`). An id IGDB does not return stays
+a stub and is asked for again only after `STUB_RETRY`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import threading
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from .games import (DLC_TYPES, STUB_WHERE, add_bundle_contents, candidates, is_stub, provisional_game,
+                    same_identity, upsert_igdb_game)
+from .igdb import IgdbError
+from .match.rules import match_title
+from .normalize import norm
+from .readiness import EFFECTIVE_TITLE
+from .timeutil import fmt_ts
+
+log = logging.getLogger("gamelib.resolve")
+
+BUSY_DELAY = 30.0  # seconds between passes while entries are still waiting
+IDLE_DELAY = 300.0  # seconds between passes when nothing is left (and after a crashed pass)
+UNTITLED_RETRY = timedelta(days=1)
+STUB_RETRY = timedelta(days=1)
+ERROR_RETRY = timedelta(hours=1)  # an entry whose resolution raised something other than IgdbError
+
+# source -> (IGDB external_game_source ids, store name for the method)
+_LOOKUP: dict[str, tuple[tuple[int, ...], str]] = {
+    "steam-wishlist": ((1,), "steam"),
+    "xbox-microsoft": ((11, 54), "microsoft"),
+    "xbox-wishlist": ((11, 54), "microsoft"),
+}
+_COUNT_OF = {"resolved": "resolved", "needs_review": "needs_review", "local": "local", "pending": "deferred"}
+_DLC_SQL = ", ".join(f"'{t}'" for t in sorted(DLC_TYPES))
+
+# An entry's kind after resolution. Needs `entry e`, `LEFT JOIN resolution r` and `LEFT JOIN game g ON
+# g.id = r.game_id`. Only a resolved entry takes its game's DLC type (by title a DLC type goes to review).
+EFFECTIVE_KIND = f"CASE WHEN r.state = 'resolved' AND g.game_type IN ({_DLC_SQL}) THEN 'dlc' ELSE e.kind END"
+
+_ENTRY_SQL = f"""
+SELECT e.source_id, e.source_key, e.fields, {EFFECTIVE_TITLE} AS title, COALESCE(o.ignored, 0) AS ignored,
+       r.source_id IS NOT NULL AS has_row, r.state, r.basis, r.next_try_at, COALESCE(r.pinned, 0) AS pinned
+FROM entry e
+LEFT JOIN entry_override o ON o.source_id = e.source_id AND o.source_key = e.source_key
+LEFT JOIN resolution r ON r.source_id = e.source_id AND r.source_key = e.source_key
+"""
+
+
+def _field_uid(source_id: str, fields: dict) -> str | None:
+    """A lookup id carried in the entry's fields (not its key): the Steam appid."""
+    if source_id != "steam-wishlist":
+        return None
+    appid = fields.get("appid")
+    if isinstance(appid, int) and not isinstance(appid, bool):
+        return str(appid)
+    if isinstance(appid, str) and appid.strip().isdigit():
+        return appid.strip()
+    return None
+
+
+def ids_for(source_id: str, key: str, fields: dict) -> tuple[tuple[int, ...], str] | None:
+    """(IGDB external_game_source ids, uid) to look the entry up by, or None (TA rows carry no store id)."""
+    lookup = _LOOKUP.get(source_id)
+    if lookup is None:
+        return None
+    uid = _field_uid(source_id, fields) if source_id == "steam-wishlist" else (key or None)
+    return (lookup[0], uid) if uid else None
+
+
+def basis_of(source_id: str, title: str, fields: dict) -> str:
+    """sha256 hex of what a resolution depends on: the normalised effective title (`norm`, or the trimmed,
+    case-folded title when `norm` leaves nothing, as the title list does), the source's IGDB external
+    sources, and a lookup id carried in the fields (the Steam appid). An entry's key is its identity and
+    never changes, so a key-based id (Microsoft product ids) is not part of it."""
+    title = title or ""
+    lookup = _LOOKUP.get(source_id)
+    payload = {"title": norm(title) or title.strip().casefold(),
+               "sources": list(lookup[0]) if lookup else [],
+               "uid": _field_uid(source_id, fields)}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def mark_changed(conn, source_id: str, key: str) -> None:
+    """Make the entry's resolution `pending` when it has none or its basis changed; a pinned one is left
+    alone. Runs in the caller's transaction (ingest's)."""
+    row = conn.execute(_ENTRY_SQL + " WHERE e.source_id = ? AND e.source_key = ?", (source_id, key)).fetchone()
+    basis = basis_of(source_id, row["title"], json.loads(row["fields"]))
+    conn.execute(
+        "INSERT INTO resolution (source_id, source_key, state, basis) VALUES (?, ?, 'pending', ?) "
+        "ON CONFLICT(source_id, source_key) DO UPDATE SET state = 'pending', basis = excluded.basis, "
+        "game_id = NULL, method = NULL, confidence = NULL, rule = NULL, candidates = '[]', attempts = 0, "
+        "next_try_at = NULL, resolved_at = NULL "
+        "WHERE resolution.pinned = 0 AND resolution.basis <> excluded.basis",
+        (source_id, key, basis))
+
+
+def effective_kind(conn, source_id: str, key: str) -> str:
+    return conn.execute(
+        f"SELECT {EFFECTIVE_KIND} FROM entry e "
+        "LEFT JOIN resolution r ON r.source_id = e.source_id AND r.source_key = e.source_key "
+        "LEFT JOIN game g ON g.id = r.game_id WHERE e.source_id = ? AND e.source_key = ?",
+        (source_id, key)).fetchone()[0]
+
+
+@contextmanager
+def _transaction(conn):
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
+@dataclass(frozen=True)
+class _Decision:
+    state: str  # resolved, needs_review, local
+    game_id: int | None  # the IGDB game when resolved
+    method: str
+    confidence: float | None
+    rule: str | None
+    candidates: tuple[dict, ...]
+
+
+def _upsert_named(conn, records: list[dict], now: datetime) -> list[int]:
+    """Upsert the records that carry an id and a name; a nameless one would only be a stub."""
+    named = [r for r in records if isinstance(r.get("id"), int) and r.get("name")]
+    if not named:
+        return []
+    with _transaction(conn):
+        return [upsert_igdb_game(conn, r, now) for r in named]
+
+
+def _by_id(conn, igdb, source_id: str, ids: tuple[tuple[int, ...], str], now: datetime) -> _Decision | None:
+    source_ids, uid = ids
+    igdb_id = igdb.by_external(source_ids, [uid]).get(uid)
+    if igdb_id is None:
+        return None
+    records = [r for r in igdb.games([igdb_id]) if r.get("id") == igdb_id and r.get("name")]
+    if not records:  # unknown to IGDB, or nameless: never resolve to a stub
+        return None
+    (gid,) = _upsert_named(conn, records[:1], now)
+    return _Decision("resolved", gid, f"id:{_LOOKUP[source_id][1]}", 1.0, None, ())
+
+
+def _by_title(conn, igdb, title: str, now: datetime) -> _Decision:
+    found = _upsert_named(conn, igdb.search(title), now)
+    pool: set[int] = set()
+    for gid in found:
+        pool |= same_identity(conn, gid)
+    result = match_title(title, candidates(conn, game_ids=pool) if pool else [])
+    listed = tuple(result.candidates)
+    if result.outcome == "match":
+        g = conn.execute("SELECT name, igdb_id, game_type FROM game WHERE id = ?", (result.game_id,)).fetchone()
+        if g is not None and not is_stub(g) and g["igdb_id"] is not None and g["game_type"] not in DLC_TYPES:
+            return _Decision("resolved", result.game_id, "title", result.confidence, result.rule, listed)
+        return _Decision("needs_review", None, "title", result.confidence, result.rule, listed)
+    if result.outcome == "uncertain":
+        return _Decision("needs_review", None, "title", result.confidence, result.rule, listed)
+    return _Decision("local", None, "title", None, None, listed)
+
+
+def _write(conn, source_id: str, key: str, basis: str, *, state: str, game_id=None, method=None,
+           confidence=None, rule=None, candidates=(), attempts_add: int | None = None, next_try_at=None,
+           resolved_at=None) -> None:
+    """Upsert the resolution row; `attempts_add` None resets attempts to 0, else adds to them."""
+    attempts = "0" if attempts_add is None else f"resolution.attempts + {int(attempts_add)}"
+    conn.execute(
+        "INSERT INTO resolution (source_id, source_key, game_id, state, method, confidence, rule, candidates, "
+        "basis, attempts, next_try_at, resolved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(source_id, source_key) DO UPDATE SET game_id = excluded.game_id, state = excluded.state, "
+        "method = excluded.method, confidence = excluded.confidence, rule = excluded.rule, "
+        f"candidates = excluded.candidates, basis = excluded.basis, attempts = {attempts}, "
+        "next_try_at = excluded.next_try_at, resolved_at = excluded.resolved_at",
+        (source_id, key, game_id, state, method, confidence, rule, json.dumps(list(candidates)), basis,
+         attempts_add or 0, next_try_at, resolved_at))
+
+
+def _held(conn, source_id: str, key: str):
+    return conn.execute("SELECT state, pinned FROM resolution WHERE source_id = ? AND source_key = ?",
+                        (source_id, key)).fetchone()
+
+
+def _wait(conn, source_id: str, key: str, basis: str, until: datetime, failed: bool) -> str:
+    """Leave the entry pending until `until`, with no game (a pin that landed meanwhile wins)."""
+    with _transaction(conn):
+        held = _held(conn, source_id, key)
+        if held is not None and held["pinned"]:
+            return held["state"]
+        _write(conn, source_id, key, basis, state="pending", attempts_add=1 if failed else 0,
+               next_try_at=fmt_ts(until))
+    return "pending"
+
+
+def _commit(conn, source_id: str, key: str, title: str, basis: str, d: _Decision, children, now) -> str:
+    with _transaction(conn):
+        held = _held(conn, source_id, key)
+        if held is not None and held["pinned"]:  # pinned while we were asking IGDB
+            return held["state"]
+        game_id = d.game_id
+        if children is not None:
+            add_bundle_contents(conn, game_id, children, now)
+        if d.state != "resolved":
+            game_id = provisional_game(conn, source_id, key, title, now)
+        _write(conn, source_id, key, basis, state=d.state, game_id=game_id, method=d.method,
+               confidence=d.confidence, rule=d.rule, candidates=d.candidates, resolved_at=fmt_ts(now))
+    return d.state
+
+
+def _resolve(conn, igdb, row, now: datetime) -> str:
+    source_id, key, title = row["source_id"], row["source_key"], row["title"]
+    fields = json.loads(row["fields"])
+    basis = basis_of(source_id, title, fields)
+    if row["ignored"]:
+        with _transaction(conn):
+            held = _held(conn, source_id, key)
+            if held is not None and held["pinned"]:
+                return held["state"]
+            _write(conn, source_id, key, basis, state="ignored", method="override", resolved_at=fmt_ts(now))
+        return "ignored"
+    try:
+        decision = None
+        ids = ids_for(source_id, key, fields)
+        if ids is not None:
+            decision = _by_id(conn, igdb, source_id, ids, now)
+        if decision is None:
+            if not title.strip():
+                return _wait(conn, source_id, key, basis, now + UNTITLED_RETRY, failed=False)
+            decision = _by_title(conn, igdb, title, now)
+        children = None
+        if decision.state == "resolved":
+            g = conn.execute("SELECT igdb_id, game_type FROM game WHERE id = ?", (decision.game_id,)).fetchone()
+            if g["game_type"] == "bundle":
+                children = igdb.bundle_contents(g["igdb_id"])
+    except IgdbError as e:
+        _wait(conn, source_id, key, basis, now + timedelta(seconds=e.retry_after), failed=True)
+        raise
+    return _commit(conn, source_id, key, title, basis, decision, children, now)
+
+
+def resolve_one(conn, igdb, source_id: str, key: str, now: datetime) -> str:
+    """Resolve one entry now and return its new state (`resolved`, `needs_review`, `local`, `ignored`, or
+    `pending` when it must wait). A pinned resolution is returned as it is. An `IgdbError` is recorded on
+    the entry (pending, attempts + 1, `next_try_at`) and raised."""
+    row = conn.execute(_ENTRY_SQL + " WHERE e.source_id = ? AND e.source_key = ?", (source_id, key)).fetchone()
+    if row is None:
+        raise KeyError(f"{source_id}/{key}")
+    if row["pinned"]:
+        return row["state"]
+    return _resolve(conn, igdb, row, now)
+
+
+def _needs_work(row, now_s: str) -> bool:
+    if not row["has_row"]:
+        return True
+    if bool(row["ignored"]) != (row["state"] == "ignored"):
+        return True
+    if row["ignored"]:
+        return False
+    changed = row["basis"] != basis_of(row["source_id"], row["title"], json.loads(row["fields"]))
+    if row["next_try_at"] is not None and row["next_try_at"] > now_s:
+        return changed  # waiting out an outage or a missing title; a real change ends the wait
+    return changed or row["state"] == "pending" or row["next_try_at"] is not None
+
+
+def _back_fill(conn, igdb, now: datetime, limit: int) -> int:
+    """Fetch up to `limit` stub games; an id IGDB does not return stays a stub and waits STUB_RETRY."""
+    ids = [r[0] for r in conn.execute(
+        f"SELECT igdb_id FROM game WHERE {STUB_WHERE} AND updated_at <= ? ORDER BY updated_at, id LIMIT ?",
+        (fmt_ts(now - STUB_RETRY), limit))]
+    if not ids:
+        return 0
+    records = {r["id"]: r for r in igdb.games(ids) if isinstance(r.get("id"), int) and r.get("name")}
+    with _transaction(conn):
+        for igdb_id in ids:
+            if igdb_id in records:
+                upsert_igdb_game(conn, records[igdb_id], now)
+            else:  # still a stub (STUB_WHERE does not look at updated_at); asked again after STUB_RETRY
+                conn.execute(f"UPDATE game SET updated_at = ? WHERE igdb_id = ? AND {STUB_WHERE}",
+                             (fmt_ts(now), igdb_id))
+    return sum(1 for i in ids if i in records)
+
+
+@dataclass(frozen=True)
+class _Pass:
+    counts: dict[str, int]
+    retry_after: float | None  # set when IGDB failed
+    more: bool  # entries still wait for a pass
+
+
+def _pass(conn, igdb, now: datetime, budget: int) -> _Pass:
+    counts = dict.fromkeys(("resolved", "needs_review", "local", "deferred", "skipped", "stubs_filled"), 0)
+    now_s = fmt_ts(now)
+    rows = [r for r in conn.execute(_ENTRY_SQL + " WHERE e.gone_at IS NULL AND COALESCE(r.pinned, 0) = 0 "
+                                    "ORDER BY e.first_seen, e.source_id, e.source_key").fetchall()
+            if _needs_work(r, now_s)]
+    work = []
+    for r in rows:
+        if r["ignored"]:
+            _resolve(conn, igdb, r, now)
+            counts["skipped"] += 1
+        else:
+            work.append(r)
+    for r in work[:budget]:
+        try:
+            state = _resolve(conn, igdb, r, now)
+        except IgdbError as e:
+            counts["deferred"] += 1
+            log.info("IGDB unavailable, resolver waits %s s", e.retry_after)
+            return _Pass(counts, e.retry_after, True)
+        except Exception as e:  # one entry that cannot be handled must not block the ones behind it
+            log.warning("resolving one entry failed (%s); it waits %s", type(e).__name__, ERROR_RETRY)
+            log.debug("resolving %s/%s failed", r["source_id"], r["source_key"], exc_info=True)
+            state = _wait(conn, r["source_id"], r["source_key"],
+                          basis_of(r["source_id"], r["title"], json.loads(r["fields"])), now + ERROR_RETRY,
+                          failed=True)
+        if state in _COUNT_OF:
+            counts[_COUNT_OF[state]] += 1
+    remaining = budget - min(len(work), budget)
+    if remaining > 0:
+        try:
+            counts["stubs_filled"] = _back_fill(conn, igdb, now, remaining)
+        except IgdbError as e:
+            log.info("IGDB unavailable during stub back-fill, resolver waits %s s", e.retry_after)
+            return _Pass(counts, e.retry_after, len(work) > budget)
+    return _Pass(counts, None, len(work) > budget)
+
+
+def resolve_pending(conn, igdb, now: datetime, budget: int = 50) -> dict[str, int]:
+    """Resolve up to `budget` entries that need work, then back-fill stubs with what is left of it (one
+    unit per entry and per stub id). Returns counts: resolved, needs_review, local, deferred (IGDB failed,
+    no title to search, or the entry raised), skipped (ignored), stubs_filled."""
+    return _pass(conn, igdb, now, budget).counts
+
+
+class Worker:
+    """Background resolver: a pass, then a wait of BUSY_DELAY while entries remain, IDLE_DELAY when none
+    do, or the IGDB `retry_after` after an outage.
+
+    It opens its own connection per pass through `conn_factory` and makes its one `Igdb` with
+    `igdb_factory` on first use, so nothing is shared with other threads. `sleep` defaults to the stop
+    event's wait, so `stop()` returns promptly. `run_once()` runs one pass synchronously and returns the
+    wait that follows it."""
+
+    def __init__(self, conn_factory: Callable, igdb_factory: Callable, clock: Callable[[], datetime],
+                 sleep: Callable[[float], object] | None = None, budget: int = 50):
+        self._conn_factory = conn_factory
+        self._igdb_factory = igdb_factory
+        self._clock = clock
+        self._stop = threading.Event()
+        self._sleep = sleep or self._stop.wait
+        self._budget = budget
+        self._igdb = None
+        self._thread: threading.Thread | None = None
+
+    def run_once(self) -> float:
+        try:
+            if self._igdb is None:
+                self._igdb = self._igdb_factory()
+            conn = self._conn_factory()
+            try:
+                done = _pass(conn, self._igdb, self._clock(), self._budget)
+            finally:
+                conn.close()
+        except Exception as e:  # one bad pass must not end the worker
+            log.warning("resolver pass failed (%s); next pass in %s s", type(e).__name__, IDLE_DELAY)
+            log.debug("resolver pass failure", exc_info=True)
+            return IDLE_DELAY
+        if done.retry_after is not None:
+            return done.retry_after
+        return BUSY_DELAY if done.more else IDLE_DELAY
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            delay = self.run_once()
+            if self._stop.is_set():
+                break
+            self._sleep(delay)
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="game-library-resolver", daemon=True)
+        self._thread.start()
+
+    def stop(self, timeout: float = 5.0) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
