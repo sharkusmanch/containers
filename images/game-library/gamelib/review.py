@@ -9,8 +9,9 @@ touch a pinned resolution again, so a decision survives every re-import of the e
 before it.
 
 - `pin_game`: the entry is that game, state `resolved`. The game must be a real game (not a stub, not an
-  orphaned provisional game: `answers.game_row`) and not another entry's provisional game (`OthersLocalGame`);
-  the entry's own provisional game is `keep_local`.
+  orphaned provisional game: `answers.game_row`). Another entry's provisional game only once that entry is
+  pinned `local` on it (folding two entries of a game IGDB lacks), else `OthersLocalGame`; the entry's own
+  provisional game is `keep_local`.
 - `pin_igdb`: upserts a fetched IGDB record (and a bundle's contents), then `pin_game`s it.
 - `keep_local`: the entry stays its own provisional game, state `local`. It needs a title.
 - `ignore`: the existing ignore override (`overrides.set_ignored`) and nothing else, so `/v1/titles`,
@@ -157,15 +158,22 @@ def _local_owner(conn, game_id: int) -> tuple[str, str] | None:
     return (row[0], row[1]) if row is not None and row[0] is not None else None
 
 
+def _kept_local(conn, owner: tuple[str, str], game_id: int) -> bool:
+    """The owner entry's resolution is pinned `local` on this, its own provisional game (`keep_local`)."""
+    return conn.execute("SELECT 1 FROM resolution WHERE source_id = ? AND source_key = ? AND state = 'local' "
+                        "AND pinned = 1 AND game_id = ?", (*owner, game_id)).fetchone() is not None
+
+
 def pin_game(conn: sqlite3.Connection, source_id: str, key: str, game_id: int, now: datetime) -> dict:
-    """Pin to a real game. The entry's own provisional game is the `keep_local` decision; another entry's is
-    refused (`OthersLocalGame`)."""
+    """Pin to a real game. The entry's own provisional game is the `keep_local` decision. Another entry's is
+    allowed only once that entry is pinned `local` on it (two entries of a game IGDB lacks fold onto one game);
+    otherwise it is refused (`OthersLocalGame`)."""
     owner = _local_owner(conn, game_id)
     if owner == (source_id, key):
         return keep_local(conn, source_id, key, now)
     with _transaction(conn):
         _decidable(conn, source_id, key)
-        if owner is not None:
+        if owner is not None and not _kept_local(conn, owner, game_id):
             try:
                 game_row(conn, game_id)  # an orphan is unknown (404) before it is someone else's (409)
             except KeyError as e:

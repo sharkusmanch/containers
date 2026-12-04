@@ -870,6 +870,26 @@ def test_a_pin_to_another_entrys_local_game_is_refused(client, path):
     assert match(client, "Halo Reach").json()["game"]["id"] == own  # a pinned local entry follows its title
 
 
+def test_two_local_entries_fold_onto_one_pinned_local_game(client, path):
+    """Follow-up: TA and Microsoft both hold a game IGDB lacks. Once A is pinned keep_local, B may be pinned to A's
+    provisional game, so the title answers one game with both copies. Before A is pinned that is still 409."""
+    load(path, xbox_ta=[ta("a", "Homebrew Quest")], xbox_microsoft=[ms("9HBQ", "Homebrew Quest")])
+    resolve(path, "xbox-ta", "a", None, state="local")
+    resolve(path, "xbox-microsoft", "9HBQ", None, state="local")
+    theirs = provisional(path, "xbox-ta", "a")
+    r = post_review(client, "xbox-microsoft", "9HBQ", {"game_id": theirs})
+    assert (r.status_code, r.json()["error"]) == (409, "not_this_entrys_local_game")  # A not pinned yet
+    assert match(client, "Homebrew Quest").json()["verdict"] == "uncertain"  # two provisional games of one title
+    assert post_review(client, "xbox-ta", "a", {"keep_local": True}).status_code == 200
+    r = post_review(client, "xbox-microsoft", "9HBQ", {"game_id": theirs})
+    assert r.status_code == 200
+    assert r.json() == {"source": "xbox-microsoft", "key": "9HBQ", "state": "resolved", "pinned": True,
+                        "game": {"id": theirs, "igdb_id": None, "name": "Homebrew Quest"}}
+    body = match(client, "Homebrew Quest").json()
+    assert (body["verdict"], body["in_library"], body["game"]["id"]) == ("owned", True, theirs)
+    assert sorted(c["source"] for c in body["owned"]) == ["xbox-microsoft", "xbox-ta"]
+
+
 def test_scopes_for_the_new_endpoints(client, path):
     review_library(path)
     for url in ("/v1/match?title=Halo", "/v1/games", "/v1/games/1", "/v1/review"):
