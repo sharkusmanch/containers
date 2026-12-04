@@ -132,7 +132,7 @@ def _relate(conn, game_id: int, kind: str, other_id: int) -> None:
 def upsert_igdb_game(conn, record: dict, now) -> int:
     with _atomic(conn, "gl_upsert"):
         gid = _local_id(conn, record["id"])
-        if not record.get("name"):  # a nameless record changes nothing: no fields, aliases or relations
+        if not record.get("name"):  # changes nothing on an existing game; an unknown id becomes a stub
             return gid
         parent = _id(record.get("version_parent"))
         conn.execute(

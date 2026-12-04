@@ -191,6 +191,27 @@ series is exported from start-up.
 - `/v1/titles` rows carry the entry's `game_id`. The same title may now appear twice: an entry resolved to an
   IGDB game and another not resolved yet are different identities, with the platforms split between the
   rows. An entry resolved by id to DLC (or to a bundle of DLC only) drops out of the default rows.
+- A bundle entry resolved to an IGDB bundle adds a row for each game it contains, under that game's own name
+  and id, in the bundle entry's list (a wishlisted collection lists its games as wishlisted); DLC in the
+  bundle adds none.
+
+## Known matching limitations
+
+- "Call of Duty: Modern Warfare 2" (2009) and "Call of Duty: Modern Warfare II" (2022) are one title to the
+  rules (roman and arabic numerals are equal). With both games among the candidates the numeral style picks
+  the right one; with only one of them, either spelling matches it.
+- A tier word followed by "Edition" or "Bundle" folds into the plain title: "Pokémon Gold Edition" reads as
+  "Pokémon" and "Mario Kart 8 Deluxe Bundle" as "Mario Kart 8".
+- Classic titles that IGDB also lists as same-named ports or fan games ("Final Fantasy VII", "Final Fantasy
+  VIII") go to review rather than resolving by title; the review candidates' `igdb_id`, `game_type` and
+  `release_year` tell them apart.
+- A title held by two sources answers `uncertain` until the resolver reaches both entries (each sits on its
+  own provisional game until then).
+- Edition words the rules peel ("Ultimate", "Royal", ...) fold within a linked edition family: "Super Smash
+  Bros." matches a held "Super Smash Bros. Ultimate" family when no plain "Super Smash Bros." is held.
+- While an edition family's base game is still a stub, the base title matches one of the editions by IGDB
+  id order: owning the Complete Edition and wishlisting the Game of the Year Edition answers `owned` or
+  `wishlisted` depending on which IGDB numbered first (`edition_owned` flags the other).
 
 ## Sources and entry contract
 

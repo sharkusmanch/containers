@@ -401,7 +401,7 @@ def test_candidates_list_at_most_five_best_first():
 def test_the_matched_game_is_listed_first():
     r = match_title("Persona 4", [C(3, "Persona 4 Golden Deluxe Edition", same={1}),
                                   C(1, "Persona 4 Golden", same={3})])
-    # equal keys: fewest base words, then the smallest game id, so the base game wins over its edition
+    # equal keys (the same base words once the edition words are peeled): the smaller id wins, here the base
     assert (r.outcome, r.game_id) == ("match", 1)
     assert ids(r) == [1, 3]
 
