@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Pre-build test gate (invoked by .github/workflows/build.yml from this directory).
+# Runs the test suite on the same Python image the Dockerfile builds on, then builds the image
+# and starts it once the way the cluster runs it (read-only root filesystem, non-root, /tmp and
+# /data the only writable paths), so a broken change (including an auto-merged base image bump)
+# never produces a signed image.
+set -euo pipefail
+
+PYTHON_VERSION=$(grep -E '^ARG PYTHON_VERSION=' Dockerfile | cut -d= -f2)
+ALPINE_VERSION=$(grep -E '^ARG ALPINE_VERSION=' Dockerfile | cut -d= -f2)
+BASE="python:${PYTHON_VERSION}-alpine${ALPINE_VERSION}"
+
+work=$(mktemp -d)
+image="game-library-test:${GITHUB_RUN_ID:-local}-$$"
+container=""
+cleanup() {
+  [ -n "$container" ] && docker rm -f -v "$container" >/dev/null 2>&1
+  docker image rm "$image" >/dev/null 2>&1
+  rm -rf "$work"
+  return 0
+}
+trap cleanup EXIT
+
+# uv from the same image the Dockerfile copies it from.
+uvbox=$(docker create ghcr.io/astral-sh/uv:latest)
+docker cp "$uvbox:/uv" "$work/uv"
+docker rm "$uvbox" >/dev/null
+
+# The suite runs on the base image's own interpreter: uv may not download another one, and
+# --locked fails if uv.lock no longer matches pyproject.toml. Work on a copy inside the
+# container so .venv and caches never land in the checkout, which is the Docker build context.
+docker run --rm -v "$PWD":/src:ro -v "$work/uv":/usr/local/bin/uv:ro -w /work \
+  -e UV_PYTHON_DOWNLOADS=never "$BASE" sh -ec '
+    cp -r /src/. /work
+    python --version
+    uv run --locked --extra test pytest -q
+  '
+
+docker build -t "$image" .
+
+# Smoke test of the built image, started as the cluster starts it. /data is the image's
+# VOLUME, so it gets a fresh anonymous volume owned by the app user; cleanup removes it.
+# No --rm: a container that dies at start-up must keep its logs for the failure message.
+container=$(docker run -d --read-only --tmpfs /tmp --cap-drop ALL \
+  --security-opt no-new-privileges -p 127.0.0.1::8080 "$image")
+port=$(docker port "$container" 8080/tcp 2>/dev/null | head -1 | sed 's/.*://' || true)
+
+code=""
+for _ in $(seq 1 20); do
+  [ -n "$port" ] || break
+  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/healthz" || true)
+  [ "$code" = 200 ] && break
+  sleep 1
+done
+if [ "$code" != 200 ]; then
+  echo "smoke test: GET /healthz answered '${code}', expected 200"
+  docker logs "$container" || true
+  exit 1
+fi
+
+# /metrics opens the database, so a 200 shows /data is writable under a read-only root.
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/metrics" || true)
+if [ "$code" != 200 ]; then
+  echo "smoke test: GET /metrics answered '${code}', expected 200"
+  docker logs "$container" || true
+  exit 1
+fi
+
+# Backups read the database as another user: it must be created world-readable.
+mode=$(docker exec "$container" stat -c '%a' /data/library.sqlite)
+if [ "$mode" != 644 ]; then
+  echo "smoke test: /data/library.sqlite has mode ${mode}, expected 644"
+  exit 1
+fi
+
+# The collector ships in the same image: with no settings it must start and exit 2.
+rc=0
+docker run --rm --read-only --entrypoint python "$image" -m gamelib.collect >/dev/null 2>&1 || rc=$?
+if [ "$rc" != 2 ]; then
+  echo "smoke test: python -m gamelib.collect exited ${rc}, expected 2 (missing settings)"
+  exit 1
+fi
+
+echo "smoke test passed"

@@ -1,0 +1,22 @@
+[project]
+name = "game-library"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = ["fastapi", "uvicorn"]
+
+[project.optional-dependencies]
+test = ["pytest", "httpx"]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["gamelib*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+  # Starlette's TestClient prefers httpx2; only httpx is an allowed test dependency.
+  "ignore:Using `httpx` with `starlette.testclient`",
+]

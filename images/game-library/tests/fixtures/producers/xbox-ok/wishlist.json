@@ -1,0 +1,94 @@
+[
+  {
+    "productId": "9TESTADDON01",
+    "title": "Example Quest Season Pass",
+    "productKind": "addon",
+    "kind": "concrete",
+    "unlock": "2027-03-01T08:00Z",
+    "dateOnly": false,
+    "standard": null,
+    "earlyAccess": [],
+    "editions": [],
+    "gamePass": [],
+    "gamePassAtLaunch": false,
+    "platforms": [
+      "XboxSeriesX",
+      "PC"
+    ],
+    "preorder": true,
+    "catalogMissing": false,
+    "added": "2026-10-04T12:00:00Z"
+  },
+  {
+    "productId": "9TESTLIVE001",
+    "title": "Example Racer",
+    "productKind": "game",
+    "kind": "released",
+    "unlock": "2025-05-01T04:00Z",
+    "dateOnly": false,
+    "standard": "2025-05-01T04:00Z",
+    "earlyAccess": [],
+    "editions": [],
+    "gamePass": [],
+    "gamePassAtLaunch": false,
+    "platforms": [
+      "XboxSeriesX",
+      "PC"
+    ],
+    "preorder": false,
+    "catalogMissing": false,
+    "added": "2026-10-02T12:00:00Z"
+  },
+  {
+    "productId": "9TESTPREM001",
+    "title": "Example Quest Premium Edition",
+    "productKind": "game",
+    "kind": "concrete",
+    "unlock": "2027-02-18T16:00Z",
+    "dateOnly": false,
+    "standard": "2027-02-23T16:00Z",
+    "earlyAccess": [],
+    "editions": [
+      {
+        "productId": "9TESTSTD0001",
+        "title": "Example Quest Standard Edition",
+        "unlock": "2027-02-23T16:00Z"
+      }
+    ],
+    "gamePass": [
+      {
+        "name": "Example Pass Ultimate",
+        "entry": "2027-02-23T16:00:00Z",
+        "exit": null
+      }
+    ],
+    "gamePassAtLaunch": true,
+    "platforms": [
+      "XboxSeriesX",
+      "PC"
+    ],
+    "preorder": true,
+    "catalogMissing": false,
+    "added": "2026-10-01T12:00:00Z"
+  },
+  {
+    "productId": "9TESTUNAN001",
+    "title": "Example Sequel",
+    "productKind": "game",
+    "kind": "unannounced",
+    "unlock": null,
+    "dateOnly": false,
+    "standard": null,
+    "earlyAccess": [],
+    "editions": [],
+    "gamePass": [],
+    "gamePassAtLaunch": false,
+    "platforms": [
+      "XboxSeriesX",
+      "PC"
+    ],
+    "preorder": false,
+    "catalogMissing": false,
+    "added": "2026-10-03T12:00:00Z"
+  }
+]

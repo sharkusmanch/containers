@@ -1,0 +1,32 @@
+{
+  "generated_at": "2026-12-03T09:50:00+00:00",
+  "steam_id": "1",
+  "counts": {
+    "wishlisted": 3,
+    "fetched": 2,
+    "unfetched": 1,
+    "dated": 2,
+    "concrete": 0
+  },
+  "unfetched": [
+    1002
+  ],
+  "games": [
+    {
+      "appid": 1001,
+      "name": "Example Game 1001",
+      "type": "game",
+      "kind": "released",
+      "date": "2026-08-03",
+      "display": "date_full"
+    },
+    {
+      "appid": 1003,
+      "name": "Example Game 1003",
+      "type": "game",
+      "kind": "released",
+      "date": "2026-08-03",
+      "display": "date_full"
+    }
+  ]
+}
