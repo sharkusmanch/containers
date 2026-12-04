@@ -3,15 +3,16 @@ IGDB request counts come from the process (`IgdbStats`) and start at zero on eve
 import sqlite3
 import threading
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .readiness import all_states
 from .review import pending_count
-from .timeutil import parse_ts
+from .timeutil import fmt_ts, parse_ts
 
 STATES = ("never_imported", "failed", "held", "partial", "titles_pending", "stale", "ok")
 RESOLUTION_STATES = ("pending", "resolved", "needs_review", "local", "ignored")
 IGDB_OUTCOMES = ("ok", "cached", "error")
+OVERDUE_AFTER = timedelta(hours=1)  # a pending entry's wait may lapse this long before it counts as overdue
 
 
 class IgdbStats:
@@ -92,6 +93,16 @@ def render(conn: sqlite3.Connection, now: datetime, sources: frozenset[str] | No
         "WHERE e.gone_at IS NULL GROUP BY 1, 2")}
     add("game_library_resolution_entries", "gauge", "Present entries by resolution state.",
         lambda s: [(f',state="{st}"', resolutions.get((s.id, st), 0)) for st in RESOLUTION_STATES])
+    overdue = {r[0]: r[1] for r in conn.execute(
+        "SELECT e.source_id, COUNT(*) FROM entry e "
+        "LEFT JOIN resolution r ON r.source_id = e.source_id AND r.source_key = e.source_key "
+        "LEFT JOIN entry_override o ON o.source_id = e.source_id AND o.source_key = e.source_key "
+        "WHERE e.gone_at IS NULL AND COALESCE(o.ignored, 0) = 0 AND (r.source_id IS NULL OR "
+        "(r.state = 'pending' AND (r.next_try_at IS NULL OR r.next_try_at < ?))) GROUP BY 1",
+        (fmt_ts(now - OVERDUE_AFTER),))}
+    add("game_library_resolution_overdue", "gauge",
+        "Present, not ignored entries with no resolution, or pending with no wait set or a wait that ended "
+        "over an hour ago.", one(lambda s: overdue.get(s.id, 0)))
 
     counts, last_success = igdb.snapshot() if igdb is not None else (dict.fromkeys(IGDB_OUTCOMES, 0), None)
     series.append(("game_library_review_pending", "gauge", "Entries on the review list.",

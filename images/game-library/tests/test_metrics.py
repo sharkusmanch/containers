@@ -36,3 +36,30 @@ def test_metrics_endpoint_needs_no_token(client):
     r = client.get("/metrics")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
     assert "game_library_source_ready" in r.text
+
+
+def test_resolution_overdue_counts_only_work_the_resolver_has_let_slip(conn, T, snap):
+    """I2: present, not-ignored entries with no resolution, or pending with no wait set or a wait that ended more
+    than an hour ago. An untitled entry waiting out its daily retry is not overdue; ignored entries never are."""
+    now = T("2026-12-04T12:00:00Z")
+    keys = ("fresh", "late", "grace", "waiting", "missing", "ignored", "gone", "done")
+    rows = [{"key": k, "title": "" if k == "waiting" else k.title(), "kind": "game",
+             "fields": {"platform": "xbox-one", "ownership": "Owned", "media": "Disc", "released": None}} for k in keys]
+    apply_snapshot(conn, "xbox-ta", snap("2026-12-04T10:00:00Z", rows), T("2026-12-04T10:00:30Z"))
+    assert val(render(conn, now), "game_library_resolution_overdue", source="xbox-ta") == 8  # all pending, no wait set
+
+    def wait_until(key, ts):
+        conn.execute("UPDATE resolution SET next_try_at = ? WHERE source_key = ?", (ts, key))
+    wait_until("late", "2026-12-04T10:00:00.000000Z")  # two hours ago
+    wait_until("grace", "2026-12-04T11:30:00.000000Z")  # half an hour ago: the resolver may be on its way
+    wait_until("waiting", "2026-12-05T10:00:00.000000Z")  # the untitled entry's daily retry
+    conn.execute("DELETE FROM resolution WHERE source_key = 'missing'")
+    conn.execute("INSERT INTO entry_override (source_id, source_key, ignored, updated_at) "
+                 "VALUES ('xbox-ta', 'ignored', 1, '2026-12-04T10:00:00.000000Z')")
+    conn.execute("UPDATE entry SET gone_at = '2026-12-04T11:00:00.000000Z' WHERE source_key = 'gone'")
+    conn.execute("UPDATE resolution SET state = 'local', next_try_at = '2026-11-01T00:00:00.000000Z' "
+                 "WHERE source_key = 'done'")  # only pending entries count, not a local one due its retry
+    m = render(conn, now)
+    assert val(m, "game_library_resolution_overdue", source="xbox-ta") == 3  # fresh, late, missing
+    assert val(m, "game_library_resolution_overdue", source="steam-wishlist") == 0
+    assert "# TYPE game_library_resolution_overdue gauge" in m

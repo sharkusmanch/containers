@@ -174,7 +174,10 @@ source, entry or game; 409 `entry_ignored` for a pin or `keep_local` on an entry
 
 Besides the per-source readiness series: `game_library_resolution_entries{source,state}` (present entries by
 resolution state: `pending`, `resolved`, `needs_review`, `local`, `ignored`; an entry with an active ignore
-override counts as `ignored`), `game_library_review_pending`
+override counts as `ignored`), `game_library_resolution_overdue{source}` (present, not ignored entries the
+resolver has let slip: no resolution row, or `pending` with no wait set or a wait that ended more than an hour
+ago; an untitled entry waiting out its daily retry is not overdue. With the resolver off every new entry
+counts, so alert on it only where the resolver runs), `game_library_review_pending`
 (the review list's length), `game_library_igdb_requests_total{outcome}` (`ok`, `cached`, `error`; counted
 since start-up) and `game_library_igdb_last_success_timestamp_seconds` (0 until IGDB first answers). Every
 series is exported from start-up.

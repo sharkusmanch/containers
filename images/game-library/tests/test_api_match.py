@@ -906,6 +906,7 @@ def test_resolver_metrics_are_present_from_start_up(client, path):
     for s in REGISTRY:
         for state in ("pending", "resolved", "needs_review", "local", "ignored"):
             assert metric(m, "game_library_resolution_entries", source=s, state=state) == 0
+        assert metric(m, "game_library_resolution_overdue", source=s) == 0
     assert metric(m, "game_library_review_pending") == 0
     for outcome in ("ok", "cached", "error"):
         assert metric(m, "game_library_igdb_requests_total", outcome=outcome) == 0
