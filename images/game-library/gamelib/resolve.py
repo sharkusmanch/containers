@@ -26,7 +26,9 @@ For one entry (`resolve_one`):
    review or local gets a provisional game of its own, so it stays queryable by its own title. `local` is
    tried again after `LOCAL_RETRY` (the IGDB cache's 30 days: a game may be added); `needs_review` waits for
    a person.
-4. A resolved bundle gets its contents (`bundle_contents` → `add_bundle_contents`).
+4. A resolved bundle gets its contents (`bundle_contents` → `add_bundle_contents`). A bundle reached by title
+   whose contents are DLC only goes to review instead, its contents unlinked: resolved, it would make the entry
+   `dlc` and hide an owned game on the strength of a title guess. By id it resolves as above.
 5. No title and no id hit: the entry stays `pending` and waits `UNTITLED_RETRY` (a title arriving changes
    its basis, which ends the wait at once).
 
@@ -52,11 +54,11 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from .games import (BUNDLE_LINKS, DLC_SQL, DLC_TYPES, STUB_WHERE, add_bundle_contents, candidates, game_child_sql,
-                    is_stub, provisional_game, same_identity, stub_igdb_ids, upsert_igdb_game)
+                    is_stub, provisional_game, record_type, same_identity, stub_igdb_ids, upsert_igdb_game)
 from .igdb import IgdbError
 from .match.rules import match_title
 from .normalize import norm
@@ -317,6 +319,13 @@ def _commit(conn, source_id: str, key: str, title: str, basis: str, d: _Decision
     return d.state
 
 
+def _dlc_only(children: list[dict]) -> bool:
+    """Bundle contents with a DLC-type child and no game child: what `add_bundle_contents` would link so that
+    `DLC_ONLY_BUNDLE` holds (a child's type as `record_type` reads it; a nested bundle is neither)."""
+    types = {record_type(c) for c in children}
+    return bool(types & DLC_TYPES) and not (types - DLC_TYPES - {"bundle"})
+
+
 def _resolve(conn, igdb, row, now: datetime) -> str:
     source_id, key, title = row["source_id"], row["source_key"], row["title"]
     fields = json.loads(row["fields"])
@@ -342,6 +351,8 @@ def _resolve(conn, igdb, row, now: datetime) -> str:
             g = conn.execute("SELECT igdb_id, game_type FROM game WHERE id = ?", (decision.game_id,)).fetchone()
             if g["game_type"] == "bundle":
                 children = igdb.bundle_contents(g["igdb_id"])
+                if decision.method == "title" and _dlc_only(children):
+                    decision, children = replace(decision, state="needs_review", game_id=None), None
     except IgdbError as e:
         _wait(conn, source_id, key, title, basis, timedelta(seconds=e.retry_after), failed=True, now=now,
               back_off=not e.transient)

@@ -217,6 +217,43 @@ def test_bundle_by_id_links_children(conn):
     assert ("bundle_contents", 50) in igdb.calls
 
 
+STAR_VOYAGE_DLC = [rec(9002, "Star Voyage: Lost Moons", game_type=1), rec(9003, "Star Voyage: Season Pass", game_type=7)]
+
+
+def test_a_title_match_to_a_bundle_of_dlc_only_goes_to_review(conn):
+    """I1: an owned "Complete Edition" whose IGDB namesake is a bundle of DLC only would become kind dlc and
+    vanish from /v1/titles and /v1/match. By title that is a guess, so it goes to review, children unlinked."""
+    ingest(conn, "xbox-ta", [ta("ta-1", "Star Voyage: Complete Edition")])
+    igdb = FakeIgdb(searches={"Star Voyage: Complete Edition": [rec(9001, "Star Voyage: Complete Edition", 3)]},
+                    bundles={9001: STAR_VOYAGE_DLC})
+    assert resolve_pending(conn, igdb, NOW)["needs_review"] == 1
+    r = res(conn, "xbox-ta", "ta-1")
+    assert (r["state"], r["method"], r["rule"], r["game_id"]) == (
+        "needs_review", "title", "exact-alias", prov(conn, "xbox-ta", "ta-1"))
+    assert [c["game_id"] for c in json.loads(r["candidates"])] == [igdb_game(conn, 9001)["id"]]
+    assert effective_kind(conn, "xbox-ta", "ta-1") == "game"
+    assert conn.execute("SELECT COUNT(*) FROM relation WHERE kind LIKE 'bundle%'").fetchone()[0] == 0
+
+
+def test_a_title_match_to_a_mixed_or_unfilled_bundle_still_resolves(conn):
+    ingest(conn, "xbox-ta", [ta("ta-1", "Star Voyage: Complete Edition"), ta("ta-2", "Empty Box Bundle")])
+    igdb = FakeIgdb(searches={"Star Voyage: Complete Edition": [rec(9001, "Star Voyage: Complete Edition", 3)],
+                              "Empty Box Bundle": [rec(9100, "Empty Box Bundle", 3)]},
+                    bundles={9001: STAR_VOYAGE_DLC + [rec(9004, "Star Voyage", game_type=0)]})
+    assert resolve_pending(conn, igdb, NOW)["resolved"] == 2
+    assert effective_kind(conn, "xbox-ta", "ta-1") == "game"
+    assert effective_kind(conn, "xbox-ta", "ta-2") == "game"
+
+
+def test_a_bundle_of_dlc_only_by_id_is_still_dlc(conn):
+    ingest(conn, "xbox-microsoft", [ms("9SV", "Star Voyage: Complete Edition")])
+    igdb = FakeIgdb(external={"9SV": 9001}, records=[rec(9001, "Star Voyage: Complete Edition", 3)],
+                    bundles={9001: STAR_VOYAGE_DLC})
+    assert resolve_pending(conn, igdb, NOW)["resolved"] == 1
+    assert (res(conn, "xbox-microsoft", "9SV")["method"], effective_kind(conn, "xbox-microsoft", "9SV")) == (
+        "id:microsoft", "dlc")
+
+
 def test_title_match_sees_the_family_of_a_search_result(conn):
     """An edition from search plus its base already known locally: both reach match_title, which folds."""
     upsert_igdb_game(conn, rec(300, "Persona 4 Golden"), NOW)
