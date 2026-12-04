@@ -50,6 +50,7 @@ CREATE TABLE resolution (source_id TEXT NOT NULL, source_key TEXT NOT NULL, game
   basis TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
   next_try_at TEXT, resolved_at TEXT, PRIMARY KEY (source_id, source_key),
   FOREIGN KEY (source_id, source_key) REFERENCES entry(source_id, source_key));
+CREATE INDEX IF NOT EXISTS resolution_by_game ON resolution(game_id);
 CREATE TABLE igdb_cache (request_hash TEXT PRIMARY KEY, endpoint TEXT NOT NULL, body TEXT NOT NULL,
   fetched_at TEXT NOT NULL);
 """

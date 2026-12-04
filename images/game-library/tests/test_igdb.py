@@ -468,3 +468,25 @@ def test_a_rejected_token_request_is_transient(rig, status):
 def test_igdb_error_is_transient_by_default():
     assert IgdbError("x", 5).transient is True
     assert IgdbError("x", 5, transient=False).transient is False
+
+
+def test_observer_hears_ok_cached_and_error(tmp_path, T):
+    path = str(tmp_path / "obs.sqlite")
+    c0 = connect(path)
+    migrate(c0)
+    c0.close()
+    clock = Clock(T("2026-12-04T00:00:00Z"))
+    tr = Transport()
+    heard = []
+    client = Igdb(lambda: connect(path), "cid", SECRET, tr, clock, clock.sleep, monotonic=clock.monotonic,
+                  observer=heard.append)
+    client.query("games", "a;")
+    client.query("games", "a;")
+    tr.api = [(500, b"")]
+    with pytest.raises(IgdbError):
+        client.query("games", "b;")
+    tr.token = [(400, b"{}")]
+    client._token = None
+    with pytest.raises(IgdbError):
+        client.query("games", "c;")
+    assert heard == ["ok", "cached", "error", "error"]

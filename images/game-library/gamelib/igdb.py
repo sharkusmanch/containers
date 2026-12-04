@@ -103,7 +103,10 @@ class Igdb:
     def __init__(self, conn_factory, client_id: str, client_secret: str, transport: Transport,
                  clock: Callable[[], datetime], sleep: Callable[[float], None],
                  min_interval: float = 0.5, cache_days: int = 30,
-                 monotonic: Callable[[], float] = time.monotonic):
+                 monotonic: Callable[[], float] = time.monotonic,
+                 observer: Callable[[str], None] | None = None):
+        """`observer`, when given, hears every `query`'s outcome: `ok` (IGDB answered), `cached` (served
+        from the cache) or `error` (an `IgdbError` was raised)."""
         self._conn_factory = conn_factory
         self._client_id = client_id
         self._client_secret = client_secret
@@ -116,9 +119,14 @@ class Igdb:
         self._token_expires: datetime | None = None
         self._monotonic = monotonic
         self._last_request: float | None = None
+        self._observer = observer
 
     def __repr__(self) -> str:
         return "Igdb()"
+
+    def _observe(self, outcome: str) -> None:
+        if self._observer is not None:
+            self._observer(outcome)
 
     # -- plumbing -----------------------------------------------------------------------------
     def _fail(self, what: str, status: int | None, headers: dict[str, str] | None = None,
@@ -213,21 +221,30 @@ class Igdb:
             cur.fetchall()
             cur.close()
             if row is not None:
+                cached = None
                 try:
                     if now - parse_ts(row["fetched_at"]) < self._cache_ttl:
-                        return json.loads(row["body"])
+                        cached = json.loads(row["body"])
                 except ValueError:
                     pass  # unreadable cache row: refetch
-            text = self._fetch(endpoint, body)
-            result = None
+                if cached is not None:
+                    self._observe("cached")
+                    return cached
             try:
-                result = json.loads(text)
-            except ValueError:
-                pass
-            if result is None:
-                raise IgdbError(f"IGDB /{endpoint} returned unreadable JSON", 60)
-            if not isinstance(result, list):
-                raise IgdbError(f"IGDB /{endpoint} returned an unexpected shape", 60)
+                text = self._fetch(endpoint, body)
+                result = None
+                try:
+                    result = json.loads(text)
+                except ValueError:
+                    pass
+                if result is None:
+                    raise IgdbError(f"IGDB /{endpoint} returned unreadable JSON", 60)
+                if not isinstance(result, list):
+                    raise IgdbError(f"IGDB /{endpoint} returned an unexpected shape", 60)
+            except IgdbError:
+                self._observe("error")
+                raise
+            self._observe("ok")
             conn.execute("INSERT OR REPLACE INTO igdb_cache (request_hash, endpoint, body, fetched_at) "
                          "VALUES (?, ?, ?, ?)", (key, endpoint, text, fmt_ts(now)))
             return result

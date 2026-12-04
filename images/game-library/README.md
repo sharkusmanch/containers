@@ -45,8 +45,16 @@ Service (`python -m gamelib`):
 | `GAMELIB_ADMIN_TOKENS` | No | Tokens that may list sources and set overrides (admin does not ingest) |
 | `GAMELIB_INGEST_TOKENS` | No | `source+source=token,...`: which token may ingest which source |
 | `GAMELIB_MAX_BODY_BYTES` | No | Larger request bodies are refused with 413 (default `16777216`) |
+| `GAMELIB_IGDB_CLIENT_ID` | No | Twitch client id for IGDB. Set both IGDB variables or neither; one alone stops start-up |
+| `GAMELIB_IGDB_CLIENT_SECRET` | No | Twitch client secret for IGDB |
+| `GAMELIB_RESOLVER` | No | Run the background resolver: `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off` (any case). Default on when the IGDB credentials are set; on without them, or any other value, stops start-up |
 
-A scope with no tokens is unusable. The `/v1/` endpoints need `Authorization: Bearer <token>`.
+A scope with no tokens is unusable. The `/v1/` endpoints need `Authorization: Bearer <token>`. Tokens and the
+IGDB credentials never appear in the settings' `repr`, in logs or in error text.
+
+With the resolver on, a background thread resolves new and changed entries to IGDB games (at most 2 requests
+a second, responses cached in SQLite for 30 days) from start-up until shutdown. Without credentials the
+service works as before: every entry stays on its own provisional game, still matched by its own title.
 
 Feed collector (`python -m gamelib.collect`):
 
@@ -74,10 +82,93 @@ Feed collector (`python -m gamelib.collect`):
 | `GET /v1/titles` | read | Title rows. Query: `list` (`library`, `wishlist`; default both), `status` (default `owned`; also `subscription`, `no_longer_have`, `unconfirmed`), `exclude_format` (any format), `require` (sources) |
 | `PUT /v1/entries/{id}/{key}/title` | admin | `{"title": "..."}`; an empty string clears the override |
 | `PUT /v1/entries/{id}/{key}/ignore` | admin | `{"ignored": true}` |
+| `GET /v1/match?title=&require=&kind=` | read | Is this title mine? See **Matching** |
+| `POST /v1/match` | read | `{"titles": [...], "aliases": {"<title>": [...]}, "require": [...], "kind": [...]}`: up to 200 titles and 200 extra spellings; `{"generated_at", "results": [...]}` in the order given |
+| `GET /v1/games?q=&list=&status=&kind=&limit=&offset=` | read | Games an active entry attaches to, by name: `{"total", "limit", "offset", "games": [{"id", "igdb_id", "name", "verdict", "in_library", "in_wishlist"}]}` |
+| `GET /v1/games/{id}` | read | One game: `game`, `verdict`, `in_library`, `in_wishlist`, `in_library_or_wishlist`, `owned`, `wishlisted`, `related`, `aliases`, `relations`; 404 for an unknown id, a stub or a provisional game no entry holds |
+| `GET /v1/review?source=&limit=&offset=` | read | The review list: `{"total", "limit", "offset", "entries": [{"source", "key", "title", "state", "method", "confidence", "rule", "candidates"}]}` |
+| `POST /v1/review/{id}/{key}` | admin | Settle one entry; see **Review** |
 
 Each `/v1/titles` parameter may be repeated and may hold a comma-separated list (`require=a&require=b` is `require=a,b`); values are case-sensitive. An unknown value, a `list` or `status` with no value, a `require` naming an unknown or disabled source, or any other query parameter answers 400 `{"error", "message"}`, so a misspelt gate never passes silently.
 
 `GET /v1/titles?require=a,b` returns 503 `{"error": "sources_not_ready", "not_ready": [{"id", "state", "reason"}], "generated_at"}` if any required source is not `ok`. Without `require` it never answers 503. Source states, in precedence: `never_imported`, `failed`, `held`, `partial`, `titles_pending`, `stale`, `ok`. A source is `stale` when its accepted generation is more than twice its expected interval older than the clock.
+
+## Matching
+
+`/v1/match` answers from the local index only and never calls IGDB. The index holds the games active
+entries of the enabled sources attach to (an entry resolved to an IGDB game, or an unresolved one on its own
+provisional game), the game children of owned or wishlisted bundles, and each such game's IGDB edition family
+(so an edition can be told from its base game). `kind=dlc` adds DLC-type games and DLC-only bundles; the
+default `kind=game` leaves them out, as it leaves apps and demos. The title rules are the spec's (exact alias,
+acronym, edition subset, scored, with the sequel-number, year and distinct-release gates); a rule that reaches
+two different games is `uncertain`, with one exception: when the tie is exactly an entry still in review and an
+IGDB game another entry is resolved to, and the review entry's title is an exact alias of that game, the
+resolved game wins.
+
+```json
+{"query": "AC IV: Black Flag", "verdict": "owned", "in_library": true, "in_wishlist": false,
+ "in_library_or_wishlist": true, "confidence": 0.88, "rule": "acronym",
+ "game": {"id": 412, "igdb_id": 1970, "name": "Assassin's Creed IV Black Flag"},
+ "owned": [{"platforms": ["xbox-one"], "platform_basis": "observed", "storefront": "microsoft-store",
+            "format": "digital", "status": "owned", "status_detail": "Owned", "evidence": null,
+            "source": "xbox-ta", "acquired_at": null, "via_bundle": null, "via_edition": null}],
+ "wishlisted": [], "related": [], "candidates": [{"game_id": 412, "name": "...", "confidence": 0.88, "rule": "acronym"}],
+ "sources": [{"id": "xbox-ta", "list": "library", "state": "ok", "data_at": "..."}],
+ "not_ready_sources": [], "generated_at": "..."}
+```
+
+- `verdict`: `uncertain` or `none` without a match (then nothing is owned and the membership flags are
+  false); with a match the strongest of `owned`, `subscription`, `wishlisted`, `unconfirmed`,
+  `no_longer_have`, else `none`. `in_library` (an `owned` copy) and `in_wishlist` are computed from the copies,
+  not from the verdict.
+- A match answers for the matched game and every game IGDB records as the same game (an edition and its base,
+  editions of one base; never a DLC and its base). A copy or wishlist entry of another edition carries
+  `via_edition` with that game's id; one derived from a bundle carries `via_bundle`.
+- `related`: games linked as remaster, remake or port, and games the query reached only through a
+  distinct-release word (`"relation": "distinct_release"`: "Assassin's Creed Rogue" against a library holding
+  only the remaster). Never owned.
+- `candidates`: up to five games per spelling, best first, each with the rule that reached it.
+- `not_ready_sources` names every enabled source that is not `ok`: a `none` from an incomplete library is
+  "don't know yet". `require` works as for `/v1/titles` (400 for an unknown source, 503 when one is not ready).
+- POST `aliases` are extra spellings tried for that title only. Matches that agree (one game, or one IGDB
+  identity) give the most confident of them; matches of different games give `uncertain` with rule
+  `aliases-disagree` and every candidate; with no match, `uncertain` wins over `none`.
+
+`GET /v1/games`: `q` matches a substring of the normalised name or of any alias; `list` keeps games with a copy
+(`library`) or a wishlist entry (`wishlist`); `status` keeps games with a copy of that status; `limit` 1-500
+(default 50), `offset` from 0. Every parameter is checked as for `/v1/titles` (400 on anything unknown).
+
+## Review
+
+The review list holds active entries the resolver left `needs_review` (candidates kept) or `local` (IGDB
+had no fitting game) that nobody has decided yet. `POST /v1/review/{source}/{key}` takes exactly one of:
+
+| Body | Effect |
+|---|---|
+| `{"game_id": n}` | The entry is local game `n` (a real game: not a stub, not a provisional game no entry holds) |
+| `{"igdb_id": n}` | Fetches IGDB game `n` (and a bundle's contents), stores it, then as `game_id`. 502 when IGDB fails or has no named record (nothing is pinned); 503 without IGDB credentials |
+| `{"keep_local": true}` | The entry stays its own provisional game, state `local` (needs a title) |
+| `{"ignore": true}` | Sets the entry's ignore override, exactly as `PUT /v1/entries/{id}/{key}/ignore`; `/v1/titles`, readiness and answers leave it out |
+
+The first three pin the resolution: the resolver and later imports never change it, even when the source
+retitles the entry. An ignore is not pinned: lifting the override sends the entry back to the resolver. The
+answer is `{"source", "key", "state", "pinned", "game"}`. 404 for an unknown source, entry or game; 422 for any
+other body.
+
+## Metrics
+
+Besides the per-source readiness series: `game_library_resolution_entries{source,state}` (present entries by
+resolution state: `pending`, `resolved`, `needs_review`, `local`, `ignored`), `game_library_review_pending`
+(the review list's length), `game_library_igdb_requests_total{outcome}` (`ok`, `cached`, `error`; counted
+since start-up) and `game_library_igdb_last_success_timestamp_seconds` (0 until IGDB first answers). Every
+series is exported from start-up.
+
+## Changes in 0.2.0
+
+- Entries are resolved to IGDB games; `/v1/match`, `/v1/games` and the review list are new.
+- `/v1/titles` rows carry the entry's `game_id`. The same title may now appear twice: an entry resolved to an
+  IGDB game and another not resolved yet are different identities, with the platforms split between the
+  rows. An entry resolved by id to DLC (or to a bundle of DLC only) drops out of the default rows.
 
 ## Sources and entry contract
 

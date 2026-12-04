@@ -95,12 +95,26 @@ def _game(conn: sqlite3.Connection, game_id: int) -> sqlite3.Row:
     return row
 
 
+def game_row(conn: sqlite3.Connection, game_id: int) -> sqlite3.Row:
+    """The game's `id, igdb_id, name` row, or KeyError for an unknown id, a stub or an orphaned provisional
+    game (the games `answer_for` refuses)."""
+    return _game(conn, game_id)
+
+
+def _in_a_bundle(conn: sqlite3.Connection, game_id: int) -> bool:
+    """Whether any bundle links the game. `_IN_BUNDLE` finds nothing otherwise, and is slow to say so (it
+    reads every entry of the list), so it is only asked when this index probe says yes."""
+    return conn.execute(f"SELECT 1 FROM relation WHERE other_id = ? AND kind IN {BUNDLE_LINKS} LIMIT 1",
+                        (game_id,)).fetchone() is not None
+
+
 def _copies(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[CopyView, ...]:
     base = f"{ENTRY_FROM} {COPY_JOIN} WHERE {ACTIVE} AND s.list = 'library' AND {_IN_SOURCES}"
     rows = conn.execute(f"SELECT {_COPY_COLS}, NULL AS via {base} AND r.game_id = ? AND {_COUNTS}",
                         (sources, game_id)).fetchall()
-    rows += conn.execute(f"SELECT {_COPY_COLS}, r.game_id AS via {base} AND {_IN_BUNDLE}",
-                         (sources, game_id)).fetchall()
+    if _in_a_bundle(conn, game_id):
+        rows += conn.execute(f"SELECT {_COPY_COLS}, r.game_id AS via {base} AND {_IN_BUNDLE}",
+                             (sources, game_id)).fetchall()
     rows.sort(key=lambda r: (r["via"] is not None, r["via"] or 0, r["source_id"], r["source_key"], r["format"]))
     return tuple(CopyView(tuple(json.loads(r["platforms"])), r["platform_basis"], r["storefront"], r["format"],
                           r["status"], r["status_detail"] or None, r["evidence"], r["source_id"], r["acquired_at"],
@@ -111,7 +125,8 @@ def _wishes(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[dict,
     base = (f"SELECT e.source_id, e.source_key, {EFFECTIVE_TITLE} AS title, {{via}} AS via {ENTRY_FROM} "
             f"WHERE {ACTIVE} AND s.list = 'wishlist' AND {_IN_SOURCES}")
     rows = conn.execute(base.format(via="NULL") + f" AND r.game_id = ? AND {_COUNTS}", (sources, game_id)).fetchall()
-    rows += conn.execute(base.format(via="r.game_id") + f" AND {_IN_BUNDLE}", (sources, game_id)).fetchall()
+    if _in_a_bundle(conn, game_id):
+        rows += conn.execute(base.format(via="r.game_id") + f" AND {_IN_BUNDLE}", (sources, game_id)).fetchall()
     rows.sort(key=lambda r: (r["via"] is not None, r["via"] or 0, r["source_id"], r["source_key"]))
     return tuple({"source": r["source_id"], "title": r["title"], "via_bundle": r["via"]} for r in rows)
 

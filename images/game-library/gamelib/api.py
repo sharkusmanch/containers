@@ -1,6 +1,8 @@
 """HTTP layer: authentication, validation and status codes over the pure modules."""
 import json
 import re
+import threading
+import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
@@ -10,12 +12,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .auth import Principal, principal_from
+from . import lookup, review
 from .config import Settings
 from .db import connect, migrate
+from .games import record_type
+from .igdb import Igdb, IgdbError, Transport, urllib_transport
 from .ingest import IngestRefused, apply_snapshot, report_failed_attempt
-from .metrics import render as render_metrics
+from .metrics import IgdbStats, render as render_metrics
 from .overrides import UnknownEntry, set_ignored, set_title
 from .readiness import all_states
+from .resolve import Worker
 from .sources import ensure_sources
 from .timeutil import fmt_ts
 from .titles import title_rows
@@ -29,6 +35,13 @@ LISTS = ("library", "wishlist")
 STATUSES = ("owned", "subscription", "no_longer_have", "unconfirmed")
 FORMATS = ("digital", "disc", "disc-to-digital", "cartridge", "rom", "unknown")
 TITLE_QUERY_KEYS = {"list", "status", "exclude_format", "require"}
+MATCH_QUERY_KEYS = {"title", "require", "kind"}
+MATCH_BODY_KEYS = {"titles", "aliases", "require", "kind"}
+GAMES_QUERY_KEYS = {"q", "list", "status", "kind", "limit", "offset"}
+REVIEW_QUERY_KEYS = {"source", "limit", "offset"}
+MAX_MATCH_TITLES = 200
+MAX_MATCH_ALIASES = 200  # spellings added by `aliases`, over the whole batch
+DEFAULT_PAGE, MAX_PAGE = 50, 500
 MAX_JSON_DEPTH = 32  # real payloads nest 4 deep; json and the content hash recurse per level
 _JSON_OUTSIDE = re.compile(r'["\[\]{}]')  # next quote or bracket outside a string
 _JSON_INSIDE = re.compile(r'[^"\\]*+(?:\\.[^"\\]*+)*+', re.DOTALL)  # a string's body, escapes included
@@ -80,6 +93,72 @@ def _invalid(message: str) -> HTTPException:
     return HTTPException(422, {"error": "invalid", "message": message})
 
 
+def _no_extra_keys(request: Request, allowed: set[str]) -> None:
+    extra = sorted(set(request.query_params.keys()) - allowed)
+    if extra:
+        raise _bad_query("bad_query", f"unknown query parameter {extra}")
+
+
+def _page(limit: list[str] | None, offset: list[str] | None) -> tuple[int, int]:
+    """`limit` 1..MAX_PAGE (default DEFAULT_PAGE) and `offset` >= 0, each given at most once."""
+    def one(raw, name, default):
+        if raw is None:
+            return default
+        if len(raw) != 1 or not raw[0].strip().isdigit():
+            raise _bad_query("bad_page", f"{name} must be one non-negative integer")
+        return int(raw[0])
+    lim, off = one(limit, "limit", DEFAULT_PAGE), one(offset, "offset", 0)
+    if not 1 <= lim <= MAX_PAGE:
+        raise _bad_query("bad_page", f"limit must be 1 to {MAX_PAGE}")
+    return lim, off
+
+
+def _kinds(raw: list[str] | None) -> tuple[str, ...]:
+    kinds = _values(raw)
+    if kinds is None:
+        return ("game",)
+    bad = [k for k in kinds if k not in lookup.KINDS]
+    if bad or not kinds:
+        raise _bad_query("bad_kind", f"unknown kind {bad or raw!r}")
+    return tuple(kinds)
+
+
+def _strings(value, name: str, *, max_items: int | None = None) -> list[str]:
+    """A JSON list of non-blank strings, or 422."""
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise _invalid(f"{name} must be a list of non-empty strings")
+    if max_items is not None and len(value) > max_items:
+        raise _invalid(f"{name} holds more than {max_items} items")
+    return value
+
+
+def _match_body(payload) -> tuple[list[str], dict[str, list[str]], list[str], list[str] | None]:
+    """(titles, aliases, require, kind) of a POST /v1/match body, or 422."""
+    if not isinstance(payload, dict):
+        raise _invalid("body must be a JSON object")
+    extra = sorted(set(payload) - MATCH_BODY_KEYS)
+    if extra:
+        raise _invalid(f"unknown keys {extra}")
+    titles = _strings(payload.get("titles"), "titles", max_items=MAX_MATCH_TITLES)
+    if not titles:
+        raise _invalid("titles must not be empty")
+    aliases = payload.get("aliases", {})
+    if not isinstance(aliases, dict):
+        raise _invalid("aliases must be an object of title -> list of spellings")
+    known = set(titles)
+    for title, spellings in aliases.items():
+        if title not in known:
+            raise _invalid("every aliases key must be one of the titles")
+        _strings(spellings, "each aliases value")
+    if sum(len(v) for v in aliases.values()) > MAX_MATCH_ALIASES:
+        raise _invalid(f"aliases hold more than {MAX_MATCH_ALIASES} spellings")
+    require = _strings(payload.get("require", []), "require")
+    kind = _strings(payload["kind"], "kind") if "kind" in payload else None
+    if kind is not None and (not kind or any(k not in lookup.KINDS for k in kind)):
+        raise _invalid(f"kind must be among {list(lookup.KINDS)}")
+    return titles, aliases, require, kind
+
+
 def _check_snapshot_shape(payload) -> None:
     """Reject wrong JSON types here so they never reach ingest as a 500."""
     if not isinstance(payload, dict):
@@ -94,13 +173,35 @@ def _check_snapshot_shape(payload) -> None:
                     raise _invalid(f"entry {name} must be a string or null")
 
 
-def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now) -> FastAPI:
+def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
+               igdb_transport: Transport | None = None) -> FastAPI:
+    """With IGDB credentials the app holds one `Igdb` client for review imports (used under a lock) and,
+    when `settings.resolver` is on, runs the resolver `Worker` (its own `Igdb` and connections) from start-up
+    to shutdown. Both report to one `IgdbStats` for `/metrics`; both share the SQLite response cache."""
+    stats = IgdbStats(clock)
+    transport = igdb_transport if igdb_transport is not None else (urllib_transport() if settings.has_igdb else None)
+
+    def new_igdb() -> Igdb:
+        return Igdb(lambda: connect(settings.db_path), settings.igdb_client_id, settings.igdb_client_secret,
+                    transport, clock, time.sleep, observer=stats.observe)
+
+    review_igdb = new_igdb() if settings.has_igdb else None
+    review_igdb_lock = threading.Lock()
+
     @asynccontextmanager
     async def lifespan(_app):
         with closing(connect(settings.db_path)) as conn:
             migrate(conn)
             ensure_sources(conn, settings.sources)
-        yield
+        worker = None
+        if settings.resolver:
+            worker = Worker(lambda: connect(settings.db_path), new_igdb, clock=clock)
+            worker.start()
+        try:
+            yield
+        finally:
+            if worker is not None:
+                worker.stop()
 
     app = FastAPI(title="game-library", lifespan=lifespan)
     enabled = set(settings.sources)
@@ -159,7 +260,7 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now) -> F
     @app.get("/metrics")
     def metrics():
         with closing(connect(settings.db_path)) as conn:
-            text = render_metrics(conn, clock(), frozenset(enabled))
+            text = render_metrics(conn, clock(), frozenset(enabled), stats)
         return PlainTextResponse(text, media_type="text/plain; version=0.0.4")
 
     @app.put("/v1/sources/{source_id}/snapshot", dependencies=[Depends(ingest_guard)])
@@ -228,10 +329,7 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now) -> F
         bad = [x for x in excluded if x not in FORMATS]
         if bad:
             raise _bad_query("bad_format", f"unknown format {bad}")
-        required = _values(require) or []
-        unknown = [x for x in required if x not in enabled]
-        if unknown:
-            raise _bad_query("bad_require", f"unknown source {unknown}")
+        required = checked_require(_values(require) or [])
         now = clock()
         with closing(connect(settings.db_path)) as conn:
             conn.execute("BEGIN")
@@ -241,6 +339,20 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now) -> F
                                   exclude_formats=tuple(excluded), sources=enabled)
             finally:
                 conn.execute("COMMIT")
+        gate = not_ready_response(states, required, now)
+        if gate is not None:
+            return gate
+        return {"generated_at": fmt_ts(now), "sources": [s.as_dict() for s in states],
+                "rows": [r.as_dict() for r in rows]}
+
+    def checked_require(required: list[str]) -> list[str]:
+        unknown = [x for x in required if x not in enabled]
+        if unknown:
+            raise _bad_query("bad_require", f"unknown source {unknown}")
+        return required
+
+    def not_ready_response(states, required: list[str], now: datetime) -> JSONResponse | None:
+        """503 naming every required source that is not ok, else None."""
         # Built from what was required, so a required source with no state row fails closed.
         by_id = {s.id: s for s in states}
         not_ready = []
@@ -252,8 +364,144 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now) -> F
         if not_ready:
             return JSONResponse({"error": "sources_not_ready", "generated_at": fmt_ts(now),
                                  "not_ready": not_ready}, status_code=503)
-        return {"generated_at": fmt_ts(now), "sources": [s.as_dict() for s in states],
-                "rows": [r.as_dict() for r in rows]}
+        return None
+
+    def run_match(queries: list[tuple[str, list[str]]], required: list[str], kinds) -> dict | JSONResponse:
+        """Each (title, spellings) against the local index, in one read transaction with the source states.
+        Never calls IGDB."""
+        now = clock()
+        with closing(connect(settings.db_path)) as conn:
+            conn.execute("BEGIN")
+            try:
+                states = [s for s in all_states(conn, now) if s.id in enabled]
+                gate = not_ready_response(states, required, now)
+                if gate is not None:
+                    return gate
+                index = lookup.build_index(conn, enabled, kinds)
+                answers = [lookup.answer(conn, index, title, lookup.match_spellings(index, title, spellings), enabled)
+                           for title, spellings in queries]
+            finally:
+                conn.execute("COMMIT")
+        sources = [{"id": s.id, "list": s.list, "state": s.state, "data_at": s.data_at} for s in states]
+        not_ready = [s.id for s in states if s.state != "ok"]
+        return {"generated_at": fmt_ts(now),
+                "results": [{**a, "sources": sources, "not_ready_sources": not_ready} for a in answers]}
+
+    @app.get("/v1/match")
+    def get_match(request: Request, who: Principal = Depends(who),
+                  title: list[str] | None = Query(None), require: list[str] | None = Query(None),
+                  kind: list[str] | None = Query(None)):
+        who.require_read()
+        _no_extra_keys(request, MATCH_QUERY_KEYS)
+        if not title or len(title) != 1 or not title[0].strip():
+            raise _bad_query("bad_title", "give one non-empty title")
+        out = run_match([(title[0], [])], checked_require(_values(require) or []), _kinds(kind))
+        if isinstance(out, JSONResponse):
+            return out
+        return {**out["results"][0], "generated_at": out["generated_at"]}
+
+    @app.post("/v1/match")
+    def post_match(who: Principal = Depends(who), payload=Depends(json_body)):
+        who.require_read()
+        titles, aliases, require_, kind = _match_body(payload)
+        required = checked_require([p for v in require_ for p in _csv(v)])
+        return run_match([(t, aliases.get(t, [])) for t in titles], required, tuple(kind) if kind else ("game",))
+
+    @app.get("/v1/games")
+    def get_games(request: Request, who: Principal = Depends(who), q: list[str] | None = Query(None),
+                  list_: list[str] | None = Query(None, alias="list"), status: list[str] | None = Query(None),
+                  kind: list[str] | None = Query(None), limit: list[str] | None = Query(None),
+                  offset: list[str] | None = Query(None)):
+        who.require_read()
+        _no_extra_keys(request, GAMES_QUERY_KEYS)
+        lists = _values(list_) or []
+        bad = [x for x in lists if x not in LISTS]
+        if bad or (list_ is not None and not lists):
+            raise _bad_query("bad_list", f"unknown list {bad or list_!r}")
+        statuses = _values(status) or []
+        bad = [x for x in statuses if x not in STATUSES]
+        if bad or (status is not None and not statuses):
+            raise _bad_query("bad_status", f"unknown status {bad or status!r}")
+        if q is not None and len(q) != 1:
+            raise _bad_query("bad_query", "give q at most once")
+        lim, off = _page(limit, offset)
+        with closing(connect(settings.db_path)) as conn:
+            conn.execute("BEGIN")
+            try:
+                total, games = lookup.list_games(conn, enabled, q=q[0] if q else None, lists=lists,
+                                                 statuses=statuses, kinds=_kinds(kind), limit=lim, offset=off)
+            finally:
+                conn.execute("COMMIT")
+        return {"total": total, "limit": lim, "offset": off, "games": games}
+
+    @app.get("/v1/games/{game_id}")
+    def get_game(game_id: int, who: Principal = Depends(who)):
+        who.require_read()
+        with closing(connect(settings.db_path)) as conn:
+            conn.execute("BEGIN")
+            try:
+                return lookup.game_detail(conn, game_id, enabled)
+            except KeyError as e:
+                raise HTTPException(404, {"error": "unknown_game"}) from e
+            finally:
+                conn.execute("COMMIT")
+
+    @app.get("/v1/review")
+    def get_review(request: Request, who: Principal = Depends(who), source: list[str] | None = Query(None),
+                   limit: list[str] | None = Query(None), offset: list[str] | None = Query(None)):
+        who.require_read()
+        _no_extra_keys(request, REVIEW_QUERY_KEYS)
+        wanted = _values(source)
+        if wanted is not None and (not wanted or any(x not in enabled for x in wanted)):
+            raise _bad_query("bad_source", f"unknown source {source!r}")
+        lim, off = _page(limit, offset)
+        with closing(connect(settings.db_path)) as conn:
+            total, entries = review.review_list(conn, wanted or enabled, lim, off)
+        return {"total": total, "limit": lim, "offset": off, "entries": entries}
+
+    @app.post("/v1/review/{source_id}/{key}", dependencies=[Depends(admin_guard)])
+    def post_review(source_id: str, key: str, payload=Depends(json_body)):
+        if not isinstance(payload, dict) or len(payload) != 1:
+            raise _invalid("body must be one of {game_id}, {igdb_id}, {keep_local: true}, {ignore: true}")
+        (action, value), = payload.items()
+        is_id = isinstance(value, int) and not isinstance(value, bool) and value > 0
+        if not ((action in ("game_id", "igdb_id") and is_id) or (action in ("keep_local", "ignore") and value is True)):
+            raise _invalid("body must be one of {game_id}, {igdb_id}, {keep_local: true}, {ignore: true}")
+        now = clock()
+        with closing(connect(settings.db_path)) as conn:
+            try:
+                if action == "game_id":
+                    return review.pin_game(conn, source_id, key, value, now)
+                if action == "keep_local":
+                    return review.keep_local(conn, source_id, key, now)
+                if action == "ignore":
+                    return review.ignore(conn, source_id, key, now)
+                review.require_entry(conn, source_id, key)  # no IGDB call for an unknown entry
+                record, children = fetch_igdb_game(value)
+                return review.pin_igdb(conn, source_id, key, record, children, now)
+            except UnknownEntry as e:
+                raise HTTPException(404, {"error": "unknown_entry"}) from e
+            except review.UnknownGame as e:
+                raise HTTPException(404, {"error": "unknown_game"}) from e
+            except review.Untitled as e:
+                raise _invalid("the entry has no title to keep as a local game") from e
+
+    def fetch_igdb_game(igdb_id: int) -> tuple[dict, list[dict] | None]:
+        """The named IGDB record (and a bundle's contents), fetched before any write transaction."""
+        if review_igdb is None:
+            raise HTTPException(503, {"error": "igdb_not_configured"})
+        try:
+            with review_igdb_lock:
+                record = next((r for r in review_igdb.games([igdb_id])
+                               if r.get("id") == igdb_id and isinstance(r.get("name"), str) and r["name"]), None)
+                children = None
+                if record is not None and record_type(record) == "bundle":
+                    children = review_igdb.bundle_contents(igdb_id)
+        except IgdbError as e:
+            raise HTTPException(502, {"error": "igdb_failed", "message": "IGDB request failed"}) from e
+        if record is None:
+            raise HTTPException(502, {"error": "igdb_unknown_game", "message": "IGDB returned no named record"})
+        return record, children
 
     def override(source_id: str, key: str, apply) -> dict:
         with closing(connect(settings.db_path)) as conn:

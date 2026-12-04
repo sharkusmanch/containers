@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 from gamelib.normalize import norm
 
@@ -241,6 +242,7 @@ def _take_number(segs: list[list[_Word]]) -> tuple[int, str] | tuple[None, None]
     return None, None
 
 
+@lru_cache(maxsize=65536)  # pure; a Signature is immutable. /v1/match signs every indexed title per query
 def signature(title: str) -> Signature:
     segs = _segments(title)
     year = _take_year(segs)

@@ -85,6 +85,11 @@ def _game_type(record: dict) -> str:
     return GAME_TYPES.get(_id(record.get("game_type")), "unknown")
 
 
+def record_type(record: dict) -> str:
+    """The game type an IGDB record would be stored with (`GAME_TYPES` names; "unknown" when absent)."""
+    return _game_type(record)
+
+
 def _release_year(record: dict) -> int | None:
     ts = record.get("first_release_date")
     if not isinstance(ts, (int, float)):
