@@ -121,6 +121,14 @@ def _family(first, second):
     ("Persona 4", "Persona 4: Dancing All Night", "Persona 4: Dancing All Night Deluxe Edition"),
     ("Final Fantasy XV", "Final Fantasy XV: Comrades", "Final Fantasy XV: Comrades Deluxe Edition"),
     ("Kingdom Hearts III", "Kingdom Hearts III: Re Mind", "Kingdom Hearts III: Re Mind Deluxe Edition"),
+    # ruling I7: a word the signature left in the base is a name word, even an edition-like one
+    ("Thief", "Thief: The Dark Project", "Thief Gold"),
+    ("Marvel vs. Capcom 3", "Ultimate Marvel vs. Capcom 3", "Ultimate Marvel vs. Capcom 3 Deluxe Edition"),
+    ("Mortal Kombat 3", "Ultimate Mortal Kombat 3", "Ultimate Mortal Kombat 3 Deluxe Edition"),
+    ("Pokémon", "Pokémon Gold", "Pokémon Gold Special Edition"),
+    ("Axe", "Golden Axe", "Golden Axe Ultimate Edition"),
+    ("Forces", "Special Forces", "Special Forces Gold"),
+    ("Pikmin 3", "Pikmin 3 Deluxe", "Pikmin 3 Deluxe Premium"),
 ])
 def test_a_linked_family_does_not_prove_the_query_names_it(query, first, second):
     # identity links the candidates to each other, not to the query
@@ -129,15 +137,12 @@ def test_a_linked_family_does_not_prove_the_query_names_it(query, first, second)
 
 
 def test_an_edition_with_its_own_subtitle_is_reached_by_the_exact_game():
-    # "the fire fades" is not edition vocabulary; the exact hit on "Dark Souls III" decides
+    # "the fire fades" is a name word; the exact hit on "Dark Souls III" decides
     r = match_title("Dark Souls 3", _family("Dark Souls III: The Fire Fades Edition", "Dark Souls III"))
     assert (r.outcome, r.game_id, r.rule) == ("match", 2, "exact-alias")
-    # without the exact game, the member that differs only by edition vocabulary is the match; the
-    # Fire Fades member is held back but, being the same identity, is no rival
+    # without the exact game nothing folds: "deluxe" left in the base is a name word (ruling I7)
     r = match_title("Dark Souls 3", _family("Dark Souls III: The Fire Fades Edition", "Dark Souls III: Deluxe"))
-    assert (r.outcome, r.game_id, r.rule) == ("match", 2, "edition-subset")
-    r = match_title("Dark Souls 3", _family("Dark Souls III: The Fire Fades Edition", "Dark Souls III: Fire"))
-    assert r.outcome == "uncertain"
+    assert (r.outcome, r.game_id, r.rule) == ("uncertain", None, "edition-subset")
 
 
 def test_an_ambiguous_word_with_identity_folds():
@@ -147,11 +152,11 @@ def test_an_ambiguous_word_with_identity_folds():
     assert r.outcome == "uncertain"
 
 
-def test_edition_vocabulary_left_in_the_base_folds_with_identity():
-    # a tier word not followed by "edition" stays in the base; it is still edition vocabulary
+def test_an_edition_word_left_in_the_base_does_not_fold():
+    # ruling I7: the signature keeps "deluxe" in the base when no "edition" follows it, so it is a
+    # name word ("Pikmin 3 Deluxe", "Thief Gold"); only peeled ambiguous words may differ
     r = match_title("Space Hall", _family("Space Hall Deluxe", "Space Hall Golden Deluxe"))
-    assert (r.outcome, r.game_id, r.rule) == ("match", 1, "edition-subset")
-    # but the query may not have a word the title lacks, even an edition word
+    assert (r.outcome, r.game_id, r.rule) == ("uncertain", None, "edition-subset")
     assert match_title("Space Hall Deluxe", _family("Space Hall", "Space Hall Gold")).outcome == "uncertain"
 
 
@@ -396,8 +401,9 @@ def test_candidates_list_at_most_five_best_first():
 def test_the_matched_game_is_listed_first():
     r = match_title("Persona 4", [C(3, "Persona 4 Golden Deluxe Edition", same={1}),
                                   C(1, "Persona 4 Golden", same={3})])
-    assert (r.outcome, r.game_id) == ("match", 3)
-    assert ids(r) == [3, 1]
+    # equal keys: fewest base words, then the smallest game id, so the base game wins over its edition
+    assert (r.outcome, r.game_id) == ("match", 1)
+    assert ids(r) == [1, 3]
 
 
 def test_no_candidates():

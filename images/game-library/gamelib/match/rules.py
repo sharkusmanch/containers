@@ -31,15 +31,18 @@ Rules, in order; the first rule that any candidate reaches decides, and lower ru
    `same_identity`): the query title then names that identity, whichever of its editions it spells.
    A single game reached this way is uncertain, whatever its `same_identity` holds: "Mass Effect"
    reaching only "Mass Effect: Andromeda Deluxe Edition" (an edition of Andromeda) proves nothing.
-   Identity says the candidates are one game, not that the query names it, so the words that differ
-   must also be an edition's (rulings I4, I6): the query has no word the title lacks, and every word
-   only the title has is edition vocabulary (`EDITION_VOCABULARY`). Otherwise the pair is at most
-   uncertain, wherever the word sits: "Doom" never reaches "DOOM Eternal", "Halo 3" never reaches
-   "Halo 3: ODST", "Persona 4" never reaches "Persona 4: Dancing All Night". The cost: a subtitle
-   that is part of the game's own name is never folded either, so "The Witcher 3" against the
-   "The Witcher 3: Wild Hunt" family is uncertain (an alias "The Witcher 3" makes it exact). The
-   rule matches what signatures leave in the base: ambiguous words already peeled ("Persona 4"
-   against "Persona 4 Golden" and its edition), or tier words not followed by "edition".
+   Identity says the candidates are one game, not that the query names it, so a match also needs the
+   two bases to have the same words, differing only in the ambiguous words the signature peeled
+   (ruling I7): "Persona 4" against "Persona 4 Golden" and its edition. Every word left in a base is
+   a name word, so a strict subset, either way, is at most uncertain: "Doom" never reaches "DOOM
+   Eternal", "Halo 3" never "Halo 3: ODST", "Thief" never "Thief Gold", "Mortal Kombat 3" never
+   "Ultimate Mortal Kombat 3", "Pikmin 3" never "Pikmin 3 Deluxe".
+   Costs of I7: a subtitle that is part of the game's own name is never folded ("The Witcher 3"
+   against the "The Witcher 3: Wild Hunt" family is uncertain; an alias "The Witcher 3" on the game
+   makes it exact); nor is an edition word the signature leaves in the base because no "edition"
+   follows it ("Space Hall" against "Space Hall Deluxe", "Dark Souls 3" against "Dark Souls III:
+   Deluxe"); nor an edition with its own subtitle ("Dark Souls III: The Fire Fades Edition"). These
+   go to review, or match through an alias.
 4. `scored`: `difflib` ratio of the token-sorted bases; a match at >= ACCEPT with a MARGIN over the
    best other game, uncertain at >= UNCERTAIN, none below. Pairs related by rule 3 never get here.
    A match also needs the words only one side has to be near-identical (ratio >= ACCEPT between
@@ -59,8 +62,7 @@ import difflib
 from dataclasses import dataclass
 from typing import Sequence
 
-from gamelib.match.signature import (EDITION_VOCABULARY, ROMAN_VALUES, Signature, initials, same_number,
-                                     signature)
+from gamelib.match.signature import ROMAN_VALUES, Signature, initials, same_number, signature
 from gamelib.normalize import norm
 
 ACCEPT = 0.90
@@ -104,9 +106,10 @@ class _Hit:
     capped: bool  # at most uncertain
     same_style: bool = False  # exact-alias: the title writes its sequel number as the query does
     distance: tuple[int, int] = (0, 0)  # edition-subset: words that differ, ambiguous words that differ
+    words: int = 0  # words in the title's base
 
     def key(self):
-        return (self.level, self.capped, -self.confidence, self.distance)
+        return (self.level, self.capped, -self.confidence, self.distance, self.words)
 
 
 def _style(text: str, sig: Signature) -> str | None:
@@ -147,18 +150,6 @@ def _close_words(a: str, b: str) -> bool:
     return difflib.SequenceMatcher(None, only_a, only_b).ratio() >= ACCEPT if only_a or only_b else True
 
 
-def _edition_words(qw: set[str], tw: set[str]) -> bool:
-    """Ruling I6: whether the words that differ between two bases are all edition vocabulary.
-
-    Identity says the candidates are one game, not that the query names it, so every differing word
-    must be one that only ever names an edition (`EDITION_VOCABULARY`: one-word ambiguous words and
-    plain tiers, "edition", "bundle"). Any other word, in a subtitle or not, may be a different game:
-    "Halo 3: ODST", "Persona 4: Dancing All Night", "Kingdom Hearts III: Re Mind". The query may not
-    have such a word the title lacks at all ("Hollow Knight: Silksong" is not "Hollow Knight").
-    """
-    return not qw - tw and (tw - qw) <= EDITION_VOCABULARY
-
-
 def _compare(q: Signature, q_style: str | None, t: Signature, text: str, kind: str,
              cand: Candidate) -> tuple[_Hit | None, bool]:
     """(the hit, or None when a gate keeps the pair out; whether the pair makes the candidate related)."""
@@ -175,14 +166,15 @@ def _compare(q: Signature, q_style: str | None, t: Signature, text: str, kind: s
     same_ambiguous = q.ambiguous == t.ambiguous
     if q.base == t.base and same_ambiguous:
         return _Hit(_EXACT, _EXACT_CONFIDENCE.get(kind, 0.90), capped,
-                    same_style=q_style is not None and q_style == _style(text, t)), False
+                    same_style=q_style is not None and q_style == _style(text, t), words=len(tw)), False
     if _acronym(q, t):
-        return _Hit(_ACRONYM, _ACRONYM_CONFIDENCE, capped or not same_ambiguous), False
+        return _Hit(_ACRONYM, _ACRONYM_CONFIDENCE, capped or not same_ambiguous, words=len(tw)), False
     if qw < tw or tw < qw or (qw == tw and not same_ambiguous):
-        return _Hit(_SUBSET, _SUBSET_CONFIDENCE, capped or not _edition_words(qw, tw),
-                    distance=(len(qw ^ tw), len(q.ambiguous ^ t.ambiguous))), False
+        # ruling I7: only the peeled ambiguous words may differ; a word left in a base is a name word
+        return _Hit(_SUBSET, _SUBSET_CONFIDENCE, capped or qw != tw,
+                    distance=(len(qw ^ tw), len(q.ambiguous ^ t.ambiguous)), words=len(tw)), False
     return _Hit(_SCORED, round(_sorted_ratio(q.base, t.base), 3),
-                capped or not same_ambiguous or not _close_words(q.base, t.base)), False
+                capped or not same_ambiguous or not _close_words(q.base, t.base), words=len(tw)), False
 
 
 def _linked(a: Candidate, b: Candidate) -> bool:
@@ -234,7 +226,7 @@ def match_title(query: str, candidates: Sequence[Candidate]) -> MatchResult:
             return None
         if level == _SUBSET and len({c.game_id for c, _, _ in pool}) < 2:
             return None
-        return min(open_, key=lambda ch: ch[1].key())
+        return min(open_, key=lambda ch: (ch[1].key(), ch[0].game_id))
 
     chosen = decide(reached)
     if chosen is None and level == _EXACT and not _one_game([c for c, _, _ in reached]):
@@ -253,7 +245,7 @@ def match_title(query: str, candidates: Sequence[Candidate]) -> MatchResult:
 
 
 def _scored(reached, listed, related) -> MatchResult:
-    cand, hit, _ = min(reached, key=lambda r: (-r[1].confidence, r[1].capped))
+    cand, hit, _ = min(reached, key=lambda r: (-r[1].confidence, r[1].capped, r[1].words, r[0].game_id))
     rival = max((h.confidence for c, h, _ in reached if not _linked(c, cand)), default=0.0)
     if hit.confidence >= ACCEPT and not hit.capped and hit.confidence - rival >= MARGIN - 1e-9:
         return MatchResult("match", cand.game_id, hit.confidence, "scored", listed, related)
@@ -269,8 +261,8 @@ def _listing(best, first: int | None = None) -> tuple[dict, ...]:
     an exact alias at 0.95), so the rule orders the list before the confidence does.
     """
     seen: dict[int, tuple[Candidate, _Hit]] = {}
-    for cand, hit, _ in sorted(best, key=lambda r: r[1].key()):
+    for cand, hit, _ in sorted(best, key=lambda r: (r[1].key(), r[0].game_id)):
         seen.setdefault(cand.game_id, (cand, hit))
-    rows = sorted(seen.values(), key=lambda ch: (ch[0].game_id != first, ch[1].key()))
+    rows = sorted(seen.values(), key=lambda ch: (ch[0].game_id != first, ch[1].key(), ch[0].game_id))
     return tuple({"game_id": c.game_id, "name": c.name, "confidence": h.confidence, "rule": _RULE[h.level]}
                  for c, h in rows[:_MAX_LISTED])
