@@ -1,0 +1,267 @@
+import json
+import logging
+from datetime import timedelta
+
+import pytest
+
+from gamelib.db import connect
+from gamelib.igdb import Igdb, IgdbError, SEARCH_TYPES, GAME_FIELDS
+
+SECRET = "s3cret-value-xyz"
+TOKEN = "tok-abc-123"
+
+
+class Clock:
+    def __init__(self, now):
+        self.now = now
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+        self.now += timedelta(seconds=s)
+
+    def advance(self, **kw):
+        self.now += timedelta(**kw)
+
+
+class Transport:
+    def __init__(self):
+        self.calls = []
+        self.api = []      # queued (status, body) answers for api calls; default 200 []
+        self.token = []    # queued answers for token calls
+
+    def __call__(self, method, url, body, headers):
+        self.calls.append((method, url, body, headers))
+        queue = self.token if "twitch" in url else self.api
+        if queue:
+            r = queue.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        if "twitch" in url:
+            return 200, json.dumps({"access_token": TOKEN, "expires_in": 3600}).encode()
+        return 200, b"[]"
+
+    def api_calls(self):
+        return [c for c in self.calls if "igdb.com" in c[1]]
+
+    def token_calls(self):
+        return [c for c in self.calls if "twitch" in c[1]]
+
+
+@pytest.fixture
+def rig(tmp_path, conn, T):
+    path = str(tmp_path / "t.sqlite")  # same file the conn fixture migrated
+
+    def factory():
+        return connect(path)
+
+    clock = Clock(T("2026-12-04T00:00:00Z"))
+    tr = Transport()
+    client = Igdb(factory, "cid", SECRET, tr, clock, clock.sleep)
+    return client, tr, clock
+
+
+def test_token_requested_once_for_two_queries(rig):
+    c, tr, _ = rig
+    c.query("games", "fields name; limit 1;")
+    c.query("games", "fields name; limit 2;")
+    assert len(tr.token_calls()) == 1
+    m, url, body, _h = tr.token_calls()[0]
+    assert (m, url) == ("POST", "https://id.twitch.tv/oauth2/token")
+    assert body == f"client_id=cid&client_secret={SECRET}&grant_type=client_credentials".encode()
+    m, url, body, h = tr.api_calls()[0]
+    assert url == "https://api.igdb.com/v4/games" and body == b"fields name; limit 1;"
+    assert h["Client-ID"] == "cid" and h["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_token_refreshed_60s_before_expiry(rig):
+    c, tr, clock = rig
+    c.query("games", "a;")
+    clock.advance(seconds=3539)
+    c.query("games", "b;")
+    assert len(tr.token_calls()) == 1
+    clock.advance(seconds=2)
+    c.query("games", "c;")
+    assert len(tr.token_calls()) == 2
+
+
+def test_401_refreshes_once_and_retries(rig):
+    c, tr, _ = rig
+    tr.api = [(401, b"{}"), (200, b'[{"id": 1}]')]
+    assert c.query("games", "x;") == [{"id": 1}]
+    assert len(tr.token_calls()) == 2 and len(tr.api_calls()) == 2
+
+
+def test_second_401_is_an_error(rig):
+    c, tr, _ = rig
+    tr.api = [(401, b"{}"), (401, b"{}")]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "x;")
+    assert e.value.retry_after == 3600
+    assert len(tr.token_calls()) == 2
+
+
+def test_requests_spaced_by_min_interval(rig):
+    c, tr, clock = rig
+    for i in range(3):
+        c.query("games", f"q{i};")
+    assert clock.sleeps == [0.5, 0.5]
+
+
+def test_no_sleep_when_enough_time_passed(rig):
+    c, tr, clock = rig
+    c.query("games", "a;")
+    clock.advance(seconds=2)
+    c.query("games", "b;")
+    assert clock.sleeps == []
+
+
+def test_cache_hit_makes_no_request_until_30_days(rig):
+    c, tr, clock = rig
+    tr.api = [(200, b'[{"id": 1}]'), (200, b'[{"id": 2}]')]
+    assert c.query("games", "same;") == [{"id": 1}]
+    clock.advance(days=30, hours=-1)
+    assert c.query("games", "same;") == [{"id": 1}]
+    assert len(tr.api_calls()) == 1
+    clock.advance(days=1)
+    assert c.query("games", "same;") == [{"id": 2}]
+    assert len(tr.api_calls()) == 2
+    assert c.query("games", "same;") == [{"id": 2}]
+    assert len(tr.api_calls()) == 2
+
+
+def test_cache_key_covers_endpoint_and_body(rig):
+    c, tr, _ = rig
+    c.query("games", "q;")
+    c.query("external_games", "q;")
+    assert len(tr.api_calls()) == 2
+
+
+def test_errors_are_not_cached(rig):
+    c, tr, _ = rig
+    tr.api = [(503, b"")]
+    with pytest.raises(IgdbError):
+        c.query("games", "q;")
+    assert c.query("games", "q;") == []
+
+
+def test_429_retry_after(rig):
+    c, tr, _ = rig
+    tr.api = [(429, b"7")]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.retry_after == 7
+
+
+def test_429_default_retry_after(rig):
+    c, tr, _ = rig
+    tr.api = [(429, b"")]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.retry_after == 10
+
+
+@pytest.mark.parametrize("answer", [(503, b""), (500, b"x"), OSError("boom")])
+def test_server_errors_and_unreachable_wait_60(rig, answer):
+    c, tr, _ = rig
+    tr.api = [answer]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.retry_after == 60
+
+
+def test_unreachable_token_endpoint_waits_60(rig):
+    c, tr, _ = rig
+    tr.token = [OSError("nope")]
+    with pytest.raises(IgdbError) as e:
+        c.query("games", "q;")
+    assert e.value.retry_after == 60
+
+
+def test_other_4xx_waits_an_hour_and_logs_endpoint_only(rig, caplog):
+    c, tr, _ = rig
+    tr.api = [(400, f"bad {SECRET} {TOKEN}".encode())]
+    with caplog.at_level(logging.DEBUG, logger="gamelib.igdb"):
+        with pytest.raises(IgdbError) as e:
+            c.query("games", "q;")
+    assert e.value.retry_after == 3600
+    assert "/games" in caplog.text
+    for secret in (SECRET, TOKEN):
+        assert secret not in caplog.text
+
+
+def test_credentials_never_in_errors_or_repr(rig, caplog):
+    c, tr, _ = rig
+    for answer in [(400, SECRET.encode()), (503, TOKEN.encode()), (429, b""), OSError(f"{SECRET} {TOKEN}")]:
+        tr.api = [answer]
+        with caplog.at_level(logging.DEBUG, logger="gamelib.igdb"):
+            with pytest.raises(IgdbError) as e:
+                c.query("games", f"q{id(answer)};")
+        for secret in (SECRET, TOKEN):
+            assert secret not in str(e.value) and secret not in repr(e.value)
+    tr.token = [(401, SECRET.encode())]
+    with pytest.raises(IgdbError) as e:
+        Igdb(c._conn_factory, "cid", SECRET, tr, c._clock, c._sleep).query("games", "fresh;")
+    assert SECRET not in str(e.value) + repr(e.value) + repr(c) + caplog.text
+    assert TOKEN not in caplog.text and TOKEN not in repr(c)
+
+
+def test_by_external_exact_body_and_mapping(rig):
+    c, tr, _ = rig
+    tr.api = [(200, json.dumps([{"game": 5, "uid": "abc", "external_game_source": 11},
+                                {"game": 6, "uid": "def", "external_game_source": 54}]).encode())]
+    assert c.by_external((11, 54), ["abc", "def", "ghi"]) == {"abc": 5, "def": 6}
+    assert tr.api_calls()[0][1] == "https://api.igdb.com/v4/external_games"
+    assert tr.api_calls()[0][2].decode() == (
+        'fields game,uid,external_game_source; where uid = ("abc","def","ghi") & '
+        'external_game_source = (11,54); limit 500;')
+
+
+def test_by_external_batches_of_100(rig):
+    c, tr, _ = rig
+    c.by_external((1,), [str(i) for i in range(250)])
+    assert len(tr.api_calls()) == 3
+
+
+def test_by_external_empty_makes_no_request(rig):
+    c, tr, _ = rig
+    assert c.by_external((1,), []) == {}
+    assert tr.calls == []
+
+
+def test_games_and_bundle_contents_bodies(rig):
+    c, tr, _ = rig
+    c.games([1, 2])
+    c.bundle_contents(9)
+    bodies = [call[2].decode() for call in tr.api_calls()]
+    assert bodies[0] == f"fields {GAME_FIELDS}; where id = (1,2); limit 500;"
+    assert bodies[1] == f"fields {GAME_FIELDS}; where bundles = (9); limit 500;"
+
+
+def test_search_ascii_is_one_query(rig):
+    c, tr, _ = rig
+    c.search("Halo 2")
+    assert [x[2].decode() for x in tr.api_calls()] == [
+        f'search "Halo 2"; fields {GAME_FIELDS}; where game_type = (0,3,4,8,9,10,11); limit 10;']
+    assert SEARCH_TYPES == (0, 3, 4, 8, 9, 10, 11)
+
+
+def test_search_diacritics_adds_tilde_query_and_merges(rig):
+    c, tr, _ = rig
+    tr.api = [(200, b'[{"id": 1, "name": "A"}]'), (200, b'[{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]')]
+    out = c.search("Pokémon Red")
+    bodies = [x[2].decode() for x in tr.api_calls()]
+    assert len(bodies) == 2
+    assert bodies[0].startswith('search "Pokémon Red";')
+    assert 'where name ~ *"mon Red"* &' in bodies[1]
+    assert [g["id"] for g in out] == [1, 2]
+
+
+def test_search_escapes_quotes(rig):
+    c, tr, _ = rig
+    c.search('The "Best" \\ game')
+    assert tr.api_calls()[0][2].decode().startswith('search "The \\"Best\\" \\\\ game";')
