@@ -701,8 +701,8 @@ def test_a_rejected_query_defers_only_its_entry(conn):
     assert res(conn, "xbox-ta", "b")["state"] == "resolved"
     for hour in range(1, 7):
         resolve_pending(conn, igdb, NOW + timedelta(hours=hour, seconds=1))
-    a = res(conn, "xbox-ta", "a")
-    assert (a["state"], a["attempts"], a["game_id"]) == ("pending", 7, prov(conn, "xbox-ta", "a"))
+    a = res(conn, "xbox-ta", "a")  # asked at +1h and +3h (waits 1h, 2h, then 4h: backing off)
+    assert (a["state"], a["attempts"], a["game_id"]) == ("pending", 3, prov(conn, "xbox-ta", "a"))
     assert res(conn, "xbox-ta", "b")["state"] == "resolved"
 
 
@@ -779,3 +779,44 @@ def test_stop_during_a_slow_pass_leaves_no_later_write(db_path):
     time.sleep(0.2)
     assert [tuple(r) for r in c.execute("SELECT * FROM resolution ORDER BY source_key")] == snapshot
     c.close()
+
+
+# -- follow-ups: ignored entries get no provisional game; rejected queries back off --------------
+
+def test_an_ignored_entry_gets_no_provisional_game_when_it_changes(conn):
+    ingest(conn, "xbox-ta", [ta("a", "Alpha")])
+    set_ignored(conn, "xbox-ta", "a", True, NOW)
+    resolve_pending(conn, FakeIgdb(), NOW)
+    assert (res(conn, "xbox-ta", "a")["state"], res(conn, "xbox-ta", "a")["game_id"]) == ("ignored", None)
+    ingest(conn, "xbox-ta", [ta("a", "Alpha Renamed")], now=NOW + timedelta(hours=1))
+    r = res(conn, "xbox-ta", "a")
+    assert (r["state"], r["game_id"]) == ("pending", None)
+    assert game(conn, prov(conn, "xbox-ta", "a"))["name"] == "Alpha"  # not created, not re-titled
+    assert conn.execute("SELECT COUNT(*) FROM alias WHERE alias_norm = 'alpha renamed'").fetchone()[0] == 0
+
+
+def test_rejected_queries_back_off_up_to_7_days(conn):
+    ingest(conn, "xbox-ta", [ta("a", "Alpha")])
+    igdb = FakeIgdb()
+    _rejecting(igdb, "Alpha")
+    at, waits = NOW, []
+    for _ in range(10):
+        resolve_pending(conn, igdb, at)
+        nxt = parse_ts(res(conn, "xbox-ta", "a")["next_try_at"])
+        waits.append((nxt - at) / timedelta(hours=1))
+        at = nxt
+    assert waits == [1, 2, 4, 8, 16, 32, 64, 128, 168, 168]
+    assert res(conn, "xbox-ta", "a")["attempts"] == 10
+
+
+def test_transient_waits_do_not_grow(conn):
+    ingest(conn, "xbox-ta", [ta("a", "Alpha")])
+    igdb = FakeIgdb()
+    igdb.fail["search"] = IgdbError("IGDB unavailable", 60)
+    at = NOW
+    for _ in range(3):
+        resolve_pending(conn, igdb, at)
+        nxt = parse_ts(res(conn, "xbox-ta", "a")["next_try_at"])
+        assert nxt - at == timedelta(seconds=60)
+        at = nxt
+    assert res(conn, "xbox-ta", "a")["attempts"] == 3

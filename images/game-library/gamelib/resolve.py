@@ -9,7 +9,7 @@ A pinned resolution is never recomputed, and ingest never touches it.
 
 Ingest (`mark_changed`, in its transaction) makes a new or re-titled entry `pending`. An entry that is not
 resolved to an IGDB game and has a title always points at a provisional game of its own (pending, in review,
-local), so it stays queryable by its own title; an untitled one has no game.
+local), so it stays queryable by its own title; an untitled or ignored one has no game.
 
 For one entry (`resolve_one`):
 
@@ -33,7 +33,7 @@ For one entry (`resolve_one`):
 An `IgdbError` at any stage leaves the entry `pending` (attempts + 1, `next_try_at = now + retry_after`, its
 provisional game): an outage never sends an entry to review or local. A transient error (outage, rate limit,
 token) stops the batch; a non-transient one (IGDB rejected that query, ruling I11) defers only that entry and
-the batch goes on. Any other exception while resolving one entry is logged (its type only) and that entry
+the batch goes on, and its wait doubles with each attempt up to `MAX_BACKOFF` (7 days). Any other exception while resolving one entry is logged (its type only) and that entry
 waits `ERROR_RETRY` the same way, so one entry that cannot be handled never blocks the rest; a database
 error (`sqlite3.Error`) is not the entry's fault and ends the pass without touching it. Network calls run
 outside any write transaction; each entry's writes are short `BEGIN IMMEDIATE` transactions. The worker's
@@ -71,6 +71,7 @@ UNTITLED_RETRY = timedelta(days=1)
 STUB_RETRY = timedelta(days=1)
 ERROR_RETRY = timedelta(hours=1)  # an entry whose resolution raised something other than IgdbError
 LOCAL_RETRY = timedelta(days=30)  # as long as IGDB answers are cached
+MAX_BACKOFF = timedelta(days=7)  # longest wait for an entry whose query IGDB keeps rejecting
 COUNT_KEYS = ("resolved", "needs_review", "local", "deferred", "waiting", "failed", "skipped", "stubs_filled")
 
 # source -> (IGDB external_game_source ids, store name for the method)
@@ -136,13 +137,14 @@ def _own_game(conn, source_id: str, key: str, title: str, now: datetime) -> int 
 
 
 def mark_changed(conn, source_id: str, key: str, now: datetime) -> None:
-    """Make the entry's resolution `pending`, pointing at its provisional game, when it has none or its basis
-    changed; a pinned one is left alone. Runs in the caller's transaction (ingest's); no network."""
+    """Make the entry's resolution `pending`, pointing at its provisional game (none when the entry is
+    untitled or ignored), when it has none or its basis changed; a pinned one is left alone. Runs in the caller's transaction (ingest's); no network."""
     row = conn.execute(_ENTRY_SQL + " WHERE e.source_id = ? AND e.source_key = ?", (source_id, key)).fetchone()
     basis = basis_of(source_id, row["title"], json.loads(row["fields"]))
     if row["has_row"] and (row["pinned"] or row["basis"] == basis):
         return
-    game_id = _own_game(conn, source_id, key, row["title"], now)
+    # an ignored entry gets no game: the resolver would orphan it, and a title lookup would find the entry
+    game_id = None if row["ignored"] else _own_game(conn, source_id, key, row["title"], now)
     conn.execute(
         "INSERT INTO resolution (source_id, source_key, game_id, state, basis) VALUES (?, ?, ?, 'pending', ?) "
         "ON CONFLICT(source_id, source_key) DO UPDATE SET state = 'pending', basis = excluded.basis, "
@@ -236,19 +238,24 @@ def _write(conn, source_id: str, key: str, basis: str, *, state: str, game_id=No
 
 
 def _held(conn, source_id: str, key: str):
-    return conn.execute("SELECT state, pinned FROM resolution WHERE source_id = ? AND source_key = ?",
+    return conn.execute("SELECT state, pinned, attempts FROM resolution WHERE source_id = ? AND source_key = ?",
                         (source_id, key)).fetchone()
 
 
-def _wait(conn, source_id: str, key: str, title: str, basis: str, until: datetime, failed: bool,
-          now: datetime) -> str:
-    """Leave the entry pending until `until`, on its provisional game (a pin that landed meanwhile wins)."""
+def _wait(conn, source_id: str, key: str, title: str, basis: str, wait: timedelta, failed: bool,
+          now: datetime, back_off: bool = False) -> str:
+    """Leave the entry pending for `wait`, on its provisional game (a pin that landed meanwhile wins).
+    `failed` counts an attempt; `back_off` (a rejected query) doubles the wait per attempt, counting this
+    one: `min(wait * 2**(attempts - 1), MAX_BACKOFF)`."""
     with _transaction(conn):
         held = _held(conn, source_id, key)
         if held is not None and held["pinned"]:
             return held["state"]
+        if back_off:
+            attempts = (held["attempts"] if held is not None else 0) + 1
+            wait = min(wait * 2 ** min(attempts - 1, 32), MAX_BACKOFF)
         _write(conn, source_id, key, basis, state="pending", game_id=_own_game(conn, source_id, key, title, now),
-               attempts_add=1 if failed else 0, next_try_at=fmt_ts(until))
+               attempts_add=1 if failed else 0, next_try_at=fmt_ts(now + wait))
     return "pending"
 
 
@@ -286,7 +293,7 @@ def _resolve(conn, igdb, row, now: datetime) -> str:
             decision = _by_id(conn, igdb, source_id, ids, now)
         if decision is None:
             if not title.strip():
-                return _wait(conn, source_id, key, title, basis, now + UNTITLED_RETRY, failed=False, now=now)
+                return _wait(conn, source_id, key, title, basis, UNTITLED_RETRY, failed=False, now=now)
             decision = _by_title(conn, igdb, title, now)
         children = None
         if decision.state == "resolved":
@@ -294,7 +301,8 @@ def _resolve(conn, igdb, row, now: datetime) -> str:
             if g["game_type"] == "bundle":
                 children = igdb.bundle_contents(g["igdb_id"])
     except IgdbError as e:
-        _wait(conn, source_id, key, title, basis, now + timedelta(seconds=e.retry_after), failed=True, now=now)
+        _wait(conn, source_id, key, title, basis, timedelta(seconds=e.retry_after), failed=True, now=now,
+              back_off=not e.transient)
         raise
     return _commit(conn, source_id, key, title, basis, decision, children, now)
 
@@ -382,7 +390,7 @@ def _pass(conn, igdb, now: datetime, budget: int, stop: threading.Event | None =
             if e.transient:
                 log.info("IGDB unavailable, resolver waits %s s", e.retry_after)
                 return _Pass(counts, e.retry_after, True)
-            log.warning("IGDB rejected one entry's query; that entry waits %s s", e.retry_after)
+            log.warning("IGDB rejected one entry's query; that entry waits, backing off")
             continue
         except sqlite3.Error:
             raise  # the database, not the entry: end the pass and leave the entry as it is
@@ -390,7 +398,7 @@ def _pass(conn, igdb, now: datetime, budget: int, stop: threading.Event | None =
             log.warning("resolving one entry failed (%s); it waits %s", type(e).__name__, ERROR_RETRY)
             log.debug("resolving %s/%s failed", r["source_id"], r["source_key"], exc_info=True)
             _wait(conn, r["source_id"], r["source_key"], r["title"],
-                  basis_of(r["source_id"], r["title"], json.loads(r["fields"])), now + ERROR_RETRY,
+                  basis_of(r["source_id"], r["title"], json.loads(r["fields"])), ERROR_RETRY,
                   failed=True, now=now)
             counts["failed"] += 1
             continue
