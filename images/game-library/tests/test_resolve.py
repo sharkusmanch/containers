@@ -756,14 +756,15 @@ def test_failed_entries_queue_behind_fresh_ones(conn):
     assert res(conn, "xbox-ta", "a")["attempts"] == 1
 
 
-def test_local_is_retried_after_30_days_review_never(conn):
+def test_local_is_retried_after_31_days_review_never(conn):
+    """A day past the IGDB cache's 30 days, so the retry asks IGDB afresh rather than reading the cached miss."""
     ingest(conn, "xbox-ta", [ta("l", "Unreleased Thing"), ta("r", "Space Hall")])
     igdb = FakeIgdb(searches={"Space Hall": [rec(8, "Space Hall (2008)")]})
     resolve_pending(conn, igdb, NOW)
     local, review = res(conn, "xbox-ta", "l"), res(conn, "xbox-ta", "r")
-    assert (local["state"], local["next_try_at"]) == ("local", fmt_ts(NOW + timedelta(days=30)))
+    assert (local["state"], local["next_try_at"]) == ("local", fmt_ts(NOW + timedelta(days=31)))
     assert (review["state"], review["next_try_at"]) == ("needs_review", None)
-    assert resolve_pending(conn, igdb, NOW + timedelta(days=29)) == dict.fromkeys(COUNT_KEYS, 0)
+    assert resolve_pending(conn, igdb, NOW + timedelta(days=30, hours=12)) == dict.fromkeys(COUNT_KEYS, 0)
     igdb.searches["Unreleased Thing"] = [rec(9, "Unreleased Thing")]
     calls = len(igdb.calls)
     counts = resolve_pending(conn, igdb, NOW + timedelta(days=31))

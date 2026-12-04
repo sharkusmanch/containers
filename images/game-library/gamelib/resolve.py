@@ -25,7 +25,7 @@ For one entry (`resolve_one`):
    `match` resolves (method `title`, with the rule and confidence) unless the game is a DLC type, which goes
    to review; `uncertain` goes to `needs_review` with the candidates; `none` goes `local`. An entry in
    review or local gets a provisional game of its own, so it stays queryable by its own title. `local` is
-   tried again after `LOCAL_RETRY` (the IGDB cache's 30 days: a game may be added); `needs_review` waits for
+   tried again after `LOCAL_RETRY` (31 days, past the IGDB cache's 30: a game may be added); `needs_review` waits for
    a person.
 4. A resolved bundle gets its contents (`bundle_contents` → `add_bundle_contents`). A bundle reached by title
    whose contents are DLC only goes to review instead, its contents unlinked: resolved, it would make the entry
@@ -73,7 +73,7 @@ IDLE_DELAY = 300.0  # seconds between passes when nothing is left (and after a c
 UNTITLED_RETRY = timedelta(days=1)
 STUB_RETRY = timedelta(days=1)
 ERROR_RETRY = timedelta(hours=1)  # an entry whose resolution raised something other than IgdbError
-LOCAL_RETRY = timedelta(days=30)  # as long as IGDB answers are cached
+LOCAL_RETRY = timedelta(days=31)  # past the IGDB cache's 30 days, so the retry is not answered from the cache
 MAX_BACKOFF = timedelta(days=7)  # longest wait for an entry whose query IGDB keeps rejecting
 COUNT_KEYS = ("resolved", "needs_review", "local", "deferred", "waiting", "failed", "skipped", "stubs_filled")
 
