@@ -12,7 +12,7 @@ ARG CHDMAN_ALPINE_VERSION=1.0.0
 ARG MAME_VERSION=mame0289
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Builder stage: tools-only MAME build, then keep just chdman
