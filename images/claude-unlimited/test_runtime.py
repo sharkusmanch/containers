@@ -46,17 +46,18 @@ class KeyringRuntimeTests(unittest.TestCase):
         return output
 
     def wait_for_ready(self, process):
-        deadline = time.monotonic() + 15
+        # The ARM image test boots D-Bus, the keyring and Python under QEMU.
+        deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             if process.poll() is not None:
                 self.fail(f"Runtime exited before readiness: {self.stop(process).decode()}")
             try:
-                with self.http.open("http://127.0.0.1:4317/health", timeout=0.5) as result:
+                with self.http.open("http://127.0.0.1:4317/health", timeout=2) as result:
                     if json.load(result)["status"] == "ok":
                         return
             except OSError:
                 time.sleep(0.1)
-        self.fail("Claude Unlimited did not become ready")
+        self.fail(f"Claude Unlimited did not become ready: {self.stop(process).decode()}")
 
     def secret_tool(self, *args):
         buses = list(self.root.glob("claude-unlimited-*/bus"))
