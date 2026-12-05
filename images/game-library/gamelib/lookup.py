@@ -48,7 +48,7 @@ import sqlite3
 from collections.abc import Collection, Sequence
 from dataclasses import asdict, dataclass, replace
 
-from .answers import VERDICTS, GameAnswer, answer_for
+from .answers import VERDICTS, GameAnswer, answer_for, listing_evidence
 from .games import BUNDLE_LINKS, DLC_SQL, candidates, game_child_sql
 from .match.rules import Candidate, MatchResult, match_title
 from .match.signature import signature
@@ -312,30 +312,50 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
     `platforms` and `formats` keep games with one copy that meets all of them (a status, a platform and a
     format among those given). Stubs, orphans and games no entry attaches to are never listed."""
     ids = json.dumps(sorted(indexed_game_ids(conn, sources, kinds)))
-    sql = "SELECT id, name FROM game WHERE id IN (SELECT value FROM json_each(?))"
+    sql = "SELECT id, igdb_id, name FROM game WHERE id IN (SELECT value FROM json_each(?))"
     args: list = [ids]
     if q is not None:
         needle = norm(q) or q.strip().casefold()
         sql += " AND (instr(lower(name), ?) > 0 OR id IN (SELECT game_id FROM alias WHERE instr(alias_norm, ?) > 0))"
         args += [needle, needle]
-    rows = sorted(conn.execute(sql, args).fetchall(), key=lambda r: (r["name"].casefold(), r["id"]))
-
-    wanted_platforms = set(platforms)
-
-    def fits(c) -> bool:
-        return ((not statuses or c.status in statuses) and (not formats or c.format in formats)
-                and (not wanted_platforms or bool(wanted_platforms & set(c.platforms))))
-
-    def keep(a: GameAnswer) -> bool:
-        if lists and not (("library" in lists and a.owned) or ("wishlist" in lists and a.wishlisted)):
-            return False
-        return not (statuses or formats or platforms) or any(fits(c) for c in a.owned)
-
-    if not (lists or statuses or platforms or formats):
+    filtered = bool(lists or statuses or platforms or formats)
+    if filtered:
+        # A bundle link could still reference an orphaned provisional game. answer_for rejects it.
+        sql += (f" AND (provisional_source IS NULL OR id IN (SELECT r.game_id {ENTRY_FROM} WHERE {ACTIVE} "
+                f"AND {ATTACHED} AND {_IN_SOURCES} AND g.provisional_source IS NOT NULL))")
+        args.append(json.dumps(sorted(sources)))
+    rows = sorted(conn.execute(sql, args), key=lambda r: (r["name"].casefold(), r["id"]))
+    if not filtered:
         page = [a for r in rows[offset:offset + limit] if (a := _answer(conn, r["id"], sources)) is not None]
         return len(rows), [_summary(a) for a in page]
-    kept = [a for r in rows if (a := _answer(conn, r["id"], sources)) is not None and keep(a)]
-    return len(kept), [_summary(a) for a in kept[offset:offset + limit]]
+
+    present: dict[int, set[str]] = {}
+    matching_copies = set()
+    wanted_platforms = set(platforms)
+    for gid, status, fmt, raw_platforms in listing_evidence(conn, sources):
+        present.setdefault(gid, set()).add(status)
+        if status == "wishlisted":
+            continue
+        if ((not statuses or status in statuses) and (not formats or fmt in formats)
+                and (not wanted_platforms or not wanted_platforms.isdisjoint(json.loads(raw_platforms)))):
+            matching_copies.add(gid)
+
+    kept = []
+    for row in rows:
+        gid = row["id"]
+        seen = present.get(gid, set())
+        if lists and not (("wishlist" in lists and "wishlisted" in seen)
+                          or ("library" in lists and seen - {"wishlisted"})):
+            continue
+        if (statuses or formats or platforms) and gid not in matching_copies:
+            continue
+        kept.append(row)
+    page = []
+    for row in kept[offset:offset + limit]:
+        seen = present[row["id"]]
+        page.append({**dict(row), "verdict": next((v for v in VERDICTS if v in seen), "none"),
+                     "in_library": "owned" in seen, "in_wishlist": "wishlisted" in seen})
+    return len(kept), page
 
 
 def game_detail(conn: sqlite3.Connection, game_id: int, sources: Collection[str]) -> dict:

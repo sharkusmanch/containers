@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 
 from .games import BUNDLE_LINKS, DLC_SQL, STUB_WHERE, game_child_sql
@@ -112,6 +112,33 @@ def _in_a_bundle(conn: sqlite3.Connection, game_id: int) -> bool:
     reads every entry of the list), so it is only asked when this index probe says yes."""
     return conn.execute(f"SELECT 1 FROM relation WHERE other_id = ? AND kind IN {BUNDLE_LINKS} LIMIT 1",
                         (game_id,)).fetchone() is not None
+
+
+def listing_evidence(conn: sqlite3.Connection, sources: Collection[str]
+                     ) -> Iterator[tuple[int, str, str | None, str | None]]:
+    """Yield (game id, status, format, platforms JSON) for all counted copies and wishlist entries.
+
+    Read each source row once. A resolved game-kind bundle contributes the same evidence to
+    each game child as it does in the individual copy and wishlist queries.
+    """
+    children: dict[int, set[int]] = {}
+    for parent, child in conn.execute(
+            "SELECT b.game_id, ch.id FROM relation b JOIN game ch ON ch.id = b.other_id "
+            f"WHERE b.kind IN {BUNDLE_LINKS} AND {game_child_sql('ch')}"):
+        children.setdefault(parent, set()).add(child)
+
+    src = json.dumps(sorted(sources))
+    for kind, columns, join in (
+            ("library", "c.status, c.format, c.platforms", copy_join("manual" in sources)),
+            ("wishlist", "'wishlisted', NULL, NULL", "")):
+        rows = conn.execute(
+            f"SELECT r.game_id, {columns}, (r.state = 'resolved' AND {EFFECTIVE_KIND} = 'game') AS derives "
+            f"{ENTRY_FROM} {join} WHERE {ACTIVE} AND {_COUNTS} AND s.list = ? AND {_IN_SOURCES}", (kind, src))
+        for gid, status, fmt, platforms, derives in rows:
+            yield gid, status, fmt, platforms
+            if derives:
+                for child in children.get(gid, ()):
+                    yield child, status, fmt, platforms
 
 
 def _copies(conn: sqlite3.Connection, game_id: int, sources: str, corrections: bool) -> tuple[CopyView, ...]:

@@ -622,6 +622,36 @@ def library_of_five(path):
     return ids
 
 
+def test_filtered_page_reads_do_not_grow_per_game(path):
+    from gamelib.lookup import list_games
+
+    def read_page(count):
+        load(path, xbox_ta=[ta(str(i), f"Game {i}") for i in range(count)])
+        with closing_db(path) as conn:
+            reads = []
+            conn.set_trace_callback(reads.append)
+            total, page = list_games(conn, ["xbox-ta"], statuses=["owned"], limit=1)
+        assert total == count and len(page) == 1
+        return len(reads)
+
+    small = read_page(1)
+    assert read_page(30) == small
+
+
+def test_filtered_list_counts_bundle_copies_and_wishes_for_game_children(client, path):
+    load(path, xbox_microsoft=[ms("B", "Two Games")], steam_wishlist=[wl("101", "Two Games")])
+    bundle = game(path, 550, "Two Games", game_type=3)
+    with closing_db(path) as conn:
+        add_bundle_contents(conn, bundle, [{"id": 551, "name": "A Game", "game_type": 0},
+                                           {"id": 552, "name": "A Soundtrack", "game_type": 13}], NOW)
+    resolve(path, "xbox-microsoft", "B", bundle)
+    resolve(path, "steam-wishlist", "101", bundle)
+    result = client.get("/v1/games", params={"list": "wishlist", "platform": "xbox-one",
+                        "format": "digital", "status": "owned"}, headers=R).json()
+    assert [(g["name"], g["verdict"], g["in_library"], g["in_wishlist"]) for g in result["games"]] == [
+        ("A Game", "owned", True, True), ("Two Games", "owned", True, True)]
+
+
 def test_games_paging_and_filters(client, path):
     ids = library_of_five(path)
     game(path, 300, "Foxtrot")  # an IGDB game no entry points at
