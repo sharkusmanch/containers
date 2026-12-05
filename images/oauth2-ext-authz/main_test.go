@@ -17,7 +17,7 @@ func TestCheck(t *testing.T) {
 		name, mode    string
 		backend, want int
 	}{
-		{"refresh", "browser", 202, 0}, {"api", "api", 401, 401}, {"login", "browser", 401, 302}, {"cleared", "browser", 401, 403}, {"cleared-api", "api", 401, 403}, {"group", "browser", 403, 403}, {"unexpected", "browser", 200, 503}, {"redirect", "browser", 302, 503}, {"unavailable", "api", 500, 503},
+		{"refresh", "browser", 202, 0}, {"api", "api", 401, 401}, {"login", "browser", 401, 302}, {"cleared", "browser", 401, 302}, {"cleared-api", "api", 401, 401}, {"group", "browser", 403, 403}, {"unexpected", "browser", 200, 503}, {"redirect", "browser", 302, 503}, {"unavailable", "api", 500, 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -67,8 +67,13 @@ func TestCheck(t *testing.T) {
 			if tc.want != 503 && (len(headers) < 2 || headers[0].Header.Value != "first=a" || headers[1].Header.Value != "second=b") {
 				t.Fatal("missing individual cookies")
 			}
+			if tc.name == "cleared" || tc.name == "cleared-api" {
+				if headers[2].Header.Key != "set-cookie" || headers[2].Header.Value != "session=; Path=/; Max-Age=0" {
+					t.Fatal("session deletion missing")
+				}
+			}
 			if tc.want == 302 {
-				u, err := url.Parse(headers[2].Header.Value)
+				u, err := url.Parse(headers[len(headers)-1].Header.Value)
 				if err != nil || u.Host != "login.example" || u.Query().Get("rd") != "https://app.example/page?a=x%26y" {
 					t.Fatal("incorrect login URL")
 				}

@@ -145,13 +145,6 @@ func (s *server) Check(ctx context.Context, in *auth.CheckRequest) (*auth.CheckR
 		}
 		return &auth.CheckResponse{Status: &statuspb.Status{Code: int32(codes.OK)}, HttpResponse: &auth.CheckResponse_OkResponse{OkResponse: ok}}, nil
 	case 401:
-		// OAuth2 Proxy clears a denied provider session and returns 401. Avoid
-		// redirecting the browser into a sign-in loop for that session.
-		for _, cookie := range res.Cookies() {
-			if cookie.MaxAge < 0 || (!cookie.Expires.IsZero() && cookie.Expires.Before(time.Now())) {
-				return deny(403, cookies), nil
-			}
-		}
 		if mode == "api" {
 			return deny(401, cookies), nil
 		}

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG ADAPTER_VERSION=0.1.0
+ARG ADAPTER_VERSION=0.1.1
 FROM golang:1.26.11-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
