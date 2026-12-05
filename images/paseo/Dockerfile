@@ -50,11 +50,18 @@ ARG KUBECONFORM_VERSION
 
 # g++/make/python3/libuv-dev are node-gyp's toolchain for compiling node-pty.
 # jq reads the Muse release manifest.
-RUN apk add --no-cache nodejs npm python3 make g++ libuv-dev curl bash tar jq
+RUN apk add --no-cache nodejs npm python3 make g++ libuv-dev curl bash tar jq patch
 
 # Paseo CLI. --ignore-scripts skips lifecycle scripts (onnxruntime-node/sherpa try
 # to download glibc binaries; voice is intentionally unbuilt and degrades gracefully).
 RUN npm install -g --ignore-scripts @getpaseo/cli@${PASEO_VERSION}
+
+# Apply the Claude session resume implementation to the pinned Paseo distribution.
+# A version bump that moves the lifecycle code must be checked against the patch.
+COPY claude-quota-fallback.patch /tmp/claude-quota-fallback.patch
+RUN patch --batch --forward --fuzz=0 \
+      "$(npm root -g)/@getpaseo/cli/node_modules/@getpaseo/server/dist/server/server/agent/providers/claude/agent.js" \
+      < /tmp/claude-quota-fallback.patch
 
 # node-pty: the bundled prebuilds are glibc and will NOT load on musl. Delete them
 # and compile from source so build/Release/pty.node links against ld-musl. Fail the

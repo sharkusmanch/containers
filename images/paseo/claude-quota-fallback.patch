@@ -1,0 +1,225 @@
+--- a/agent.js
++++ b/agent.js
+@@ -1749,6 +1749,11 @@
+         this.compactionMarkerOpen = false;
+         this.queryPumpPromise = null;
+         this.queryRestartNeeded = false;
++        this.usingQuotaFallback = false;
++        this.quotaRejectedTurnId = null;
++        this.foregroundSdkUserMessageId = null;
++        this.pendingQuotaResume = null;
++        this.quotaTransition = null;
+         this.pendingInterruptAbort = false;
+         /**
+          * Whether Claude's main session is inside one of its own turns: set by system/init and by a
+@@ -1935,6 +1940,7 @@
+     }
+     async startTurn(prompt, options) {
+         await this.ensureHistoryReady();
++        await this.quotaTransition;
+         if (this.closed) {
+             throw new Error("Claude session is closed");
+         }
+@@ -1957,6 +1963,8 @@
+         this.rememberRewindUserAnchor(sdkUserMessageId);
+         const turnId = this.createTurnId("foreground");
+         this.activeForegroundTurnId = turnId;
++        this.foregroundSdkUserMessageId = sdkUserMessageId;
++        this.quotaRejectedTurnId = null;
+         this.foregroundHasVisibleActivity = false;
+         this.activeTurnHasAssistantText = false;
+         this.contextUsage.beginTurn();
+@@ -1983,6 +1991,16 @@
+                 provider: "claude",
+                 reason: "Interrupted",
+             });
++            if (this.pendingQuotaResume?.turnId === turnId) {
++                this.pendingQuotaResume = null;
++                // A launch already in progress retires its own query after observing the canceled turn.
++                if (!this.quotaTransition) {
++                    void this.runQuotaTransition(() => this.retireQuery()).catch((error) => {
++                        this.logger.warn({ err: error }, "Failed to retire canceled Claude pool resume");
++                    });
++                }
++                return;
++            }
+             void this.interruptActiveTurn(claudeStartedTurn).catch((error) => {
+                 this.logger.warn({ err: error }, "Failed to interrupt during cancel");
+             });
+@@ -2816,7 +2834,7 @@
+         // A fresh Claude process has no turn of its own in flight.
+         this.mainTurnInFlight = false;
+         this.query = claudeQuery({ prompt: input.iterable, options }, {
+-            runtimeSettings: this.runtimeSettings,
++            runtimeSettings: this.runtimeSettingsForQuery(),
+             launchEnv: this.launchEnv,
+             queryFactory: this.queryFactory,
+             onChildProcess: (child) => {
+@@ -3373,10 +3391,25 @@
+                 this.runtimeSafety.observe(message);
+                 logRawMessage(message);
+                 consecutiveInterruptAbortRecoveries = 0;
++                const pending = this.pendingQuotaResume;
++                if (pending && (isClaudeTurnInit(message) || message.type === "result")) {
++                    if (!isClaudeTurnInit(message) || message.session_id !== pending.sessionId) {
++                        this.pendingQuotaResume = null;
++                        await this.runQuotaTransition(() => this.retireQuery());
++                        if (this.activeForegroundTurnId === pending.turnId) {
++                            this.failActiveTurns("Claude pool did not resume the original session.");
++                        }
++                        return true;
++                    }
++                    this.pendingQuotaResume = null;
++                    this.usingQuotaFallback = true;
++                }
+                 if (await this.handleMissingResumedConversation(message, activeQuery))
+                     return true;
+                 if (!this.ownsQuery(activeQuery))
+                     return true;
++                if (await this.resumeAfterSubscriptionLimit(message, activeQuery))
++                    return true;
+                 await this.routeSdkMessageFromPump(message);
+                 return false;
+             }
+@@ -3421,11 +3454,117 @@
+         }
+         finally {
+             if (this.query === activeQuery) {
+-                this.query = null;
+-                this.input = null;
++                if (this.pendingQuotaResume) {
++                    this.pendingQuotaResume = null;
++                    await this.runQuotaTransition(() => this.retireQuery());
++                }
++                else {
++                    this.query = null;
++                    this.input = null;
++                }
+             }
+         }
+     }
++    async runQuotaTransition(operation) {
++        const transition = operation();
++        this.quotaTransition = transition;
++        try {
++            await transition;
++        }
++        finally {
++            if (this.quotaTransition === transition)
++                this.quotaTransition = null;
++        }
++    }
++    runtimeSettingsForQuery() {
++        const fallback = this.runtimeSettings?.env?.PASEO_CLAUDE_QUOTA_FALLBACK_COMMAND;
++        if (!(this.usingQuotaFallback || this.pendingQuotaResume) || !fallback)
++            return this.runtimeSettings;
++        return { ...this.runtimeSettings, command: { mode: "replace", argv: [fallback] } };
++    }
++    async resumeAfterSubscriptionLimit(message, query) {
++        const fallback = this.runtimeSettings?.env?.PASEO_CLAUDE_QUOTA_FALLBACK_COMMAND;
++        if (this.usingQuotaFallback || !fallback || !path.isAbsolute(fallback))
++            return false;
++        const turnId = this.activeForegroundTurnId;
++        const sessionId = this.claudeSessionId;
++        if (message.type === "rate_limit_event" &&
++            turnId &&
++            sessionId === message.session_id &&
++            this.mainTurnInFlight &&
++            !readClaudeParentToolUseId(message)) {
++            this.quotaRejectedTurnId = message.rate_limit_info.status === "rejected" && message.rate_limit_info.errorCode === "credits_required" ? turnId : null;
++        }
++        if (message.type !== "result")
++            return false;
++        const quotaRejected = turnId !== null && this.quotaRejectedTurnId === turnId;
++        this.quotaRejectedTurnId = null;
++        if (message.subtype !== "success" ||
++            !message.is_error ||
++            message.api_error_status !== 429 ||
++            !(quotaRejected || /\b(?:usage limit|weekly limit|session limit|hit your limit|out of (?:usage|credits))\b/i.test(message.result)) ||
++            message.terminal_reason === "aborted_streaming" ||
++            message.terminal_reason === "aborted_tools" ||
++            !turnId ||
++            !sessionId ||
++            message.session_id !== sessionId ||
++            (message.user_message_uuid && message.user_message_uuid !== this.foregroundSdkUserMessageId) ||
++            this.pendingInterruptAbort ||
++            this.persistSession === false ||
++            this.pendingPermissions.size > 0 ||
++            this.toolUseCache.size > 0 ||
++            this.unstartedMessageUuids.size > 0 ||
++            (message.queued_turn_count ?? 0) > 0 ||
++            !this.runtimeSafety.canStopRuntime()) {
++            return false;
++        }
++        const transcript = await this.resolveHistoryPath(sessionId);
++        const file = transcript ? await promises.stat(transcript).catch(() => null) : null;
++        if (!file?.isFile() || file.size === 0 ||
++            !this.ownsQuery(query) || this.activeForegroundTurnId !== turnId)
++            return false;
++        this.logger.info({ agentId: this.agentId, sessionId }, "Claude subscription limit reached, resuming through pool");
++        const pending = { turnId, sessionId };
++        this.pendingQuotaResume = pending;
++        await this.runQuotaTransition(async () => {
++            try {
++                await this.retireQuery();
++                if (this.closed || this.activeForegroundTurnId !== turnId) {
++                    this.pendingQuotaResume = null;
++                    return;
++                }
++                const resumed = await this.ensureQuery();
++                if (this.closed || this.activeForegroundTurnId !== turnId) {
++                    this.pendingQuotaResume = null;
++                    if (this.query === resumed)
++                        await this.retireQuery();
++                    return;
++                }
++                const input = this.input;
++                if (!input)
++                    throw new Error("Claude pool session input is unavailable");
++                this.activeForegroundQuery = resumed;
++                this.activeForegroundInput = input;
++                this.startQueryPump();
++                // Empty input resumes the saved turn, including completed tool results. Resending the
++                // original message would open a fresh instruction and could repeat external work.
++                input.push({
++                    type: "user",
++                    message: { role: "user", content: "" },
++                    parent_tool_use_id: null,
++                    session_id: sessionId,
++                });
++            }
++            catch (error) {
++                this.pendingQuotaResume = null;
++                await this.retireQuery();
++                if (!this.closed && this.activeForegroundTurnId === turnId) {
++                    this.failActiveTurns(error instanceof Error ? error.message : "Could not resume through pool");
++                }
++            }
++        });
++        return true;
++    }
+     shouldSuppressStaleResult(message) {
+         // Suppress stale results from interrupted requests. The cancel path already
+         // emitted the terminal event; this result is leftover from the killed API
+@@ -4038,7 +4177,7 @@
+     }
+     appendResultEvents(message, events) {
+         const usage = this.convertUsage(message);
+-        if (message.subtype === "success") {
++        if (message.subtype === "success" && !message.is_error) {
+             events.push(...this.sidechainTracker.finishAll("completed"));
+             // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
+             // run client-side in the Claude CLI with no model turn — output_tokens
+@@ -4061,9 +4200,9 @@
+             events.push({ type: "turn_completed", provider: "claude", usage });
+             return;
+         }
+-        const errorMessage = "errors" in message && Array.isArray(message.errors) && message.errors.length > 0
+-            ? message.errors.join("\n")
+-            : "Claude run failed";
++        const errorMessage = message.subtype === "success"
++            ? message.result || "Claude run failed"
++            : message.errors.join("\n") || "Claude run failed";
+         events.push(...this.sidechainTracker.finishAll("failed"));
+         events.push(this.buildTurnFailedEvent(errorMessage));
+     }
