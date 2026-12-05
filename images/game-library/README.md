@@ -41,7 +41,7 @@ Set `GAMELIB_UI_API_URL` to the internal HTTP(S) origin of the library API and
 database volume. Its ingress enforces admin sign-in on `/ui` and `/ui/`. The public favicon
 is a static asset. Keep the existing machine API on its bearer-authenticated service.
 
-The page at `/ui/` reads game search results, individual game details and source states through
+Opening the library hostname takes browsers to `/ui/`. The page reads game search results, individual game details and source states through
 three same-origin GET routes. The process adds the library credential when it calls the internal
 API. A direct `GET /healthz` on port 8081 checks the browser process.
 

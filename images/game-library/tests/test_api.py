@@ -288,3 +288,10 @@ def test_unterminated_escaped_quote_body_is_a_quick_422(client, FEEDS):
     r = client.put("/v1/sources/steam-wishlist/snapshot", content=body, headers=FEEDS)
     assert time.perf_counter() - start < 1.0
     assert (r.status_code, r.json()["error"]) == (422, "invalid")
+
+
+def test_browser_home_uses_fixed_same_origin_redirect(client):
+    response = client.get("/?q=private", follow_redirects=False, headers={"Host": "alternate.example"})
+    assert response.status_code == 307
+    assert response.headers["location"] == "/ui/"
+    assert client.get("/v1/games").status_code == 401

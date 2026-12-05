@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, Response
 
 from .auth import Principal, principal_from
 from . import lookup, manual, review
@@ -285,6 +285,10 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
             return json.loads(text)
         except (ValueError, RecursionError) as e:
             raise _invalid("body is not valid JSON") from e
+
+    @app.get("/", include_in_schema=False)
+    def browser_home():
+        return RedirectResponse("/ui/")
 
     @app.get("/healthz")
     def healthz():
