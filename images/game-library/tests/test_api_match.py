@@ -650,6 +650,41 @@ def test_filtered_list_counts_bundle_copies_and_wishes_for_game_children(client,
                         "format": "digital", "status": "owned"}, headers=R).json()
     assert [(g["name"], g["verdict"], g["in_library"], g["in_wishlist"]) for g in result["games"]] == [
         ("A Game", "owned", True, True), ("Two Games", "owned", True, True)]
+    assert all(g["platforms"] == ["xbox-one"] and not g["observed_platforms"] for g in result["games"])
+
+
+def test_list_platforms_follow_the_verdict_and_preserve_evidence(client, path):
+    load(path, xbox_ta=[ta("1", "Mixed", media="Disc & Digital", platform="xbox-one,xbox-360"),
+                        ta("2", "Mixed", ownership="EA Play", platform="xbox-series")],
+         xbox_microsoft=[ms("3", "Mixed")], steam_wishlist=[wl("4", "Wishlist only")])
+    mixed = game(path, 553, "Mixed")
+    for source, key in (("xbox-ta", "1"), ("xbox-ta", "2"), ("xbox-microsoft", "3")):
+        resolve(path, source, key, mixed)
+
+    # A copy filter can match a weaker subscription. The row still describes the strongest verdict.
+    for params in ({}, {"list": "library"}, {"platform": "xbox-series"}):
+        row = client.get("/v1/games", params={**params, "q": "Mixed"}, headers=R).json()["games"][0]
+        assert (row["verdict"], row["platforms"], row["observed_platforms"]) == (
+            "owned", ["xbox-one"], ["xbox-360"])
+    for params in ({}, {"list": "wishlist"}):
+        row = client.get("/v1/games", params={**params, "q": "Wishlist only"}, headers=R).json()["games"][0]
+        assert row["platforms"] == row["observed_platforms"] == []
+
+
+def test_list_platforms_use_corrections_only_when_manual_is_enabled(path):
+    from gamelib.lookup import list_games
+    from gamelib.manual import create
+
+    load(path, xbox_microsoft=[ms("3", "Corrected")])
+    with closing_db(path) as conn:
+        sources = ["xbox-microsoft", "manual"]
+        copy_id = conn.execute("SELECT copy_id FROM copy WHERE source_id='xbox-microsoft'").fetchone()[0]
+        create(conn, {"copy_id": copy_id, "platforms": ["ps5"]}, sources, NOW)
+        for lists in ([], ["library"]):
+            _, (corrected,) = list_games(conn, sources, lists=lists)
+            assert (corrected["platforms"], corrected["observed_platforms"]) == ([], ["ps5"])
+            _, (original,) = list_games(conn, ["xbox-microsoft"], lists=lists)
+            assert (original["platforms"], original["observed_platforms"]) == (["xbox-one"], [])
 
 
 def test_games_paging_and_filters(client, path):
@@ -662,7 +697,8 @@ def test_games_paging_and_filters(client, path):
     assert page["total"] == 5 and (page["limit"], page["offset"]) == (2, 1)
     assert [g["name"] for g in page["games"]] == ["Bravo", "Charlie"]
     assert page["games"][0] == {"id": ids["Bravo"], "igdb_id": 201, "name": "Bravo", "verdict": "subscription",
-                                "in_library": False, "in_wishlist": False}
+                                "in_library": False, "in_wishlist": False, "platforms": [],
+                                "observed_platforms": ["xbox-one"]}
     assert [g["name"] for g in get().json()["games"]] == ["Alpha", "Bravo", "Charlie", "Delta Force", "Echo"]
     assert [g["name"] for g in get(q="delta").json()["games"]] == ["Delta Force"]
     assert [g["name"] for g in get(list="wishlist").json()["games"]] == ["Echo"]

@@ -19,7 +19,10 @@ const dates = new Intl.DateTimeFormat(undefined, {year: "numeric", month: "short
 let sources = null;
 let activeRequest;
 let pendingSearch;
-let catalogSize = null;
+const collectionTabs = Array.from(filters.querySelectorAll("[data-list]"));
+const pendingCounts = new Set();
+const filterToggle = byId("filter-toggle");
+const copyFilters = byId("copy-filters");
 
 function label(value) {
   if (!value) return "";
@@ -116,11 +119,24 @@ function sourceDate(sourceId) {
   return date(sources?.find(s => s.id === sourceId)?.data_at);
 }
 
-function setSummary() {
-  const bits = [];
-  if (catalogSize !== null) bits.push(number.format(catalogSize) + " indexed games");
-  if (sources) bits.push(number.format(sources.length) + " sources");
-  byId("catalog-summary").textContent = bits.join(" · ");
+function setCollectionCount(tab, total) {
+  tab.querySelector(".collection-count").replaceChildren(
+    document.createTextNode(number.format(total)), el("span", "sr", total === 1 ? " title" : " titles"));
+}
+
+async function loadCollectionCount(tab) {
+  if (tab.querySelector(".collection-count").textContent || pendingCounts.has(tab)) return;
+  pendingCounts.add(tab);
+  try {
+    const query = new URLSearchParams({limit: "1"});
+    if (tab.dataset.list) query.set("list", tab.dataset.list);
+    const result = await fetchData("games?" + query);
+    if (Number.isInteger(result.total)) setCollectionCount(tab, result.total);
+  } catch {
+    // Keep the collection navigable if its count is temporarily unavailable.
+  } finally {
+    pendingCounts.delete(tab);
+  }
 }
 
 function showCoverage() {
@@ -128,19 +144,23 @@ function showCoverage() {
   if (!sources) notice("Source readiness could not be checked. Coverage is uncertain.");
   else if (unavailable.length) notice("Coverage is incomplete for " + unavailable.map(s => label(s.id)).join(", ") + ".");
   else notice("");
-  setSummary();
 }
 
 function prepareFilters(params) {
   const list = params.get("list") || "";
-  for (const tab of filters.querySelectorAll("[data-list]")) {
+  for (const tab of collectionTabs) {
     if (tab.dataset.list === list) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   }
   for (const field of ["q", "status", "platform", "format"]) {
     const input = filters.elements.namedItem(field);
     if (input.value !== (params.get(field) || "")) input.value = params.get(field) || "";
-    if (field !== "q") input.closest("label").hidden = list === "wishlist";
+  }
+  const activeFilters = ["status", "platform", "format"].filter(key => filters.elements[key].value).length;
+  byId("filter-toggle-label").textContent = activeFilters ? "Filters (" + activeFilters + ")" : "Filters";
+  copyFilters.hidden = filterToggle.hidden = list === "wishlist";
+  if (list === "wishlist") {
+    filterToggle.setAttribute("aria-expanded", "false");
   }
 }
 
@@ -175,11 +195,16 @@ function pageNav(result, params) {
 async function showCatalog(params, signal) {
   prepareFilters(params);
   const query = queryFor(params);
+  const list = query.get("list") || "";
+  const unfiltered = [...query.keys()].every(key => ["list", "limit", "offset"].includes(key));
+  for (const tab of collectionTabs) {
+    if (!unfiltered || tab.dataset.list !== list) loadCollectionCount(tab);
+  }
   const results = byId("results");
   const count = byId("result-count");
   document.title = "Browse · Game Library";
   byId("results-title").textContent = params.get("list") === "wishlist" ? "Wishlist" :
-    params.get("list") === "library" ? "Library records" : "Games";
+    params.get("list") === "library" ? "Library" : "All games";
   count.textContent = "Loading…";
   results.setAttribute("aria-busy", "true");
   results.replaceChildren();
@@ -192,8 +217,7 @@ async function showCatalog(params, signal) {
       go(change(params, {offset: 0}), true);
       return;
     }
-    if ([...query.keys()].every(key => key === "limit" || key === "offset")) catalogSize = result.total;
-    setSummary();
+    if (unfiltered) setCollectionCount(collectionTabs.find(tab => tab.dataset.list === list), result.total);
     count.textContent = number.format(result.total) + (result.total === 1 ? " title" : " titles");
     if (!result.games.length) {
       results.append(message("No games found", "Try another search or clear the filters. " + coverageNote(),
@@ -208,7 +232,14 @@ async function showCatalog(params, signal) {
       const row = link("", change(params, {game: game.id}), "game-row");
       const arrow = el("span", "chevron");
       arrow.setAttribute("aria-hidden", "true");
-      row.append(el("span", "game-name", game.name), tags(game), arrow);
+      const title = el("span", "game-title");
+      title.append(el("span", "game-name", game.name));
+      const platforms = (game.platforms || []).map(label);
+      if (game.observed_platforms?.length) {
+        platforms.push("Observed on " + game.observed_platforms.map(label).join(", "));
+      }
+      if (platforms.length) title.append(el("span", "game-platforms", platforms.join(" · ")));
+      row.append(title, tags(game), arrow);
       grid.append(row);
     }
     results.append(grid);
@@ -364,6 +395,10 @@ document.addEventListener("click", event => {
   if (!anchor || anchor.hash || anchor.origin !== location.origin || anchor.pathname !== location.pathname) return;
   event.preventDefault();
   go(new URLSearchParams(anchor.search), false, true);
+});
+
+filterToggle.addEventListener("click", () => {
+  filterToggle.setAttribute("aria-expanded", String(filterToggle.getAttribute("aria-expanded") !== "true"));
 });
 
 filters.addEventListener("submit", event => {

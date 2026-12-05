@@ -115,8 +115,8 @@ def _in_a_bundle(conn: sqlite3.Connection, game_id: int) -> bool:
 
 
 def listing_evidence(conn: sqlite3.Connection, sources: Collection[str]
-                     ) -> Iterator[tuple[int, str, str | None, str | None]]:
-    """Yield (game id, status, format, platforms JSON) for all counted copies and wishlist entries.
+                     ) -> Iterator[tuple[int, str, str | None, str | None, tuple[str, ...]]]:
+    """Yield (game id, status, format, platform basis, platforms) for all counted copies and wishlist entries.
 
     Read each source row once. A resolved game-kind bundle contributes the same evidence to
     each game child as it does in the individual copy and wishlist queries.
@@ -129,16 +129,17 @@ def listing_evidence(conn: sqlite3.Connection, sources: Collection[str]
 
     src = json.dumps(sorted(sources))
     for kind, columns, join in (
-            ("library", "c.status, c.format, c.platforms", copy_join("manual" in sources)),
-            ("wishlist", "'wishlisted', NULL, NULL", "")):
+            ("library", "c.status, c.format, c.platform_basis, c.platforms", copy_join("manual" in sources)),
+            ("wishlist", "'wishlisted', NULL, NULL, NULL", "")):
         rows = conn.execute(
             f"SELECT r.game_id, {columns}, (r.state = 'resolved' AND {EFFECTIVE_KIND} = 'game') AS derives "
             f"{ENTRY_FROM} {join} WHERE {ACTIVE} AND {_COUNTS} AND s.list = ? AND {_IN_SOURCES}", (kind, src))
-        for gid, status, fmt, platforms, derives in rows:
-            yield gid, status, fmt, platforms
+        for gid, status, fmt, basis, raw_platforms, derives in rows:
+            platforms = tuple(json.loads(raw_platforms)) if raw_platforms else ()
+            yield gid, status, fmt, basis, platforms
             if derives:
                 for child in children.get(gid, ()):
-                    yield child, status, fmt, platforms
+                    yield child, status, fmt, basis, platforms
 
 
 def _copies(conn: sqlite3.Connection, game_id: int, sources: str, corrections: bool) -> tuple[CopyView, ...]:

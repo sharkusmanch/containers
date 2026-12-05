@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import asdict, dataclass, replace
 
 from .answers import VERDICTS, GameAnswer, answer_for, listing_evidence
@@ -299,8 +299,20 @@ def _build(conn, index: Index, query: str, found: Found, review: int | None, sou
 
 # --- /v1/games ----------------------------------------------------------------------------------------------
 
+def _platform_fields(copies: Iterable[tuple[str, tuple[str, ...]]]) -> dict:
+    licensed, observed = set(), set()
+    for basis, platforms in copies:
+        if basis == "licensed":
+            licensed.update(platforms)
+        elif basis == "observed":
+            observed.update(platforms)
+    return {"platforms": sorted(licensed), "observed_platforms": sorted(observed - licensed)}
+
+
 def _summary(a: GameAnswer) -> dict:
-    return {**_game_ref(a), "verdict": a.verdict, "in_library": a.in_library, "in_wishlist": a.in_wishlist}
+    platforms = _platform_fields((c.platform_basis, c.platforms) for c in a.owned if c.status == a.verdict)
+    return {**_game_ref(a), "verdict": a.verdict, "in_library": a.in_library, "in_wishlist": a.in_wishlist,
+            **platforms}
 
 
 def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | None = None,
@@ -329,21 +341,23 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
         page = [a for r in rows[offset:offset + limit] if (a := _answer(conn, r["id"], sources)) is not None]
         return len(rows), [_summary(a) for a in page]
 
-    present: dict[int, set[str]] = {}
+    present: dict[int, dict[str, list[tuple[str, tuple[str, ...]]]]] = {}
     matching_copies = set()
     wanted_platforms = set(platforms)
-    for gid, status, fmt, raw_platforms in listing_evidence(conn, sources):
-        present.setdefault(gid, set()).add(status)
+    for gid, status, fmt, basis, copy_platforms in listing_evidence(conn, sources):
+        evidence = present.setdefault(gid, {}).setdefault(status, [])
+        if basis is not None and copy_platforms:
+            evidence.append((basis, copy_platforms))
         if status == "wishlisted":
             continue
         if ((not statuses or status in statuses) and (not formats or fmt in formats)
-                and (not wanted_platforms or not wanted_platforms.isdisjoint(json.loads(raw_platforms)))):
+                and (not wanted_platforms or not wanted_platforms.isdisjoint(copy_platforms))):
             matching_copies.add(gid)
 
     kept = []
     for row in rows:
         gid = row["id"]
-        seen = present.get(gid, set())
+        seen = present.get(gid, {}).keys()
         if lists and not (("wishlist" in lists and "wishlisted" in seen)
                           or ("library" in lists and seen - {"wishlisted"})):
             continue
@@ -353,8 +367,9 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
     page = []
     for row in kept[offset:offset + limit]:
         seen = present[row["id"]]
-        page.append({**dict(row), "verdict": next((v for v in VERDICTS if v in seen), "none"),
-                     "in_library": "owned" in seen, "in_wishlist": "wishlisted" in seen})
+        verdict = next((v for v in VERDICTS if v in seen), "none")
+        page.append({**dict(row), "verdict": verdict, "in_library": "owned" in seen,
+                     "in_wishlist": "wishlisted" in seen, **_platform_fields(seen.get(verdict, ()))})
     return len(kept), page
 
 

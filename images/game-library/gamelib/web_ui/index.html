@@ -13,7 +13,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <div class="bar">
-    <a class="brand" href="?" aria-label="Game Library home"><img src="./favicon.svg" width="33" height="33" alt="">Game Library</a>
+    <a class="brand" href="?" aria-label="Game Library home">Game Library</a>
     <nav aria-label="Main navigation"><a id="browse-nav" href="?">Browse</a><a id="sources-nav" href="?view=sources">Sources</a></nav>
   </div>
 </header>
@@ -21,23 +21,25 @@
   <noscript>Enable JavaScript to browse Game Library.</noscript>
   <div id="coverage-warning" hidden></div>
   <section id="catalog" hidden>
-    <div class="mast">
-      <div class="mast-copy"><h1>Your library</h1><p id="catalog-summary"></p></div>
-    </div>
     <form id="filters" role="search">
-      <div class="library-tabs" role="group" aria-label="Collection">
-        <a href="/ui/" data-list="" aria-current="page">All games</a>
-        <a href="/ui/?list=library" data-list="library">Library</a>
-        <a href="/ui/?list=wishlist" data-list="wishlist">Wishlist</a>
-      </div>
+      <nav class="library-tabs" aria-label="Collections">
+        <a href="/ui/" data-list="" aria-current="page">All games <span class="collection-count"></span></a>
+        <a href="/ui/?list=library" data-list="library">Library <span class="collection-count"></span></a>
+        <a href="/ui/?list=wishlist" data-list="wishlist">Wishlist <span class="collection-count"></span></a>
+      </nav>
       <div class="fields">
         <label class="search"><span class="lens" aria-hidden="true"></span><span class="sr">Search titles or aliases</span><input type="search" name="q" placeholder="Search titles or aliases…" autocomplete="off" maxlength="250"></label>
-        <label class="filter"><span>Access</span><select name="status"><option value="">All statuses</option><option value="owned">Owned</option><option value="subscription">Subscription</option><option value="unconfirmed">Unconfirmed</option><option value="no_longer_have">No longer held</option></select></label>
-        <label class="filter"><span>Platform</span><select name="platform"><option value="">All platforms</option><option value="windows">Windows</option><option value="xbox-series">Xbox Series X|S</option><option value="xbox-one">Xbox One</option><option value="xbox-360">Xbox 360</option><option value="ps5">PlayStation 5</option><option value="ps4">PlayStation 4</option><option value="ps3">PlayStation 3</option><option value="switch">Nintendo Switch</option><option value="switch-2">Nintendo Switch 2</option></select></label>
-        <label class="filter"><span>Format</span><select name="format"><option value="">All formats</option><option value="digital">Digital</option><option value="disc">Disc</option><option value="disc-to-digital">Disc to digital</option><option value="cartridge">Cartridge</option><option value="unknown">Unknown</option></select></label>
+        <button id="filter-toggle" type="button" aria-expanded="false" aria-controls="copy-filters">
+          <span id="filter-toggle-label">Filters</span>
+        </button>
+        <div id="copy-filters">
+          <label class="filter"><span>Access</span><select name="status"><option value="">All statuses</option><option value="owned">Owned</option><option value="subscription">Subscription</option><option value="unconfirmed">Unconfirmed</option><option value="no_longer_have">No longer held</option></select></label>
+          <label class="filter"><span>Platform</span><select name="platform"><option value="">All platforms</option><option value="windows">Windows</option><option value="xbox-series">Xbox Series X|S</option><option value="xbox-one">Xbox One</option><option value="xbox-360">Xbox 360</option><option value="ps5">PlayStation 5</option><option value="ps4">PlayStation 4</option><option value="ps3">PlayStation 3</option><option value="switch">Nintendo Switch</option><option value="switch-2">Nintendo Switch 2</option></select></label>
+          <label class="filter"><span>Format</span><select name="format"><option value="">All formats</option><option value="digital">Digital</option><option value="disc">Disc</option><option value="disc-to-digital">Disc to digital</option><option value="cartridge">Cartridge</option><option value="unknown">Unknown</option></select></label>
+        </div>
       </div>
     </form>
-    <div class="catalog-head"><h2 id="results-title">Games</h2><span id="result-count" class="mono" role="status"></span></div>
+    <div class="catalog-head"><h1 id="results-title">All games</h1><span id="result-count" class="mono" role="status"></span></div>
     <div id="results" aria-label="Game results"></div>
     <div id="pagination"></div>
   </section>
