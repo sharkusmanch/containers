@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#214b3c">
+  <title>Game Library</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="bar">
+    <a class="brand" href="?" aria-label="Game Library home"><img src="./favicon.svg" width="33" height="33" alt="">Game Library</a>
+    <nav aria-label="Main navigation"><a id="browse-nav" href="?">Browse</a><a id="sources-nav" href="?view=sources">Sources</a></nav>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+  <noscript>Enable JavaScript to browse Game Library.</noscript>
+  <div id="coverage-warning" hidden></div>
+  <section id="catalog" hidden>
+    <div class="mast">
+      <div class="mast-copy"><h1>Your library</h1><p id="catalog-summary"></p></div>
+    </div>
+    <form id="filters" role="search">
+      <div class="library-tabs" role="group" aria-label="Collection">
+        <button type="button" data-list="" aria-pressed="true">All games</button>
+        <button type="button" data-list="library" aria-pressed="false">Library</button>
+        <button type="button" data-list="wishlist" aria-pressed="false">Wishlist</button>
+      </div>
+      <div class="fields">
+        <label class="search"><span class="lens" aria-hidden="true"></span><span class="sr">Search titles or aliases</span><input type="search" name="q" placeholder="Search titles or aliases…" autocomplete="off" maxlength="250"></label>
+        <label class="filter"><span>Access</span><select name="status"><option value="">All statuses</option><option value="owned">Owned</option><option value="subscription">Subscription</option><option value="unconfirmed">Unconfirmed</option><option value="no_longer_have">No longer held</option></select></label>
+        <label class="filter"><span>Platform</span><select name="platform"><option value="">All platforms</option><option value="windows">Windows</option><option value="xbox-series">Xbox Series X|S</option><option value="xbox-one">Xbox One</option><option value="xbox-360">Xbox 360</option><option value="ps5">PlayStation 5</option><option value="ps4">PlayStation 4</option><option value="ps3">PlayStation 3</option><option value="switch">Nintendo Switch</option><option value="switch-2">Nintendo Switch 2</option></select></label>
+        <label class="filter"><span>Format</span><select name="format"><option value="">All formats</option><option value="digital">Digital</option><option value="disc">Disc</option><option value="disc-to-digital">Disc to digital</option><option value="cartridge">Cartridge</option><option value="unknown">Unknown</option></select></label>
+      </div>
+    </form>
+    <div class="catalog-head"><h2 id="results-title">Games</h2><span id="result-count" class="mono" role="status"></span></div>
+    <div id="results" aria-label="Game results"></div>
+    <div id="pagination"></div>
+  </section>
+  <section id="game-detail" hidden></section>
+  <section id="sources" hidden></section>
+</main>
+</body>
+</html>
