@@ -9,7 +9,7 @@ when a source the caller requires is not ready. The same image also carries the 
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.3.0
+- **Version**: v0.4.0
 
 ## Usage
 
@@ -18,14 +18,14 @@ when a source the caller requires is not ready. The same image also carries the 
 docker run --rm -p 8080:8080 -v ./data:/data \
   -e GAMELIB_READ_TOKENS=... -e GAMELIB_ADMIN_TOKENS=... \
   -e GAMELIB_INGEST_TOKENS='xbox-microsoft=...,steam-wishlist+xbox-wishlist=...,steam=...' \
-  ghcr.io/sharkusmanch/containers/game-library:v0.3.0
+  ghcr.io/sharkusmanch/containers/game-library:v0.4.0
 
 # Feed collector, once
 docker run --rm --entrypoint python \
   -e GAMELIB_FEEDS_BASE=https://feeds.example.com \
   -e GAMELIB_API_URL=http://game-library:8080 \
   -e GAMELIB_COLLECT_TOKEN=... \
-  ghcr.io/sharkusmanch/containers/game-library:v0.3.0 -m gamelib.collect
+  ghcr.io/sharkusmanch/containers/game-library:v0.4.0 -m gamelib.collect
 ```
 
 The entrypoint is `python -m gamelib`. The image runs as UID/GID 10000 and works with a read-only
@@ -98,6 +98,7 @@ a required setting was missing. A reported upstream failure still makes the sour
 | `GET /metrics` | none | Prometheus metrics |
 | `PUT /v1/sources/{id}/snapshot` | ingest (that source) | Deliver a snapshot |
 | `POST /v1/sources/{id}/attempts` | ingest (that source) | Report a failed attempt: `{"attempt_at", "outcome": "failed", "stage", "reason"}`; returns `{"applied": bool}` |
+| `GET /v1/collection/xbox` | read | One consistent snapshot of confirmed Xbox console copies for the Deku collection writer. See below. |
 | `GET /v1/sources` | read or admin | Source states |
 | `GET /v1/titles` | read | Title rows. Query: `list` (`library`, `wishlist`; default both), `status` (default `owned`; also `subscription`, `no_longer_have`, `unconfirmed`), `exclude_format` (any format), `require` (sources) |
 | `PUT /v1/entries/{id}/{key}/title` | admin | `{"title": "..."}`; an empty string clears the override |
@@ -234,6 +235,18 @@ counts, so alert on it only where the resolver runs), `game_library_review_pendi
 (the review list's length), `game_library_igdb_requests_total{outcome}` (`ok`, `cached`, `error`; counted
 since start-up) and `game_library_igdb_last_success_timestamp_seconds` (0 until IGDB first answers). Every
 series is exported from start-up.
+
+## Changes in 0.4.0
+
+`GET /v1/collection/xbox` returns `{count, rows}`. Each distinct row contains
+`game_id`, `title`, Xbox console `platforms`, `format`, and optional `ta_id` and
+`released` (YYYY-MM-DD) from an unambiguous matching seed identity. The endpoint returns
+503 when Microsoft ownership, manual corrections, or the enabled Xbox seed is unready.
+An active owned Microsoft or manual copy, or a copy explicitly corrected to owned, must
+support each row. It includes resolved games, deliberately kept local games, and the directly held bundle product. Each row identifies one console generation.
+Product titles retain edition qualifiers. Platform-neutral bundle links grant no export rows.
+Legacy Microsoft compatibility listings require matching same-generation evidence.
+Read access requires the standard Game Library read credential.
 
 ## Changes in 0.3.0
 

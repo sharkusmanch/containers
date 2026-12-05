@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from .auth import Principal, principal_from
 from . import lookup, manual, review
+from .collection import xbox_rows
 from .config import Settings
 from .copies import FORMATS, STATUSES
 from .db import connect, migrate
@@ -334,6 +335,24 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
         with closing(connect(settings.db_path)) as conn:
             states = [s for s in all_states(conn, now) if s.id in enabled]
         return {"generated_at": fmt_ts(now), "sources": [s.as_dict() for s in states]}
+
+    @app.get("/v1/collection/xbox")
+    def xbox_collection(request: Request, who: Principal = Depends(who)):
+        who.require_read()
+        _no_extra_keys(request, set())
+        required = ["xbox-microsoft", "manual"]
+        include_seed = "xbox-ta" in enabled
+        if include_seed:
+            required.append("xbox-ta")
+        now = clock()
+        with closing(connect(settings.db_path)) as conn, conn:
+            conn.execute("BEGIN")
+            states = [s for s in all_states(conn, now) if s.id in enabled]
+            gate = not_ready_response(states, required, now)
+            if gate is not None:
+                return gate
+            rows = xbox_rows(conn, include_seed)
+        return {"count": len(rows), "rows": rows}
 
     @app.get("/v1/titles")
     def get_titles(request: Request, who: Principal = Depends(who),
