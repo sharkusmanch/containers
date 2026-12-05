@@ -54,6 +54,8 @@ def test_browser_assets_and_health_are_local(browser):
 @pytest.mark.parametrize(("path", "target"), [
     ("/ui/data/games?q=AC+%26+IV&platform=xbox-one&platform=windows&offset=0",
      "/v1/games?q=AC+%26+IV&platform=xbox-one&platform=windows&offset=0"),
+    ("/ui/data/games?list=wishlist&wishlist_store=xbox&owned=false",
+     "/v1/games?list=wishlist&wishlist_store=xbox&owned=false"),
     ("/ui/data/games/2", "/v1/games/2"),
     ("/ui/data/sources", "/v1/sources"),
 ])

@@ -318,6 +318,7 @@ def _summary(a: GameAnswer) -> dict:
 def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | None = None,
                lists: Collection[str] = (), statuses: Collection[str] = (), platforms: Collection[str] = (),
                formats: Collection[str] = (), kinds: Collection[str] = ("game",),
+               wishlist_source: str | None = None, owned: bool | None = None,
                limit: int = 50, offset: int = 0) -> tuple[int, list[dict]]:
     """(total, one page) of indexed games, by name. `q` matches a substring of the normalised name or of any
     alias; `lists` keeps games with a copy (`library`) or a wishlist entry (`wishlist`). `statuses`,
@@ -330,7 +331,7 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
         needle = norm(q) or q.strip().casefold()
         sql += " AND (instr(lower(name), ?) > 0 OR id IN (SELECT game_id FROM alias WHERE instr(alias_norm, ?) > 0))"
         args += [needle, needle]
-    filtered = bool(lists or statuses or platforms or formats)
+    filtered = bool(lists or statuses or platforms or formats or wishlist_source or owned is not None)
     if filtered:
         # A bundle link could still reference an orphaned provisional game. answer_for rejects it.
         sql += (f" AND (provisional_source IS NULL OR id IN (SELECT r.game_id {ENTRY_FROM} WHERE {ACTIVE} "
@@ -360,6 +361,10 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
     for row in rows:
         gid = row["id"]
         seen = present.get(gid, {}).keys()
+        if wishlist_source and wishlist_source not in wishlist_sources.get(gid, ()):
+            continue
+        if owned is not None and ("owned" in seen) != owned:
+            continue
         if lists and not (("wishlist" in lists and "wishlisted" in seen)
                           or ("library" in lists and seen - {"wishlisted"})):
             continue
@@ -368,7 +373,7 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
         kept.append(row)
     page = []
     for row in kept[offset:offset + limit]:
-        seen = present[row["id"]]
+        seen = present.get(row["id"], {})
         verdict = next((v for v in VERDICTS if v in seen), "none")
         page.append({**dict(row), "verdict": verdict, "in_library": "owned" in seen,
                      "in_wishlist": "wishlisted" in seen,

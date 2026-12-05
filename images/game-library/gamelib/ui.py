@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 ASSETS = Path(__file__).with_name("web_ui")
-GAMES_FILTERS = {"q", "list", "status", "platform", "format", "kind", "limit", "offset"}
+GAMES_FILTERS = {"q", "list", "wishlist_store", "owned", "status", "platform", "format", "kind", "limit", "offset"}
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "

@@ -22,7 +22,7 @@ let pendingSearch;
 const collectionTabs = Array.from(filters.querySelectorAll("[data-list]"));
 const pendingCounts = new Set();
 const filterToggle = byId("filter-toggle");
-const copyFilters = byId("copy-filters");
+const filterSelects = byId("catalog-filters").querySelectorAll("select");
 
 function label(value) {
   if (!value) return "";
@@ -172,16 +172,17 @@ function prepareFilters(params) {
     if (tab.dataset.list === list) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   }
-  for (const field of ["q", "status", "platform", "format"]) {
-    const input = filters.elements.namedItem(field);
-    if (input.value !== (params.get(field) || "")) input.value = params.get(field) || "";
+  const search = filters.elements.q;
+  if (search.value !== (params.get("q") || "")) search.value = params.get("q") || "";
+  let activeFilters = 0;
+  for (const field of filterSelects) {
+    const applicable = field.hasAttribute("data-wishlist") === (list === "wishlist");
+    field.disabled = !applicable;
+    field.closest("label").hidden = !applicable;
+    field.value = applicable ? params.get(field.name) || "" : "";
+    if (field.value) activeFilters++;
   }
-  const activeFilters = ["status", "platform", "format"].filter(key => filters.elements[key].value).length;
   byId("filter-toggle-label").textContent = activeFilters ? "Filters (" + activeFilters + ")" : "Filters";
-  copyFilters.hidden = filterToggle.hidden = list === "wishlist";
-  if (list === "wishlist") {
-    filterToggle.setAttribute("aria-expanded", "false");
-  }
 }
 
 function queryFor(params) {
@@ -189,11 +190,8 @@ function queryFor(params) {
   const list = params.get("list");
   if (["library", "wishlist"].includes(list)) query.set("list", list);
   if (params.get("q")?.trim()) query.set("q", params.get("q").trim());
-  if (list !== "wishlist") {
-    for (const key of ["status", "platform", "format"]) {
-      const field = filters.elements.namedItem(key);
-      if (field.value) query.set(key, field.value);
-    }
+  for (const field of filterSelects) {
+    if (!field.disabled && field.value) query.set(field.name, field.value);
   }
   const offset = Number(params.get("offset"));
   if (Number.isSafeInteger(offset) && offset > 0) query.set("offset", String(offset));

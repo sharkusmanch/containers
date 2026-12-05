@@ -42,7 +42,7 @@ LISTS = ("library", "wishlist")
 TITLE_QUERY_KEYS = {"list", "status", "exclude_format", "require"}
 MATCH_QUERY_KEYS = {"title", "require", "kind"}
 MATCH_BODY_KEYS = {"titles", "aliases", "require", "kind"}
-GAMES_QUERY_KEYS = {"q", "list", "status", "platform", "format", "kind", "limit", "offset"}
+GAMES_QUERY_KEYS = {"q", "list", "wishlist_store", "owned", "status", "platform", "format", "kind", "limit", "offset"}
 REVIEW_QUERY_KEYS = {"source", "limit", "offset"}
 # Each spelling costs ~0.1-0.2 s against a library of ~2k held games (difflib over the index), so a full batch
 # stays around 10 s, well inside the ingress's 60 s timeout.
@@ -467,6 +467,7 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
     def get_games(request: Request, who: Principal = Depends(who), q: list[str] | None = Query(None),
                   list_: list[str] | None = Query(None, alias="list"), status: list[str] | None = Query(None),
                   platform: list[str] | None = Query(None), format_: list[str] | None = Query(None, alias="format"),
+                  wishlist_store: list[str] | None = Query(None), owned: list[str] | None = Query(None),
                   kind: list[str] | None = Query(None), limit: list[str] | None = Query(None),
                   offset: list[str] | None = Query(None)):
         who.require_read()
@@ -488,12 +489,18 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
             raise _bad_query("bad_format", f"unknown format {bad or format_!r}")
         if q is not None and len(q) != 1:
             raise _bad_query("bad_query", "give q at most once")
+        if wishlist_store is not None and (len(wishlist_store) != 1 or wishlist_store[0] not in {"steam", "xbox"}):
+            raise _bad_query("bad_wishlist_store", "give one wishlist_store: steam or xbox")
+        if owned is not None and owned not in (["true"], ["false"]):
+            raise _bad_query("bad_owned", "give one owned value: true or false")
         lim, off = _page(limit, offset)
         with closing(connect(settings.db_path)) as conn:
             conn.execute("BEGIN")
             try:
                 total, games = lookup.list_games(conn, enabled, q=q[0] if q else None, lists=lists,
                                                  statuses=statuses, platforms=platforms, formats=formats,
+                                                 wishlist_source=f"{wishlist_store[0]}-wishlist" if wishlist_store else None,
+                                                 owned=None if owned is None else owned == ["true"],
                                                  kinds=_kinds(kind), limit=lim, offset=off)
             finally:
                 conn.execute("COMMIT")

@@ -683,6 +683,36 @@ def test_wishlist_stores_and_copy_titles_follow_the_entries(client, path):
         ("Shared: Deluxe Edition", "owned"), ("Shared: EA Play Edition", "subscription")]
 
 
+def test_wishlist_store_and_recorded_ownership_before_pagination(client, path):
+    load(path, steam_wishlist=[wl("1", "Alpha"), wl("2", "Bravo")],
+         xbox_wishlist=[wl("3", "Bravo"), wl("4", "Charlie")],
+         xbox_microsoft=[ms("5", "Bravo")], xbox_ta=[ta("6", "Charlie", ownership="EA Play")])
+    for i, (name, entries) in enumerate([
+        ("Alpha", [("steam-wishlist", "1")]),
+        ("Bravo", [("steam-wishlist", "2"), ("xbox-wishlist", "3"), ("xbox-microsoft", "5")]),
+        ("Charlie", [("xbox-wishlist", "4"), ("xbox-ta", "6")]),
+    ]):
+        gid = game(path, 560 + i, name)
+        for source, key in entries:
+            resolve(path, source, key, gid)
+
+    def page(**filters):
+        resp = client.get("/v1/games", params={"list": "wishlist", "limit": 1, **filters}, headers=R)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        return body["total"], [r["name"] for r in body["games"]]
+
+    assert page(wishlist_store="steam", offset=1) == (2, ["Bravo"])
+    assert page(wishlist_store="xbox", owned="false") == (1, ["Charlie"])
+    assert page(wishlist_store="steam", owned="false") == (1, ["Alpha"])
+    assert page(wishlist_store="steam", owned="true") == (1, ["Bravo"])
+    assert page(wishlist_store="xbox", owned="true", q="brav") == (1, ["Bravo"])
+    assert page(owned="false", offset=1) == (2, ["Charlie"])
+    assert page(wishlist_store="steam", owned="true", offset=1) == (1, [])
+    for invalid in ({"wishlist_store": ""}, {"wishlist_store": "ps5"}, {"owned": "maybe"}, {"owned": ""}):
+        assert client.get("/v1/games", params=invalid, headers=R).status_code == 400
+
+
 def test_list_platforms_follow_the_verdict_and_preserve_evidence(client, path):
     load(path, xbox_ta=[ta("1", "Mixed", media="Disc & Digital", platform="xbox-one,xbox-360"),
                         ta("2", "Mixed", ownership="EA Play", platform="xbox-series")],

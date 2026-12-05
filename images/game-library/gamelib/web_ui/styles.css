@@ -48,7 +48,7 @@ h3 { font-size: 1.13rem; line-height: 1.25; letter-spacing: -.028em; }
 .collection-count { padding: 2px 6px; border-radius: 4px; background: #e8ece2; color: #4a584c; font: 600 .72rem/1.35 var(--mono); }
 .collection-count:empty { display: none; }
 .library-tabs [aria-current="page"] .collection-count { color: var(--surface); background: var(--green); }
-.fields, #copy-filters { display: flex; gap: 8px; }
+.fields, #catalog-filters { display: flex; gap: 8px; }
 #filter-toggle { display: none; }
 .search, .filter { background: var(--surface); border: 1px solid #c7cdbf; border-radius: 7px; min-height: 51px; }
 .search { min-width: 0; flex: 1; display: flex; align-items: center; gap: 12px; padding-inline: 17px 9px; }
@@ -137,8 +137,8 @@ h3 { font-size: 1.13rem; line-height: 1.25; letter-spacing: -.028em; }
   #filter-toggle { display: inline-flex; align-items: center; gap: 10px; padding: 0 12px; background: var(--surface); border: 1px solid #c7cdbf; border-radius: 7px; color: var(--green); font-size: .86rem; font-weight: 650; }
   #filter-toggle::after { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
   #filter-toggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
-  #filter-toggle[aria-expanded="false"] + #copy-filters { display: none; }
-  #copy-filters { flex-basis: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #filter-toggle[aria-expanded="false"] + #catalog-filters { display: none; }
+  #catalog-filters { flex-basis: 100%; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
   .filter { min-width: 0; padding-inline: 7px 4px; }
   .filter select { font-size: .82rem; }
   .game-title { display: grid; gap: 2px; }
@@ -151,7 +151,7 @@ h3 { font-size: 1.13rem; line-height: 1.25; letter-spacing: -.028em; }
 }
 @media (max-width: 480px) {
   .library-tabs a { flex-direction: column; gap: 3px; padding-block: 7px; font-size: .9rem; }
-  #copy-filters { grid-template-columns: minmax(0, 1fr); }
+  #catalog-filters { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); }
   .filter { grid-template-columns: 36% 1fr; align-items: center; min-height: 44px; padding-inline: 13px 9px; }
   .filter > span, .filter select { font-size: .88rem; }
 }
