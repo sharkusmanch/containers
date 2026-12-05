@@ -6,7 +6,7 @@
 ARG DBBACKUP_VERSION=1.2.0
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Runtime stage
