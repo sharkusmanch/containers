@@ -54,7 +54,8 @@ _IN_BUNDLE = ("r.state = 'resolved' AND " + EFFECTIVE_KIND + " = 'game' AND r.ga
               "(SELECT b.game_id FROM relation b JOIN game ch ON ch.id = b.other_id "
               f"WHERE b.kind IN {BUNDLE_LINKS} AND b.other_id = ? AND {game_child_sql('ch')})")
 _COPY_COLS = ("e.source_id, e.source_key, c.platforms, c.platform_basis, c.storefront, c.format, c.status, "
-              "c.status_detail, c.evidence, c.acquired_at, c.copy_id")
+              "c.status_detail, c.evidence, c.acquired_at, c.copy_id, "
+              f"{EFFECTIVE_TITLE} AS source_title")
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,7 @@ class CopyView:
     via_bundle: int | None
     copy_id: str
     manual_id: str | None
+    source_title: str
 
 
 @dataclass(frozen=True)
@@ -115,8 +117,8 @@ def _in_a_bundle(conn: sqlite3.Connection, game_id: int) -> bool:
 
 
 def listing_evidence(conn: sqlite3.Connection, sources: Collection[str]
-                     ) -> Iterator[tuple[int, str, str | None, str | None, tuple[str, ...]]]:
-    """Yield (game id, status, format, platform basis, platforms) for all counted copies and wishlist entries.
+                     ) -> Iterator[tuple[int, str, str, str | None, str | None, tuple[str, ...]]]:
+    """Yield (game id, source id, status, format, platform basis, platforms) for all counted copies and wishlist entries.
 
     Read each source row once. A resolved game-kind bundle contributes the same evidence to
     each game child as it does in the individual copy and wishlist queries.
@@ -132,14 +134,14 @@ def listing_evidence(conn: sqlite3.Connection, sources: Collection[str]
             ("library", "c.status, c.format, c.platform_basis, c.platforms", copy_join("manual" in sources)),
             ("wishlist", "'wishlisted', NULL, NULL, NULL", "")):
         rows = conn.execute(
-            f"SELECT r.game_id, {columns}, (r.state = 'resolved' AND {EFFECTIVE_KIND} = 'game') AS derives "
+            f"SELECT r.game_id, e.source_id, {columns}, (r.state = 'resolved' AND {EFFECTIVE_KIND} = 'game') AS derives "
             f"{ENTRY_FROM} {join} WHERE {ACTIVE} AND {_COUNTS} AND s.list = ? AND {_IN_SOURCES}", (kind, src))
-        for gid, status, fmt, basis, raw_platforms, derives in rows:
+        for gid, source_id, status, fmt, basis, raw_platforms, derives in rows:
             platforms = tuple(json.loads(raw_platforms)) if raw_platforms else ()
-            yield gid, status, fmt, basis, platforms
+            yield gid, source_id, status, fmt, basis, platforms
             if derives:
                 for child in children.get(gid, ()):
-                    yield child, status, fmt, basis, platforms
+                    yield child, source_id, status, fmt, basis, platforms
 
 
 def _copies(conn: sqlite3.Connection, game_id: int, sources: str, corrections: bool) -> tuple[CopyView, ...]:
@@ -153,7 +155,7 @@ def _copies(conn: sqlite3.Connection, game_id: int, sources: str, corrections: b
     rows.sort(key=lambda r: (r["via"] is not None, r["via"] or 0, r["source_id"], r["source_key"], r["format"]))
     return tuple(CopyView(tuple(json.loads(r["platforms"])), r["platform_basis"], r["storefront"], r["format"],
                           r["status"], r["status_detail"] or None, r["evidence"], r["source_id"], r["acquired_at"],
-                          r["via"], r["copy_id"], r["manual_id"]) for r in rows)
+                          r["via"], r["copy_id"], r["manual_id"], r["source_title"]) for r in rows)
 
 
 def _wishes(conn: sqlite3.Connection, game_id: int, sources: str) -> tuple[dict, ...]:

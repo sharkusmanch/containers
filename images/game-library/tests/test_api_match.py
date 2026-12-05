@@ -651,6 +651,36 @@ def test_filtered_list_counts_bundle_copies_and_wishes_for_game_children(client,
     assert [(g["name"], g["verdict"], g["in_library"], g["in_wishlist"]) for g in result["games"]] == [
         ("A Game", "owned", True, True), ("Two Games", "owned", True, True)]
     assert all(g["platforms"] == ["xbox-one"] and not g["observed_platforms"] for g in result["games"])
+    assert all(g["wishlist_sources"] == ["steam-wishlist"] for g in result["games"])
+    child = result["games"][0]
+    detail = client.get(f"/v1/games/{child['id']}", headers=R).json()
+    assert [(c["source_title"], c["via_bundle"]) for c in detail["owned"]] == [("Two Games", bundle)]
+
+
+def test_wishlist_stores_and_copy_titles_follow_the_entries(client, path):
+    from gamelib.lookup import list_games
+
+    load(path, xbox_ta=[ta("1", "Shared", ownership="EA Play")],
+         xbox_microsoft=[ms("2", "Shared: Deluxe Edition")],
+         steam_wishlist=[wl("3", "Shared"), wl("4", "Shared: Gold Edition")],
+         xbox_wishlist=[wl("P5", "Shared")])
+    shared = game(path, 554, "Shared")
+    for source, key in (("xbox-ta", "1"), ("xbox-microsoft", "2"), ("steam-wishlist", "3"),
+                        ("steam-wishlist", "4"), ("xbox-wishlist", "P5")):
+        resolve(path, source, key, shared)
+    for params in ({}, {"list": "wishlist"}, {"list": "library"}):
+        row, = client.get("/v1/games", params=params, headers=R).json()["games"]
+        assert row["verdict"] == "owned"
+        assert row["wishlist_sources"] == ["steam-wishlist", "xbox-wishlist"]
+    with closing_db(path) as conn:
+        for lists in ((), ("wishlist",)):
+            _, (row,) = list_games(conn, ["xbox-wishlist"], lists=lists)
+            assert row["wishlist_sources"] == ["xbox-wishlist"]
+        conn.execute("INSERT INTO entry_override (source_id, source_key, title, updated_at) "
+                     "VALUES ('xbox-ta', '1', 'Shared: EA Play Edition', ?)", (fmt_ts(NOW),))
+    owned = client.get(f"/v1/games/{shared}", headers=R).json()["owned"]
+    assert [(c["source_title"], c["status"]) for c in owned] == [
+        ("Shared: Deluxe Edition", "owned"), ("Shared: EA Play Edition", "subscription")]
 
 
 def test_list_platforms_follow_the_verdict_and_preserve_evidence(client, path):
@@ -698,7 +728,7 @@ def test_games_paging_and_filters(client, path):
     assert [g["name"] for g in page["games"]] == ["Bravo", "Charlie"]
     assert page["games"][0] == {"id": ids["Bravo"], "igdb_id": 201, "name": "Bravo", "verdict": "subscription",
                                 "in_library": False, "in_wishlist": False, "platforms": [],
-                                "observed_platforms": ["xbox-one"]}
+                                "observed_platforms": ["xbox-one"], "wishlist_sources": []}
     assert [g["name"] for g in get().json()["games"]] == ["Alpha", "Bravo", "Charlie", "Delta Force", "Echo"]
     assert [g["name"] for g in get(q="delta").json()["games"]] == ["Delta Force"]
     assert [g["name"] for g in get(list="wishlist").json()["games"]] == ["Echo"]

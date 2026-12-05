@@ -312,7 +312,7 @@ def _platform_fields(copies: Iterable[tuple[str, tuple[str, ...]]]) -> dict:
 def _summary(a: GameAnswer) -> dict:
     platforms = _platform_fields((c.platform_basis, c.platforms) for c in a.owned if c.status == a.verdict)
     return {**_game_ref(a), "verdict": a.verdict, "in_library": a.in_library, "in_wishlist": a.in_wishlist,
-            **platforms}
+            "wishlist_sources": sorted({w["source"] for w in a.wishlisted}), **platforms}
 
 
 def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | None = None,
@@ -342,13 +342,15 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
         return len(rows), [_summary(a) for a in page]
 
     present: dict[int, dict[str, list[tuple[str, tuple[str, ...]]]]] = {}
+    wishlist_sources: dict[int, set[str]] = {}
     matching_copies = set()
     wanted_platforms = set(platforms)
-    for gid, status, fmt, basis, copy_platforms in listing_evidence(conn, sources):
+    for gid, source_id, status, fmt, basis, copy_platforms in listing_evidence(conn, sources):
         evidence = present.setdefault(gid, {}).setdefault(status, [])
         if basis is not None and copy_platforms:
             evidence.append((basis, copy_platforms))
         if status == "wishlisted":
+            wishlist_sources.setdefault(gid, set()).add(source_id)
             continue
         if ((not statuses or status in statuses) and (not formats or fmt in formats)
                 and (not wanted_platforms or not wanted_platforms.isdisjoint(copy_platforms))):
@@ -369,7 +371,9 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
         seen = present[row["id"]]
         verdict = next((v for v in VERDICTS if v in seen), "none")
         page.append({**dict(row), "verdict": verdict, "in_library": "owned" in seen,
-                     "in_wishlist": "wishlisted" in seen, **_platform_fields(seen.get(verdict, ()))})
+                     "in_wishlist": "wishlisted" in seen,
+                     "wishlist_sources": sorted(wishlist_sources.get(row["id"], ())),
+                     **_platform_fields(seen.get(verdict, ()))})
     return len(kept), page
 
 
