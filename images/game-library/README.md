@@ -9,7 +9,7 @@ when a source the caller requires is not ready. The same image also carries the 
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.4.0
+- **Version**: v0.5.0
 
 ## Usage
 
@@ -18,20 +18,32 @@ when a source the caller requires is not ready. The same image also carries the 
 docker run --rm -p 8080:8080 -v ./data:/data \
   -e GAMELIB_READ_TOKENS=... -e GAMELIB_ADMIN_TOKENS=... \
   -e GAMELIB_INGEST_TOKENS='xbox-microsoft=...,steam-wishlist+xbox-wishlist=...,steam=...' \
-  ghcr.io/sharkusmanch/containers/game-library:v0.4.0
+  ghcr.io/sharkusmanch/containers/game-library:v0.5.0
 
 # Feed collector, once
 docker run --rm --entrypoint python \
   -e GAMELIB_FEEDS_BASE=https://feeds.example.com \
   -e GAMELIB_API_URL=http://game-library:8080 \
   -e GAMELIB_COLLECT_TOKEN=... \
-  ghcr.io/sharkusmanch/containers/game-library:v0.4.0 -m gamelib.collect
+  ghcr.io/sharkusmanch/containers/game-library:v0.5.0 -m gamelib.collect
 ```
 
 The entrypoint is `python -m gamelib`. The image runs as UID/GID 10000 and works with a read-only
 root filesystem (`HOME=/tmp`, no bytecode writes): mount a writable volume at `/data` and an
 emptyDir at `/tmp`. The default umask is kept, so the database files are created world-readable.
 `/healthz`, `/metrics`, `/openapi.json` and `/docs` answer without a token.
+
+## Read-only browser
+
+The same image runs a separate browser process with `python -m gamelib.ui` on port 8081.
+Set `GAMELIB_UI_API_URL` to the internal HTTP(S) origin of the library API and
+`GAMELIB_UI_READ_TOKEN` to a dedicated read-scoped credential. The browser controller owns no
+database volume. Its ingress enforces admin sign-in on `/ui` and `/ui/`. The public favicon
+is a static asset. Keep the existing machine API on its bearer-authenticated service.
+
+The page at `/ui/` reads game search results, individual game details and source states through
+three same-origin GET routes. The process adds the library credential when it calls the internal
+API. A direct `GET /healthz` on port 8081 checks the browser process.
 
 ## Environment Variables
 

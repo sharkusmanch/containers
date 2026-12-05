@@ -2,7 +2,7 @@
 
 # This directory is the source: there is no upstream. Bump on every change that should ship;
 # the build workflow tags the image with the first *_VERSION ARG in this file.
-ARG GAME_LIBRARY_VERSION=v0.4.0
+ARG GAME_LIBRARY_VERSION=v0.5.0
 
 # renovate: datasource=docker depName=python versioning=docker
 ARG PYTHON_VERSION=3.15
@@ -77,7 +77,7 @@ ENV PYTHONPATH=/app/deps \
 VOLUME ["/data"]
 
 USER appuser
-EXPOSE 8080
+EXPOSE 8080 8081
 
 # Exec form: python is PID 1 and uvicorn receives SIGTERM directly for a clean shutdown.
 # The feed collector runs from the same image: `python -m gamelib.collect`.

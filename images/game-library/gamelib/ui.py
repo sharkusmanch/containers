@@ -1,0 +1,109 @@
+"""Read-only browser service. Expose it through the admin-authenticated ingress."""
+import http.client
+import json
+import os
+from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+ASSETS = Path(__file__).with_name("web_ui")
+GAMES_FILTERS = {"q", "list", "status", "platform", "format", "kind", "limit", "offset"}
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+       "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+def create_app(api_url: str, read_token: str, *, assets: Path = ASSETS) -> FastAPI:
+    origin = urlsplit(api_url)
+    if (origin.scheme not in {"http", "https"} or not origin.hostname or origin.username is not None
+            or origin.password is not None or origin.path not in {"", "/"} or origin.query or origin.fragment):
+        raise ValueError("GAMELIB_UI_API_URL must be an HTTP or HTTPS origin")
+    if not read_token or not read_token.isascii() or any(not 33 <= ord(c) <= 126 for c in read_token):
+        raise ValueError("GAMELIB_UI_READ_TOKEN must contain a single bearer token")
+    transport = http.client.HTTPSConnection if origin.scheme == "https" else http.client.HTTPConnection
+    port = origin.port
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
+
+    @app.middleware("http")
+    async def browser_headers(request, call_next):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Content-Security-Policy"] = CSP
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def read(request: Request, path: str, allowed_keys=()):
+        if any(key not in allowed_keys for key in request.query_params):
+            raise HTTPException(400, "Unsupported query parameter")
+        if request.query_params:
+            path += "?" + urlencode(request.query_params.multi_items())
+        conn = transport(origin.hostname, port, timeout=15)
+        try:
+            # http.client connects directly and does not follow redirects or read proxy settings.
+            conn.request("GET", path, headers={"Authorization": "Bearer " + read_token, "Accept": "application/json"})
+            upstream = conn.getresponse()
+            if upstream.status == 404:
+                raise HTTPException(404, "Game not found")
+            if upstream.status in {400, 422}:
+                raise HTTPException(upstream.status, "Invalid library query")
+            if upstream.status in {429, 503}:
+                raise HTTPException(503, "Game Library temporarily unavailable")
+            if upstream.status != 200 or upstream.headers.get_content_type() != "application/json":
+                raise HTTPException(502, "Unexpected Game Library response")
+            body = upstream.read(MAX_RESPONSE_BYTES + 1)
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise HTTPException(502, "Game Library response too large")
+            data = json.loads(body)
+            if not isinstance(data, dict):
+                raise ValueError("Expected a JSON object")
+            return JSONResponse(data)
+        except (http.client.HTTPException, OSError, ValueError, RecursionError):
+            raise HTTPException(502, "Could not read Game Library") from None
+        finally:
+            conn.close()
+
+    @app.get("/healthz")
+    def health():
+        return {"status": "ok"}
+
+    @app.get("/ui")
+    def ui_root():
+        return RedirectResponse("/ui/")
+
+    @app.get("/favicon.ico")
+    def icon():
+        return FileResponse(assets / "favicon.svg", media_type="image/svg+xml")
+
+    @app.get("/ui/data/games")
+    def games(request: Request):
+        return read(request, "/v1/games", GAMES_FILTERS)
+
+    @app.get("/ui/data/games/{game_id}")
+    def game(game_id: str, request: Request):
+        if (len(game_id) > 19 or not game_id.isascii() or not game_id.isdigit()
+                or not 0 < int(game_id) <= 2**63 - 1):
+            raise HTTPException(404, "Game not found")
+        return read(request, f"/v1/games/{game_id}")
+
+    @app.get("/ui/data/sources")
+    def sources(request: Request):
+        return read(request, "/v1/sources")
+
+    app.mount("/ui", StaticFiles(directory=assets, html=True), name="browser")
+    return app
+
+
+def main():
+    import uvicorn
+
+    app = create_app(os.environ.get("GAMELIB_UI_API_URL", ""), os.environ.get("GAMELIB_UI_READ_TOKEN", ""))
+    uvicorn.run(app, host="0.0.0.0", port=8081)
+
+
+if __name__ == "__main__":
+    main()

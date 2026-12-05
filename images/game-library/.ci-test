@@ -82,4 +82,12 @@ if [ "$rc" != 2 ]; then
   exit 1
 fi
 
+# Verify the release image includes the browser entry point and its required local assets.
+docker run --rm --read-only --entrypoint python "$image" -c '
+from gamelib.ui import ASSETS, create_app
+create_app("http://game-library:8080", "test-read")
+for filename in ("index.html", "favicon.svg", "app.js", "styles.css"):
+    assert (ASSETS / filename).stat().st_size > 0, filename
+'
+
 echo "smoke test passed"
