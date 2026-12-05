@@ -1,0 +1,80 @@
+diff --git a/claude_unlimited/daemon.py b/claude_unlimited/daemon.py
+index 16029cc..14224a7 100644
+--- a/claude_unlimited/daemon.py
++++ b/claude_unlimited/daemon.py
+@@ -1079,7 +1079,10 @@ class _DashboardHandler(BaseHTTPRequestHandler):
+             self._handle_codex_cli_request("POST", path)
+             return
+         if not path.startswith("/api/"):
+-            self._handle_proxy_request("POST", path)
++            inference_path = self.path if self.path in (
++                "/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true",
++            ) else path
++            self._handle_proxy_request("POST", inference_path)
+             return
+
+         if path == "/api/models/refresh":
+@@ -2015,7 +2018,8 @@ def _prime_profile(profile_id: str) -> None:
+     """
+     try:
+         profile = next((p for p in profile_repo.list_profiles() if p.id == profile_id), None)
+-        if profile is None or not profile.enabled:
++        # Dashboard enrollment is not consent to spend API credits.
++        if profile is None or not profile.enabled or profile.kind == "api":
+             return
+         result = connection_test.test_connection(
+             profile_id, credential=_resolved_credential(profile))
+@@ -2407,9 +2411,7 @@ def run_foreground(host: str = LOOPBACK_HOST, port: int = DEFAULT_PORT) -> None:
+     # table (usage_history._Rollup).
+     threading.Thread(target=usage_history.totals_by_profile, daemon=True, name="usage-rollup-warm").start()
+     threading.Thread(target=_oauth_refresh_loop, daemon=True).start()
+-    threading.Thread(target=_update_check_loop, daemon=True).start()
+     threading.Thread(target=_usage_probe_loop, daemon=True, name="usage-probe").start()
+-    print(f"CSRF token for this run (Dashboard needs it, never logged again): {_CSRF_TOKEN}")
+     # Written on every start on every OS. Harmless where the installer
+     # backend gets a pid another way (launchctl, systemctl), and the only
+     # way the Windows Task Scheduler backend knows what to stop, since
+diff --git a/claude_unlimited/gateway.py b/claude_unlimited/gateway.py
+index 6f32fdf..31e5331 100644
+--- a/claude_unlimited/gateway.py
++++ b/claude_unlimited/gateway.py
+@@ -1181,6 +1181,8 @@ class Gateway:
+         instead of silently trying a different Profile — silently
+         substituting a different account is exactly what pinning is for
+         avoiding."""
++        upstream_path = path
++        path = path.partition("?")[0]
+         now = datetime.now(timezone.utc)
+         attempted: set[str] = set()
+         thinking_repair_attempted = False
+@@ -1435,7 +1437,7 @@ class Gateway:
+                 eco_body = known_bad
+             claude_effort = openai_models.claude_effort_for(request_model(eco_body), pool.settings.model_parity)
+             try:
+-                upstream_req = build_upstream_request(profile, credential, method, path, headers, eco_body,
++                upstream_req = build_upstream_request(profile, credential, method, upstream_path, headers, eco_body,
+                                                       claude_effort=claude_effort)
+             except ValueError:
+                 # A structurally invalid inbound request (e.g. over the body
+@@ -1594,7 +1596,7 @@ class Gateway:
+                 if _is_model_refusal(observation.status_code, error_body):
+                     self._remember_rejected_model(profile, request_model(eco_body))
+                     retried = self._maybe_retry_with_default_model(
+-                        profile, credential, method, path, headers, eco_body, now,
++                        profile, credential, method, upstream_path, headers, eco_body, now,
+                         parity=pool.settings.model_parity)
+                     if retried is not None:
+                         resp.connection.close()  # the first attempt's response is being discarded
+diff --git a/claude_unlimited/proxy.py b/claude_unlimited/proxy.py
+index ead444f..bc18bb3 100644
+--- a/claude_unlimited/proxy.py
++++ b/claude_unlimited/proxy.py
+@@ -139,7 +139,7 @@ def resolve_base_url(profile: Profile) -> str:
+
+
+ def _is_messages_path(path: str) -> bool:
+-    return path.rstrip("/").endswith("/v1/messages")
++    return path.partition("?")[0].rstrip("/").endswith("/v1/messages")
+
+
+ def build_upstream_request(

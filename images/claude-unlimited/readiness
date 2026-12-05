@@ -1,0 +1,2 @@
+#!/bin/sh
+exec curl --fail --silent --show-error --max-time 2 --noproxy '*' http://127.0.0.1:4317/health

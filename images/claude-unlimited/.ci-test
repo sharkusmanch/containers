@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The runtime's Secret Service integration tests run inside the Alpine image build.
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_gateway
