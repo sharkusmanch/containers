@@ -1,0 +1,82 @@
+diff --git a/plugins/muse-provider/server/children.ts b/plugins/muse-provider/server/children.ts
+index 69e0f4a8554..5e1a23b874b 100644
+--- a/plugins/muse-provider/server/children.ts
++++ b/plugins/muse-provider/server/children.ts
+@@ -21,6 +21,7 @@ export class Children {
+     private readonly parentId: string,
+     private readonly cwd: string,
+     private readonly emit: (event: ProviderEvent) => void,
++    private readonly canProjectChild: () => boolean,
+   ) {}
+
+   async update(item: WireItem): Promise<void> {
+@@ -34,6 +35,7 @@ export class Children {
+       )
+     )
+       return;
++    if (!this.canProjectChild()) return;
+     const id = item.childSessionId;
+     if (!this.children.has(id)) {
+       const { session } = await this.host.request(
+@@ -41,6 +43,8 @@ export class Children {
+         { sessionId: id },
+         childSessionSchema,
+       );
++      // The parent can close while Muse reads the child.
++      if (!this.canProjectChild()) return;
+       this.emit({
+         type: "session.opened",
+         sessionId: id,
+diff --git a/plugins/muse-provider/server/session.ts b/plugins/muse-provider/server/session.ts
+index 31066c5b040..f94a175c02f 100644
+--- a/plugins/muse-provider/server/session.ts
++++ b/plugins/muse-provider/server/session.ts
+@@ -142,7 +142,13 @@ export class Session {
+     const nativeId = response.session.sessionId;
+     this.liveState = {
+       nativeId,
+-      children: new Children(this.host, this.options.id, this.config.cwd, this.options.emit),
++      children: new Children(
++        this.host,
++        this.options.id,
++        this.config.cwd,
++        this.options.emit,
++        () => !this.closing && this.options.capabilities.includes("session.subsession"),
++      ),
+       timeline: new Timeline(
+         this.host,
+         nativeId,
+@@ -394,12 +400,15 @@ export class Session {
+       .catch((error: unknown) => this.runtimeFailed(error));
+   }
+   private runtimeFailed(error: unknown): void {
+-    this.live().recovery.close();
+-    this.options.emit({
+-      type: "session.runtime_failed",
+-      sessionId: this.options.id,
+-      error: actionableError(error, this.options.launch),
+-    });
++    // Closing the host can reject a notification's request. Let the close finish.
++    if (!this.closing) {
++      this.live().recovery.close();
++      this.options.emit({
++        type: "session.runtime_failed",
++        sessionId: this.options.id,
++        error: actionableError(error, this.options.launch),
++      });
++    }
+     const interrupt = this.interruptCompletion;
+     if (interrupt) interrupt.reject(error instanceof Error ? error : new Error(String(error)));
+   }
+diff --git a/plugins/muse-provider/server/provider.ts b/plugins/muse-provider/server/provider.ts
+index 8d9a3ddfea3..ce2518cbc26 100644
+--- a/plugins/muse-provider/server/provider.ts
++++ b/plugins/muse-provider/server/provider.ts
+@@ -27,6 +27,7 @@ const capabilities = [
+   "session.persistence",
+   "permission",
+   "session.list",
++  "session.subsession",
+ ] as const;
+
+ export function createMuseProvider(usage: Usage): ProviderRegistration {

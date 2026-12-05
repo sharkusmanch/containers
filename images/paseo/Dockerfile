@@ -63,6 +63,13 @@ RUN patch --batch --forward --fuzz=0 \
       "$(npm root -g)/@getpaseo/cli/node_modules/@getpaseo/server/dist/server/server/agent/providers/claude/agent.js" \
       < /tmp/claude-quota-fallback.patch
 
+# Backport getpaseo/paseo#8126 so Muse child sessions cannot close the provider.
+# Remove once the fix ships in PASEO_VERSION.
+RUN --mount=type=bind,source=muse-subsession.patch,target=/tmp/muse-subsession.patch \
+    patch --batch --forward --fuzz=0 -p3 \
+      -d "$(npm root -g)/@getpaseo/cli/node_modules/@getpaseo/server/dist/server/builtin-plugins/muse-provider" \
+      -i /tmp/muse-subsession.patch
+
 # node-pty: the bundled prebuilds are glibc and will NOT load on musl. Delete them
 # and compile from source so build/Release/pty.node links against ld-musl. Fail the
 # build loudly if the compiled addon is missing.
