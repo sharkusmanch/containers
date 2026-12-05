@@ -31,6 +31,8 @@ button { border: 0; background: none; }
 .bar nav a[aria-current="page"]::after { position: absolute; bottom: 0; left: 0; right: 0; height: 3px; background: #d1e6a3; content: ""; }
 .top :focus-visible { outline-color: #d1e6a3; outline-offset: -2px; }
 main { padding-block: 30px 68px; }
+/* Navigation moves focus here so Tab continues in the new view. */
+main:focus { outline: none; }
 h1, h2, h3, p { margin: 0; }
 h1, h2, h3 { font-family: var(--display); }
 h1 { font-size: clamp(2.8rem, 6.3vw, 5rem); line-height: .98; letter-spacing: -.072em; font-weight: 700; text-wrap: balance; }
