@@ -50,11 +50,18 @@ ARG KUBECONFORM_VERSION
 
 # g++/make/python3/libuv-dev are node-gyp's toolchain for compiling node-pty.
 # jq reads the Muse release manifest.
-RUN apk add --no-cache nodejs npm python3 make g++ libuv-dev curl bash tar jq
+RUN apk add --no-cache nodejs npm python3 make g++ libuv-dev curl bash tar jq patch
 
 # Paseo CLI. --ignore-scripts skips lifecycle scripts (onnxruntime-node/sherpa try
 # to download glibc binaries; voice is intentionally unbuilt and degrades gracefully).
 RUN npm install -g --ignore-scripts @getpaseo/cli@${PASEO_VERSION}
+
+# Backport getpaseo/paseo#8126 so Muse child sessions cannot close the provider.
+# Remove once the fix ships in PASEO_VERSION.
+RUN --mount=type=bind,source=muse-subsession.patch,target=/tmp/muse-subsession.patch \
+    patch --batch --forward --fuzz=0 -p3 \
+      -d "$(npm root -g)/@getpaseo/cli/node_modules/@getpaseo/server/dist/server/builtin-plugins/muse-provider" \
+      -i /tmp/muse-subsession.patch
 
 # node-pty: the bundled prebuilds are glibc and will NOT load on musl. Delete them
 # and compile from source so build/Release/pty.node links against ld-musl. Fail the
