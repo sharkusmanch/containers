@@ -133,8 +133,9 @@ function showCoverage() {
 
 function prepareFilters(params) {
   const list = params.get("list") || "";
-  for (const button of filters.querySelectorAll("[data-list]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.list === list));
+  for (const tab of filters.querySelectorAll("[data-list]")) {
+    if (tab.dataset.list === list) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
   }
   for (const field of ["q", "status", "platform", "format"]) {
     const input = filters.elements.namedItem(field);
@@ -196,7 +197,7 @@ async function showCatalog(params, signal) {
     count.textContent = number.format(result.total) + (result.total === 1 ? " title" : " titles");
     if (!result.games.length) {
       results.append(message("No games found", "Try another search or clear the filters. " + coverageNote(),
-        link("Clear filters", "", "action")));
+        link("Clear filters", query.has("list") ? new URLSearchParams({list: query.get("list")}) : "", "action")));
       return;
     }
     const grid = el("div", "grid");
@@ -383,13 +384,6 @@ filters.elements.q.addEventListener("input", () => {
 filters.addEventListener("change", event => {
   if (event.target.tagName !== "SELECT") return;
   go(change(new URLSearchParams(location.search), {[event.target.name]: event.target.value, q: filters.elements.q.value, offset: 0}));
-});
-filters.addEventListener("click", event => {
-  const button = event.target.closest("[data-list]");
-  if (!button) return;
-  const changes = {list: button.dataset.list, q: filters.elements.q.value, offset: 0};
-  if (button.dataset.list === "wishlist") Object.assign(changes, {status: null, platform: null, format: null});
-  go(change(new URLSearchParams(location.search), changes));
 });
 window.addEventListener("popstate", render);
 render();

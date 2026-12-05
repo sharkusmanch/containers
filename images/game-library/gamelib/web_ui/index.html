@@ -26,9 +26,9 @@
     </div>
     <form id="filters" role="search">
       <div class="library-tabs" role="group" aria-label="Collection">
-        <button type="button" data-list="" aria-pressed="true">All games</button>
-        <button type="button" data-list="library" aria-pressed="false">Library</button>
-        <button type="button" data-list="wishlist" aria-pressed="false">Wishlist</button>
+        <a href="/ui/" data-list="" aria-current="page">All games</a>
+        <a href="/ui/?list=library" data-list="library">Library</a>
+        <a href="/ui/?list=wishlist" data-list="wishlist">Wishlist</a>
       </div>
       <div class="fields">
         <label class="search"><span class="lens" aria-hidden="true"></span><span class="sr">Search titles or aliases</span><input type="search" name="q" placeholder="Search titles or aliases…" autocomplete="off" maxlength="250"></label>

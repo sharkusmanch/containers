@@ -100,3 +100,25 @@ def test_unexpected_upstream_content_is_not_served_as_data(browser):
     client, _, state = browser
     state.update(type="text/html", body="signed out")
     assert client.get("/ui/data/games").status_code == 502
+
+
+def test_collection_tabs_link_to_the_full_collection():
+    from html.parser import HTMLParser
+    from urllib.parse import urljoin, urlsplit
+
+    from gamelib.ui import ASSETS
+
+    class CollectionLinks(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.destinations = {}
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "a" and "data-list" in attrs:
+                current = "https://library.test/ui/?q=Grand+theft&status=owned&offset=30"
+                self.destinations[attrs["data-list"]] = urlsplit(urljoin(current, attrs["href"])).query
+
+    links = CollectionLinks()
+    links.feed((ASSETS / "index.html").read_text())
+    assert links.destinations == {"": "", "library": "list=library", "wishlist": "list=wishlist"}
