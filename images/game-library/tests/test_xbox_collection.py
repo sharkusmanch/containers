@@ -89,7 +89,7 @@ def test_overrides_and_ambiguous_seed_ids_do_not_leak_into_writes(client, tmp_pa
     assert rows == []
 
 
-def test_backward_compatibility_requires_same_generation_release_evidence(client, tmp_path, READ):
+def test_backward_compatibility_requires_sku_specific_generation_evidence(client, tmp_path, READ):
     path = tmp_path / "api.sqlite"
     old = ta("123", "Reissue", platform="xbox-360")
     old["fields"]["released"] = "2011-04-08"
@@ -103,8 +103,7 @@ def test_backward_compatibility_requires_same_generation_release_evidence(client
         for sid, key in (("xbox-ta", "123"), ("xbox-ta", "456"), ("xbox-microsoft", "receipt")):
             review.pin_game(db, sid, key, gid, NOW)
     rows = client.get(URL, headers=READ).json()["rows"]
-    assert rows == [{"game_id": gid, "title": "Reissue", "platforms": ["xbox-series"],
-                     "format": "digital", "ta_id": 456, "released": "2024-06-12"}]
+    assert rows == []
     with closing(connect(str(path))) as db:
         manual.create(db, {"copy_id":"xbox-microsoft/receipt#digital", "platforms":["xbox-360"]},
                       ("xbox-microsoft",), NOW)

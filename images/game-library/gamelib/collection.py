@@ -41,6 +41,7 @@ def xbox_rows(conn: sqlite3.Connection, include_seed: bool) -> list[dict]:
     """)
     seed = defaultdict(set)
     legacy_games = set()
+    release_dates = defaultdict(set)
     copies = set()
     for row in rows:
         platforms = tuple(sorted(set(json.loads(row["platforms"])) & XBOX_PLATFORMS))
@@ -56,6 +57,8 @@ def xbox_rows(conn: sqlite3.Connection, include_seed: bool) -> list[dict]:
             key = row["source_key"]
             if key.isascii() and key.isdecimal() and len(key) <= 16 and int(key) > 0:
                 evidence = (int(key), _date(json.loads(row["fields"]).get("released")))
+                if evidence[1]:
+                    release_dates[gid, norm(row["seed_title"])].add(evidence[1])
                 for platform in platforms:
                     if platform in original_plats:
                         seed[gid, norm(row["seed_title"]), platform].add(evidence)
@@ -73,11 +76,13 @@ def xbox_rows(conn: sqlite3.Connection, include_seed: bool) -> list[dict]:
         if len(facts) > 1:
             continue  # the writer could apply the wrong legacy override
         ta_id, released = next(iter(facts), (None, None))
-        # Microsoft reports compatible console generations even for backward-compatible
-        # 360 purchases. Only an exact same-generation identity supports those legacy titles.
-        if (ms_compatibility and platform != "xbox-360" and ta_id is None
-                and (gid in legacy_games or (year is not None and year <= 2013))):
-            continue
+        # ConsoleGen8/9 are compatible consoles, not evidence of a native release.
+        # A matching TA title/date on one generation cannot identify the purchased SKU.
+        if ms_compatibility and platform != "xbox-360":
+            if gid in legacy_games or (year is not None and year <= 2013):
+                continue
+            if len(release_dates[gid, norm(title)]) > 1:
+                continue
         exported.add((gid, title, platform, fmt, ta_id, released))
     return [{"game_id": gid, "title": title, "platforms": [platform], "format": fmt,
              "ta_id": ta_id, "released": released}

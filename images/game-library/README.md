@@ -245,7 +245,8 @@ series is exported from start-up.
 An active owned Microsoft or manual copy, or a copy explicitly corrected to owned, must
 support each row. It includes resolved games, deliberately kept local games, and the directly held bundle product. Each row identifies one console generation.
 Product titles retain edition qualifiers. Platform-neutral bundle links grant no export rows.
-Legacy Microsoft compatibility listings require matching same-generation evidence.
+Microsoft compatibility listings for legacy or conflicting releases require an explicit
+manual platform correction before export.
 Read access requires the standard Game Library read credential.
 
 ## Changes in 0.3.0
