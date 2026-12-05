@@ -1,0 +1,732 @@
+diff --git a/claude_unlimited/connection_test.py b/claude_unlimited/connection_test.py
+index b840068..ef7b168 100644
+--- a/claude_unlimited/connection_test.py
++++ b/claude_unlimited/connection_test.py
+@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
+
+ from . import oauth_credential, proxy, secret_store, upstream
+ from .config import load_pool
++from .connectors import SIWC_AUTH_MODE
+
+ TEST_MODEL = "claude-haiku-4-5-20251001"
+ ANTHROPIC_VERSION = "2023-06-01"
+@@ -71,6 +72,9 @@ def test_connection(profile_id: str, credential: Optional[str] = None) -> dict:
+     if profile is None:
+         raise ConnectionTestError(f"No profile with id {profile_id!r}.")
+
++    if profile.kind == "codex" and profile.auth_mode == SIWC_AUTH_MODE:
++        return _test_codex_connection(profile, "")
++
+     try:
+         stored = secret_store.get_token(profile_id)
+     except Exception as exc:  # noqa: BLE001 - surface any backend failure uniformly
+@@ -168,6 +172,13 @@ def _test_codex_connection(profile, credential: str) -> dict:
+     elapsed_ms = round((time.monotonic() - started) * 1000)
+
+     if result.status == 200:
++        if profile.auth_mode == SIWC_AUTH_MODE:
++            from .openai_translate import assemble_message_from_sse
++
++            message = assemble_message_from_sse([raw])
++            if message.get("type") == "error" or message.get("stop_reason") == "error":
++                return {"ok": False, "status": 502, "elapsed_ms": elapsed_ms,
++                        "message": "The ChatGPT plan response did not complete."}
+         return {"ok": True, "status": result.status, "elapsed_ms": elapsed_ms, "model": TEST_MODEL,
+                 "headers": dict(result.headers)}
+
+diff --git a/claude_unlimited/connectors.py b/claude_unlimited/connectors.py
+index e858bca..398354f 100644
+--- a/claude_unlimited/connectors.py
++++ b/claude_unlimited/connectors.py
+@@ -19,6 +19,9 @@ from dataclasses import dataclass
+ from typing import Callable, Optional
+
+
++SIWC_AUTH_MODE = "siwc"
++
++
+ def _codex_models(parity: Optional[dict] = None) -> list[tuple[str, str]]:
+     # Imported lazily so this registry stays a plain declaration that any
+     # module can read without pulling in a connector's implementation.
+@@ -62,7 +65,7 @@ CONNECTORS: dict[str, ConnectorSpec] = {
+     "codex": ConnectorSpec(
+         kind="codex",
+         display_name="Codex (ChatGPT / OpenAI)",
+-        auth_modes=("api_key", "chatgpt_subscription"),
++        auth_modes=("api_key", "chatgpt_subscription", SIWC_AUTH_MODE),
+         profile_fields=("codex_home", "codex_model", "codex_reasoning_effort"),
+         quota_style="percent",
+         models_provider=_codex_models,
+diff --git a/claude_unlimited/daemon.py b/claude_unlimited/daemon.py
+index 16029cc..a2e6c3f 100644
+--- a/claude_unlimited/daemon.py
++++ b/claude_unlimited/daemon.py
+@@ -47,7 +47,7 @@ from . import usage_probe
+ from . import activity
+ from . import anthropic_oauth, oauth_credential
+ from . import codex_cli
+-from . import connection_test
++from . import connection_test, connectors
+ from . import context_window
+ from . import daemon_installer
+ from . import export_import
+@@ -1938,6 +1938,8 @@ def _should_prime_after_update(before, after) -> bool:
+     blank until the account happened to serve a request.
+
+     Re-saving a Profile that was already a candidate must not spend a request."""
++    if getattr(after, "auth_mode", None) == connectors.SIWC_AUTH_MODE:
++        return False  # Sign-in and an explicit test are separate from enabling fallback.
+     return _is_rotation_candidate(after) and not _is_rotation_candidate(before)
+
+
+@@ -1961,7 +1963,8 @@ def _record_ping(profile, result: dict, model_windows=None) -> None:
+     now = datetime.now(timezone.utc)
+     try:
+         if profile.kind == "codex":
+-            observation = openai_observation.classify(status, _filter_openai_headers(headers), now)
++            observation = openai_observation.classify(
++                status, _filter_openai_headers(headers), now, siwc=profile.auth_mode == connectors.SIWC_AUTH_MODE)
+             # The plan a codex credential's JWT claims can disagree with what
+             # the backend reports; the header is the authority.
+             plan = {k.lower(): v for k, v in headers.items()}.get("x-codex-plan-type")
+diff --git a/claude_unlimited/gateway.py b/claude_unlimited/gateway.py
+index 6f32fdf..a74cc6c 100644
+--- a/claude_unlimited/gateway.py
++++ b/claude_unlimited/gateway.py
+@@ -166,6 +166,26 @@ def _peek_error_body(resp: "UpstreamResponse") -> tuple[bytes, "UpstreamResponse
+     return data, replace(resp, body_chunks=rest)
+
+
++def _anthropic_budget_error(status: int, error_body: bytes) -> bool:
++    """Recognize billing-specific errors before any response reaches the client."""
++    try:
++        payload = json.loads(error_body)
++    except (ValueError, UnicodeError):
++        return False
++    error = payload.get("error") if isinstance(payload, dict) else None
++    if not isinstance(error, dict):
++        return False
++    if status == 429:
++        details = error.get("details")
++        return (error.get("type") == "rate_limit_error" and isinstance(details, dict)
++                and details.get("error_code") == "enforced_spend_limit_reached")
++    message = error.get("message")
++    return (status == 400 and error.get("type") == "invalid_request_error" and isinstance(message, str)
++            and message.startswith(("Your credit balance is too low to access the Anthropic API.",
++                                    "You have reached your specified API usage limits",
++                                    "You have reached your specified workspace API usage limits")))
++
++
+ def _is_model_refusal(status: int, error_body: bytes) -> bool:
+     """Whether this error means "this endpoint does not serve that model"."""
+     text = error_body.lower()
+@@ -1354,7 +1374,11 @@ class Gateway:
+                     return self._models_listing_response(profile, path, listing)
+
+             try:
+-                credential = secret_store.get_token(profile.id)
++                # The plan profile's OAuth grant is maintained by the local SIWC store.
++                if profile.auth_mode == openai_bridge.SIWC_AUTH_MODE and profile.kind == "codex":
++                    credential = ""
++                else:
++                    credential = secret_store.get_token(profile.id)
+             except Exception:
+                 # NOT QuotaExhausted, which this used to report. A credential
+                 # store that will not answer is transient — a locked Keychain,
+@@ -1515,18 +1539,17 @@ class Gateway:
+
+             observation = classify(resp.status, filter_response_headers(resp.headers), now)
+
+-            signature_target = urlparse(upstream_req.url) if resp.status == 400 else None
+-            if (resp.status == 400 and not thinking_repair_attempted
+-                    and upstream_req.method == "POST" and signature_target.scheme == "https"
+-                    and signature_target.hostname == "api.anthropic.com"
+-                    and signature_target.path.rstrip("/") == "/v1/messages"):
+-                # Only a provider-confirmed historical signature rejection can
+-                # rewrite signed history. Success streams remain untouched and
+-                # a repair never mutates the caller's stored conversation.
++            target = urlparse(upstream_req.url)
++            direct_anthropic = (upstream_req.method == "POST" and target.scheme == "https"
++                                and target.hostname == "api.anthropic.com"
++                                and target.path.rstrip("/") == "/v1/messages")
++            read_budget_error = direct_anthropic and profile.kind == "api" and resp.status in (400, 429)
++            read_signature_error = direct_anthropic and resp.status == 400 and not thinking_repair_attempted
++            if read_budget_error or read_signature_error:
+                 try:
+-                    signature_error, resp = _peek_error_body(resp)
++                    error_body, resp = _peek_error_body(resp)
+                 except (OSError, http.client.HTTPException):
+-                    # A partial error body cannot be relayed as a complete400.
++                    # A partial error body cannot be relayed as a complete response.
+                     # Release the slot and use the existing upstream-failure
+                     # policy before any response bytes reach the caller.
+                     resp.connection.close()
+@@ -1541,7 +1564,12 @@ class Gateway:
+                     activity.record("error", f"{profile.name} — could not reach upstream",
+                                     meta="error body disconnected, rotating to next eligible profile")
+                     continue
+-                repaired_req = retry_without_rejected_thinking(upstream_req, resp.status, signature_error)
++                repaired_req = None
++                if read_budget_error and _anthropic_budget_error(resp.status, error_body):
++                    observation = BudgetUnavailable()
++                elif read_signature_error:
++                    # Only a provider-confirmed signature rejection can rewrite signed history.
++                    repaired_req = retry_without_rejected_thinking(upstream_req, resp.status, error_body)
+                 if repaired_req is not None:
+                     thinking_repair_attempted = True
+                     try:
+@@ -1627,7 +1655,7 @@ class Gateway:
+                     self._warned_approaching.discard(profile.id)
+
+             if isinstance(observation, BudgetUnavailable):
+-                activity.record("error", f"{profile.name} — provider requires funding (HTTP 402)",
++                activity.record("error", f"{profile.name} — provider budget unavailable (HTTP {resp.status})",
+                                 meta="billing cooldown for one hour")
+                 if forced_profile_id is None:
+                     with self._lock:
+@@ -1928,7 +1956,8 @@ class Gateway:
+             raise
+
+         codex_headers = _filter_openai_headers(result.headers)
+-        observation = openai_observation.classify(result.status, codex_headers, now)
++        observation = openai_observation.classify(
++            result.status, codex_headers, now, siwc=profile.auth_mode == openai_bridge.SIWC_AUTH_MODE)
+         # Credits ride along on both 200s and 429s and never decide a state on
+         # their own, so they are recorded before the observation is folded in:
+         # the QuotaExhausted branch in router._apply reads credits_has to
+@@ -3132,7 +3161,9 @@ class Gateway:
+         re-sorts by priority. It moves no branch pin: a pinned branch keeps
+         its own account until that account stops serving it, unchanged.
+         """
+-        if not pool.settings.return_to_preferred:
++        current_profile = pool.get(snapshot.current_profile_id)
++        current_siwc = current_profile is not None and current_profile.auth_mode == openai_bridge.SIWC_AUTH_MODE
++        if not pool.settings.return_to_preferred and not current_siwc:
+             return snapshot
+         # "Take over" is an explicit, standing user choice — it outranks a
+         # preference the user set once, the same way it outranks rotation.
+@@ -3157,17 +3188,20 @@ class Gateway:
+         # to.
+         if current is not None and preferred.priority >= current.priority:
+             return snapshot
+-        current_profile = pool.get(current_id)
+         preferred_profile = pool.get(preferred.profile_id)
++        credits_return = current_siwc and preferred_profile is not None and preferred_profile.kind == "api"
++        if not pool.settings.return_to_preferred and not credits_return:
++            return snapshot
+         subscription_return = (current_profile is not None and current_profile.kind == "api"
+                                and preferred_profile is not None and preferred_profile.kind == "oauth")
+         idle_for = self._seconds_since_last_activity_locked()
+-        if not subscription_return and idle_for is not None and idle_for < self._RETURN_TO_PREFERRED_IDLE_SECONDS:
++        if not (subscription_return or credits_return) and idle_for is not None and idle_for < self._RETURN_TO_PREFERRED_IDLE_SECONDS:
+             return snapshot
+         self._current_profile_id = None
+         name = self._profile_name(pool, preferred.profile_id)
+         activity.record("rotation", f"returning to {name}",
+-                         meta=("subscription available again — routing new requests" if subscription_return
++                         meta=("preferred provider available again — routing new requests"
++                               if subscription_return or credits_return
+                                else "higher-priority account is available again and the pool is idle"))
+         return PoolSnapshot(profiles=snapshot.profiles, current_profile_id=None)
+
+diff --git a/claude_unlimited/openai_bridge.py b/claude_unlimited/openai_bridge.py
+index 9440ae6..c0dbc10 100644
+--- a/claude_unlimited/openai_bridge.py
++++ b/claude_unlimited/openai_bridge.py
+@@ -30,11 +30,13 @@ from . import openai_translate
+ from .upstream import _connect as upstream_connect
+ from .openai_translate import user_turn_index
+ from .config import Profile
++from .connectors import SIWC_AUTH_MODE
+ from .openai_models import fallback_models, map_model
+ from . import wire_formats
+
+ CHATGPT_BACKEND_URL = "https://chatgpt.com/backend-api/codex/responses"
+ API_KEY_BACKEND_URL = "https://api.openai.com/v1/responses"
++SIWC_TOOL_NAMESPACE = "claude_tools"
+
+ # Only the version component of the User-Agent string. Nothing here depends
+ # on the `codex` binary being installed, so drift from a locally installed
+@@ -464,6 +466,35 @@ def refresh_now(profile_id: str,
+     return new_cred
+
+
++def _siwc_request(payload: dict, access_token: str) -> tuple[dict, dict]:
++    """Apply the public ChatGPT plan API contract to an existing translation."""
++    tools = [tool for tool in payload.pop("tools", []) if tool["type"] == "function"]
++    tool_choice = payload["tool_choice"]
++    if isinstance(tool_choice, dict):
++        # A forced function must stay forced. The namespace contains only it.
++        tools = [tool for tool in tools if tool["name"] == tool_choice.get("name")]
++        if not tools:
++            raise OpenAIBridgeError("This forced tool is unavailable through ChatGPT plan usage")
++        payload["tool_choice"] = "required"
++        payload["parallel_tool_calls"] = False
++    if tools:
++        payload["tools"] = [{"type": "namespace", "name": SIWC_TOOL_NAMESPACE,
++                             "description": "Tools executed by Claude Code", "tools": tools}]
++    elif tool_choice == "required":
++        raise OpenAIBridgeError("No required tool is available through ChatGPT plan usage")
++    else:
++        payload["tool_choice"] = "none"
++    for item in payload["input"]:
++        if item["type"] == "function_call":
++            item["namespace"] = SIWC_TOOL_NAMESPACE
++    return payload, {
++        "Authorization": f"Bearer {access_token}",
++        "Content-Type": "application/json",
++        "Accept": "text/event-stream",
++        "User-Agent": "Claude Unlimited pool",
++    }
++
++
+ def run(profile: Profile, stored_credential: str, body: bytes,
+         timeout: float = DEFAULT_TIMEOUT_SECONDS, parity: Optional[dict] = None,
+         context: Optional[ConversationContext] = None,
+@@ -478,14 +509,22 @@ def run(profile: Profile, stored_credential: str, body: bytes,
+     only when there was no response to classify (DNS or connection failure);
+     a non-2xx status is returned normally for the caller's own Observation
+     classification, exactly as on the Anthropic path."""
+-    try:
+-        cred = openai_credential.decode(stored_credential)
+-    except (json.JSONDecodeError, KeyError) as exc:
+-        raise OpenAIBridgeError(f"Stored codex credential is malformed: {exc}") from exc
++    is_siwc = profile.auth_mode == SIWC_AUTH_MODE
++    is_subscription = not is_siwc and profile.auth_mode != "api_key"
++    if is_siwc:
++        from .siwc import AuthError, SecretService, SignIn
+
+-    is_subscription = profile.auth_mode != "api_key"
+-    if is_subscription:
+-        cred = _refresh_if_needed(profile, cred)
++        try:
++            access_token = SignIn(SecretService()).access_token()
++        except (AuthError, OSError):
++            raise OpenAIBridgeError("The ChatGPT plan connection is unavailable") from None
++    else:
++        try:
++            cred = openai_credential.decode(stored_credential)
++        except (json.JSONDecodeError, KeyError) as exc:
++            raise OpenAIBridgeError(f"Stored codex credential is malformed: {exc}") from exc
++        if is_subscription:
++            cred = _refresh_if_needed(profile, cred)
+
+     try:
+         anthropic_body = json.loads(body) if body else {}
+@@ -499,7 +538,9 @@ def run(profile: Profile, stored_credential: str, body: bytes,
+         parity=parity,
+     )
+     fmt = wire_formats.get(getattr(profile, "wire_format", None))
+-    if is_subscription:
++    if is_siwc:
++        url = API_KEY_BACKEND_URL
++    elif is_subscription:
+         url = CHATGPT_BACKEND_URL
+     else:
+         base = (profile.base_url or "https://api.openai.com/v1").rstrip("/")
+@@ -521,9 +562,10 @@ def run(profile: Profile, stored_credential: str, body: bytes,
+     # keyed by model name alone, so a substitution learned against the Codex
+     # backend would otherwise be applied to a same-named model on a completely
+     # different server.
+-    first_choice = _substitute_model(target.model) if fmt.uses_model_ladder else target.model
++    use_model_ladder = fmt.uses_model_ladder and not is_siwc
++    first_choice = _substitute_model(target.model) if use_model_ladder else target.model
+     candidates = [first_choice]
+-    if fmt.uses_model_ladder:
++    if use_model_ladder:
+         # Scoped to formats served by the Codex backend, whose lineup the
+         # ladder describes. A local server serves arbitrary model names, so
+         # substituting a Codex model for a rejected one would be nonsense.
+@@ -564,10 +606,14 @@ def run(profile: Profile, stored_credential: str, body: bytes,
+         attempt_target = replace(target, model=model, reasoning_effort=effort)
+         lookup = ((lambda anchors, m=model: codex_state.reasoning_for(profile.id, m, anchors))
+                   if replay_reasoning else None)
+-        payload = json.dumps(fmt.to_provider(
++        request_body = fmt.to_provider(
+             anthropic_body, attempt_target, reasoning_lookup=lookup,
+-            prompt_cache_key=ids.prompt_cache_key if ids else None)).encode("utf-8")
+-        headers = _build_headers(cred, is_subscription=is_subscription, ids=ids, turn_state=turn_token)
++            prompt_cache_key=ids.prompt_cache_key if ids else None)
++        if is_siwc:
++            request_body, headers = _siwc_request(request_body, access_token)
++        else:
++            headers = _build_headers(cred, is_subscription=is_subscription, ids=ids, turn_state=turn_token)
++        payload = json.dumps(request_body).encode("utf-8")
+         headers["Content-Length"] = str(len(payload))
+
+         try:
+@@ -579,7 +625,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
+             raise OpenAIBridgeError(f"Could not reach {parts.hostname}: {exc}") from exc
+
+         if resp.status < 400:
+-            _remember_substitution(target.model, model)
++            if not is_siwc:
++                _remember_substitution(target.model, model)
+             served_model = model
+             break
+
+@@ -622,7 +669,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
+             continue
+
+         def _error_chunks(raw: bytes = raw) -> Iterator[bytes]:
+-            message = raw.decode("utf-8", errors="replace")[:2000]
++            message = (f"The ChatGPT plan request failed (HTTP {status})." if is_siwc else
++                       raw.decode("utf-8", errors="replace")[:2000])
+             yield json.dumps({"type": "error", "error": {"type": "api_error", "message": message}}).encode("utf-8")
+
+         return OpenAIBridgeResult(status=status, headers=response_headers, body_chunks=_error_chunks())
+@@ -676,6 +724,9 @@ def run(profile: Profile, stored_credential: str, body: bytes,
+                     # frame would append content AFTER the end of the message
+                     # and the client cannot read that.
+                     if event is not None and not terminal_event_seen:
++                        if is_siwc and event.get("type") in {"error", "response.failed", "response.incomplete"}:
++                            yield from translator.abort("The ChatGPT plan response did not complete.")
++                            return
+                         if event.get("type") in {
+                             "response.completed",
+                             "response.failed",
+@@ -695,6 +746,8 @@ def run(profile: Profile, stored_credential: str, body: bytes,
+                               file=sys.stderr, flush=True)
+                         break
+                     raise incomplete
++            if is_siwc and not terminal_event_seen:
++                yield from translator.abort("The ChatGPT plan stream ended before its completion event.")
+         except Exception as exc:  # noqa: BLE001 - see abort() on why this cannot propagate
+             # The status line and headers left long ago, so there is no way to
+             # turn this into an HTTP error: the only thing the client can still
+diff --git a/claude_unlimited/openai_observation.py b/claude_unlimited/openai_observation.py
+index 1794ad6..ba7ea9a 100644
+--- a/claude_unlimited/openai_observation.py
++++ b/claude_unlimited/openai_observation.py
+@@ -127,11 +127,15 @@ def _parse_window(headers: dict[str, str], prefix: str, now: datetime) -> Option
+     return _Window(used_percent=used_percent or 0.0, resets_at=resets_at, label=label)
+
+
+-def classify(status_code: int, headers: dict[str, str], now: datetime) -> Observation:
++def classify(status_code: int, headers: dict[str, str], now: datetime, *, siwc=False) -> Observation:
+     """headers must already have lowercased keys and be restricted to
+     ALLOWED_HEADERS by the caller, matching observation.classify()'s
+     contract."""
+     if status_code == 401:
++        # Inference rejection is not an OAuth grant rejection. The next
++        # request may be able to renew this credential after the cooldown.
++        if siwc:
++            return ProviderUnavailable(retry_after_seconds=_parse_float(headers.get("retry-after")))
+         return AuthInvalid()
+
+     if status_code == 402:
+diff --git a/claude_unlimited/profiles.py b/claude_unlimited/profiles.py
+index cc9f717..14377fc 100644
+--- a/claude_unlimited/profiles.py
++++ b/claude_unlimited/profiles.py
+@@ -50,6 +50,8 @@ def _validate(name: str, kind: str, base_url: Optional[str], auth_mode: str, tag
+         raise ValidationError(f"Unknown Profile kind {kind!r}; must be one of {_VALID_KINDS}.")
+     if kind in ("api", "codex") and auth_mode not in _VALID_AUTH_MODES:
+         raise ValidationError(f"Unknown auth_mode {auth_mode!r}; must be one of {_VALID_AUTH_MODES}.")
++    if auth_mode == connectors.SIWC_AUTH_MODE and (kind != "codex" or base_url):
++        raise ValidationError("ChatGPT plan profiles use only the public OpenAI endpoint.")
+     if base_url:
+         _validate_base_url(base_url, kind)
+     if tag_color is not None and tag_color not in _TAG_COLORS:
+@@ -246,6 +248,8 @@ def create_profile(
+     credential_already_encoded: bool = False,
+ ) -> Profile:
+     _validate(name, kind, base_url, auth_mode, tag_color)
++    if auth_mode == connectors.SIWC_AUTH_MODE:
++        raise ValidationError("Stage a ChatGPT plan profile through the enrollment workflow.")
+     codex_reasoning_effort = upgrade_reasoning_effort(codex_reasoning_effort)
+     # Same reachable-from-HTTP surface as update_profile: POST /api/profiles
+     # hands this a decoded JSON body. `priority` is excluded because None is
+@@ -345,6 +349,26 @@ def create_profile(
+     return profile
+
+
++def stage_siwc_profile(model: str) -> Profile:
++    """Stage the private plan connection at the end of the pool, disabled."""
++    import re
++
++    if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", model):
++        raise ValidationError("Select a model from the authorized ChatGPT plan's catalog.")
++    with CONFIG_LOCK:
++        pool = load_pool()
++        current = next((p for p in pool.profiles if p.auth_mode == connectors.SIWC_AUTH_MODE), None)
++        priority = max((p.priority for p in pool.profiles if p is not current), default=0) + 1
++        profile = Profile(id=current.id if current else _new_id(), name="ChatGPT plan fallback",
++                          kind="codex", auth_mode=connectors.SIWC_AUTH_MODE, priority=priority,
++                          enabled=False, automatic=True, codex_model=model,
++                          credential_updated_at=datetime.now(timezone.utc).isoformat())
++        pool.profiles = [p for p in pool.profiles if p is not current] + [profile]
++        save_pool(pool)
++    activity.record("config", f"{profile.name} staged", meta="disabled until connection is verified")
++    return profile
++
++
+ def upsert_oauth_profile(*, name: str, account_uuid: str, credential: str, plan: Optional[str] = None,
+                           refresh_token: Optional[str] = None, expires_at: Optional[int] = None,
+                           claude_config_dir: Optional[str] = None) -> tuple[Profile, bool]:
+@@ -485,6 +509,10 @@ def update_profile(profile_id: str, **changes) -> Profile:
+             raise ProfileRepositoryError(f"No profile with id {profile_id!r}.")
+
+         updated = replace(existing, **changes)
++        if updated.auth_mode != existing.auth_mode and connectors.SIWC_AUTH_MODE in (
++            existing.auth_mode, updated.auth_mode,
++        ):
++            raise ValidationError("ChatGPT plan profiles cannot change authentication modes.")
+         _validate(updated.name, updated.kind, updated.base_url, updated.auth_mode, updated.tag_color)
+         released: list[Profile] = []
+         if updated.forced_for_subagents:
+diff --git a/claude_unlimited/usage_probe.py b/claude_unlimited/usage_probe.py
+index 7f24d10..1e1b52f 100644
+--- a/claude_unlimited/usage_probe.py
++++ b/claude_unlimited/usage_probe.py
+@@ -90,7 +90,7 @@ def provider_for(profile) -> Optional[str]:
+     without spending quota: API-key Profiles have no subscription windows."""
+     if profile.kind == "oauth":
+         return PROVIDER_ANTHROPIC
+-    if profile.kind == "codex" and profile.auth_mode != "api_key":
++    if profile.kind == "codex" and profile.auth_mode == "chatgpt_subscription":
+         return PROVIDER_OPENAI
+     return None
+
+diff --git a/tests/test_siwc_spike.py b/tests/test_siwc_spike.py
+new file mode 100644
+index 0000000..0532835
+--- /dev/null
++++ b/tests/test_siwc_spike.py
+@@ -0,0 +1,236 @@
++import json
++
++import pytest
++
++from claude_unlimited.config import Pool, Profile, save_pool
++from claude_unlimited.gateway import Gateway
++from test_gateway import fake_response
++from test_gateway_codex import pool_env
++from test_openai_bridge import FakeHTTPResponse, _install_fake_connections, _sse_body
++
++
++@pytest.mark.parametrize(("status", "error"), [
++    (402, {"type": "billing_error"}),
++    (400, {"type": "invalid_request_error", "message":
++           "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}),
++    (429, {"type": "rate_limit_error", "details": {"error_code": "enforced_spend_limit_reached"}}),
++    (400, {"type": "invalid_request_error", "message": "You have reached your specified API usage limits: stop"}),
++    (400, {"type": "invalid_request_error", "message": "You have reached your specified workspace API usage limits: stop"}),
++])
++def test_siwc_uses_public_responses_after_anthropic_credit_exhaustion(pool_env, monkeypatch, status, error):
++    api = Profile(id='a', name='Claude credits', kind='api', priority=1, automatic=True)
++    fallback = Profile(id='c', name='ChatGPT plan', kind='codex', auth_mode='siwc',
++                       priority=2, automatic=True, codex_model='gpt-6.1-sol')
++    save_pool(Pool(profiles=[api, fallback]))
++    tokens = {'a': 'fake-anthropic-api-key'}
++    monkeypatch.setattr('claude_unlimited.gateway.secret_store.get_token', tokens.__getitem__)
++    monkeypatch.setattr('claude_unlimited.siwc.SignIn.access_token', lambda _: 'fake-siwc-access-token')
++    completion_events = [
++        {'type': 'response.created', 'response': {'model': 'gpt-6.1-sol'}},
++        {'type': 'response.output_item.added', 'output_index': 0,
++         'item': {'type': 'message', 'id': 'm1', 'role': 'assistant', 'content': []}},
++        {'type': 'response.output_text.delta', 'output_index': 0, 'delta': 'Historical result received.'},
++        {'type': 'response.completed', 'response': {'usage': {'input_tokens': 10, 'output_tokens': 3}}},
++    ]
++    conns = _install_fake_connections(monkeypatch, [
++        FakeHTTPResponse(200, {'content-type': 'text/event-stream'}, _sse_body(completion_events)),
++    ])
++    attempts = []
++
++    def anthropic(request):
++        attempts.append(json.loads(request.body))
++        return fake_response(status, {'content-type': 'application/json'}, json.dumps({'error': error}).encode())
++
++    tool_name = 'mcp__fixture__read_status'
++    body = {
++        'model': 'claude-sonnet-4-6', 'max_tokens': 100, 'stream': True,
++        'system': [{'type': 'text', 'text': 'Read-only fixture; do not rerun finished work.'}],
++        'tools': [{'name': tool_name, 'input_schema': {'type': 'object'}}],
++        'messages': [
++            {'role': 'user', 'content': 'Read current status.'},
++            {'role': 'assistant', 'content': [
++                {'type': 'tool_use', 'id': 'toolu_orig', 'name': tool_name, 'input': {}},
++            ]},
++            {'role': 'user', 'content': [
++                {'type': 'tool_result', 'tool_use_id': 'toolu_orig', 'content': 'COMPLETED_ONCE'},
++            ]},
++        ],
++    }
++    gateway = Gateway(transport=anthropic)
++    result = gateway.handle('POST', '/v1/messages', {}, json.dumps(body).encode())
++    assert result.status == 200 and result.profile_id == 'c'
++    assert len(attempts) == len(conns) == 1
++    conn = conns[0]
++    req = conn.requests[0]
++    assert conn.host == 'api.openai.com' and req['path'] == '/v1/responses'
++    assert req['headers']['Authorization'] == 'Bearer fake-siwc-access-token'
++    assert not any(key.lower() in {'originator', 'chatgpt-account-id', 'session-id'} for key in req['headers'])
++    payload = json.loads(req['body'])
++    assert payload['store'] is False and payload['stream'] is True
++    assert payload['model'] == 'gpt-6.1-sol'
++    assert 'previous_response_id' not in payload and 'max_output_tokens' not in payload
++    assert payload['tools'][0]['type'] == 'namespace'
++    assert payload['tools'][0]['tools'][0]['name'] == tool_name
++    call, output = payload['input'][-2:]
++    assert call['call_id'] == output['call_id'] == 'toolu_orig'
++    assert call['namespace'] == payload['tools'][0]['name']
++    assert output['output'] == 'COMPLETED_ONCE'
++    stream = b''.join(result.body_chunks)
++    assert b'Historical result received.' in stream
++    assert b'event: message_stop' in stream
++
++
++def test_siwc_does_not_schedule_a_native_codex_usage_probe():
++    from claude_unlimited.usage_probe import provider_for
++
++    profile = Profile(id='c', name='ChatGPT plan', kind='codex', auth_mode='siwc')
++    assert provider_for(profile) is None
++
++
++def test_siwc_preserves_tool_call_id_for_the_following_turn(pool_env, monkeypatch):
++    tool_name = 'mcp__fixture__read_status'
++    call_id = 'call_siwc_fixture'
++    profile = Profile(id='c', name='ChatGPT plan', kind='codex', auth_mode='siwc',
++                      automatic=True, codex_model='gpt-6.1-sol')
++    save_pool(Pool(profiles=[profile]))
++    monkeypatch.setattr('claude_unlimited.siwc.SignIn.access_token', lambda _: 'fake-token')
++    tool_item = {'type': 'function_call', 'call_id': call_id, 'name': tool_name,
++                 'namespace': 'claude_tools', 'arguments': '{}', 'id': 'fc_fake'}
++    tool_events = [
++        {'type': 'response.created', 'response': {'model': 'gpt-6.1-sol'}},
++        {'type': 'response.output_item.added', 'output_index': 0, 'item': tool_item},
++        {'type': 'response.output_item.done', 'output_index': 0, 'item': tool_item},
++        {'type': 'response.completed', 'response': {'usage': {}}},
++    ]
++    conns = _install_fake_connections(monkeypatch, [
++        FakeHTTPResponse(200, {}, _sse_body(tool_events)),
++        FakeHTTPResponse(200, {}, _sse_body([{'type': 'response.completed', 'response': {'usage': {}}}])),
++    ])
++    body = {'model': 'claude-sonnet-4-6', 'stream': True,
++            'messages': [{'role': 'user', 'content': 'Read status.'}],
++            'tools': [{'name': tool_name, 'input_schema': {'type': 'object'}}]}
++    gateway = Gateway()
++    first = gateway.handle('POST', '/v1/messages', {}, json.dumps(body).encode())
++    events = [json.loads(line[6:]) for line in b''.join(first.body_chunks).splitlines()
++              if line.startswith(b'data: ')]
++    tool = next(event['content_block'] for event in events if event['type'] == 'content_block_start')
++    assert tool == {'type': 'tool_use', 'id': call_id, 'name': tool_name, 'input': {}}
++    assert events[-2]['delta']['stop_reason'] == 'tool_use'
++
++    executed = []
++
++    def fixture_read(name):
++        executed.append(name)
++        return 'OK_FROM_LOCAL_TOOL'
++
++    body['messages'].extend([
++        {'role': 'assistant', 'content': [tool]},
++        {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': tool['id'],
++                                      'content': fixture_read(tool['name'])}]},
++    ])
++    second = gateway.handle('POST', '/v1/messages', {}, json.dumps(body).encode())
++    assert b'message_stop' in b''.join(second.body_chunks)
++    request = json.loads(conns[1].requests[0]['body'])
++    call, output = request['input'][-2:]
++    assert call['namespace'] == 'claude_tools' and call['call_id'] == output['call_id'] == call_id
++    assert output['output'] == 'OK_FROM_LOCAL_TOOL'
++    assert executed == [tool_name]
++
++
++def test_staged_siwc_profile_can_be_updated_without_a_profile_credential(pool_env, monkeypatch):
++    from claude_unlimited import daemon, profiles
++
++    api = Profile(id='a', name='Claude credits', kind='api', priority=1, automatic=True)
++    save_pool(Pool(profiles=[api]))
++    monkeypatch.setattr('claude_unlimited.profiles.secret_store.set_token',
++                        lambda *_: pytest.fail('SIWC uses its own keyring entry'))
++    staged = profiles.stage_siwc_profile('gpt-6.1-sol')
++    assert not staged.enabled and staged.priority == 2 and staged.automatic
++    assert profiles.stage_siwc_profile('gpt-6.1-sol').id == staged.id
++    enabled = profiles.update_profile(staged.id, enabled=True)
++    assert enabled.enabled and not daemon._should_prime_after_update(staged, enabled)
++    with pytest.raises(profiles.ValidationError):
++        profiles.update_profile(staged.id, auth_mode='chatgpt_subscription')
++
++
++def test_dashboard_connection_test_uses_siwc_store(pool_env, monkeypatch):
++    from claude_unlimited import connection_test, profiles
++
++    staged = profiles.stage_siwc_profile('gpt-6.1-sol')
++    monkeypatch.setattr('claude_unlimited.siwc.SignIn.access_token', lambda _: 'fake-token')
++    conns = _install_fake_connections(monkeypatch, [
++        FakeHTTPResponse(200, {}, _sse_body([
++            {'type': 'response.created', 'response': {'model': 'gpt-6.1-sol'}},
++            {'type': 'response.completed', 'response': {'usage': {}}},
++        ])),
++    ])
++    result = connection_test.test_connection(staged.id)
++    assert result['ok']
++    assert conns[0].host == 'api.openai.com'
++
++
++def test_siwc_hands_back_immediately_when_claude_api_recovers(pool_env):
++    from datetime import datetime, timezone
++    from claude_unlimited.router import PoolSnapshot, ProfileRuntime
++
++    api = Profile(id='a', name='Claude credits', kind='api', priority=1, automatic=True)
++    fallback = Profile(id='c', name='ChatGPT plan', kind='codex', auth_mode='siwc',
++                       priority=2, automatic=True, codex_model='gpt-6.1-sol')
++    pool = Pool(profiles=[api, fallback])
++    save_pool(pool)
++    gateway = Gateway()
++    snapshot = PoolSnapshot(profiles=[ProfileRuntime('a', priority=1, switch_threshold=98, automatic=True),
++                                      ProfileRuntime('c', priority=2, switch_threshold=98, automatic=True)],
++                            current_profile_id='c')
++    gateway._current_profile_id = 'c'
++    gateway._seconds_since_last_activity_locked = lambda: 0
++    restored = gateway._maybe_return_to_preferred(pool, snapshot, datetime.now(timezone.utc))
++    assert restored.current_profile_id is None
++
++
++@pytest.mark.parametrize(("status", "error"), [
++    (400, {"type": "invalid_request_error", "message": "messages.1.content required"}),
++    (429, {"type": "rate_limit_error", "message": "Per-minute request limit reached"}),
++])
++def test_unrelated_anthropic_errors_do_not_start_codex_fallback(pool_env, monkeypatch, status, error):
++    api = Profile(id='a', name='Claude credits', kind='api', automatic=True)
++    fallback = Profile(id='c', name='ChatGPT plan', kind='codex', auth_mode='siwc',
++                       priority=2, automatic=True, codex_model='gpt-6.1-sol')
++    save_pool(Pool(profiles=[api, fallback]))
++    monkeypatch.setattr('claude_unlimited.siwc.SignIn.access_token',
++                        lambda _: pytest.fail('Unrelated errors must not take the SIWC route'))
++    payload = json.dumps({'error': error}).encode()
++    gateway = Gateway(transport=lambda _: fake_response(status, {'retry-after': '30'}, payload))
++    request = json.dumps({'model': 'claude-sonnet-4-6', 'messages': [{'role': 'user', 'content': 'fixture'}]}).encode()
++    response = gateway.handle('POST', '/v1/messages', {}, request)
++    assert response.status == status
++    assert b''.join(response.body_chunks) == payload
++
++
++@pytest.mark.parametrize('terminal', [None, 'response.failed', 'response.incomplete', 'error'])
++def test_siwc_does_not_acknowledge_an_unfinished_openai_response(pool_env, monkeypatch, terminal):
++    from claude_unlimited import connection_test, profiles
++
++    staged = profiles.stage_siwc_profile('gpt-6.1-sol')
++    monkeypatch.setattr('claude_unlimited.siwc.SignIn.access_token', lambda _: 'fake-token')
++    events = [{'type': 'response.created', 'response': {'model': 'gpt-6.1-sol'}}]
++    if terminal:
++        events.append({'type': terminal, 'response': {'usage': {}}})
++    _install_fake_connections(monkeypatch, [FakeHTTPResponse(200, {}, _sse_body(events))])
++    result = connection_test.test_connection(staged.id)
++    assert not result['ok'] and result['status'] == 502
++
++
++def test_siwc_unauthorized_response_is_recoverable_and_hides_provider_body(pool_env, monkeypatch):
++    from datetime import datetime, timezone
++
++    from claude_unlimited import connection_test, openai_observation, profiles
++    from claude_unlimited.observation import ProviderUnavailable
++
++    staged = profiles.stage_siwc_profile('gpt-6.1-sol')
++    monkeypatch.setattr('claude_unlimited.siwc.SignIn.access_token', lambda _: 'fake-token')
++    _install_fake_connections(monkeypatch, [FakeHTTPResponse(401, {}, b'{"error":"echoed fixture prompt"}')])
++    result = connection_test.test_connection(staged.id)
++    assert result['status'] == 401 and 'echoed fixture prompt' not in result['message']
++
++    assert isinstance(openai_observation.classify(401, {}, datetime.now(timezone.utc), siwc=True), ProviderUnavailable)

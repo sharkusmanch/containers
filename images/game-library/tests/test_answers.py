@@ -74,9 +74,9 @@ def test_ta_owned_and_microsoft_paid_are_one_game_with_two_copies(conn, load):
     assert (a.verdict, a.in_library, a.in_wishlist, a.wishlisted, a.related) == ("owned", True, False, (), ())
     assert a.owned == (  # ordered by source
         CopyView(("xbox-series",), "licensed", "microsoft-store", "digital", "owned", None, "paid", "xbox-microsoft",
-                 "2017-03-02", None, "xbox-microsoft/P1#digital", None),
+                 "2017-03-02", None, "xbox-microsoft/P1#digital", None, "Assassin's Creed IV Black Flag"),
         CopyView(("xbox-one",), "observed", "microsoft-store", "digital", "owned", "Owned", None, "xbox-ta",
-                 None, None, "xbox-ta/1#digital", None))
+                 None, None, "xbox-ta/1#digital", None, "Assassin’s Creed® IV: Black Flag"))
 
 
 def test_game_pass_only_is_subscription_and_not_in_library(conn, load):

@@ -9,7 +9,7 @@ when a source the caller requires is not ready. The same image also carries the 
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.6.0
+- **Version**: v0.7.0
 
 ## Usage
 
@@ -18,14 +18,14 @@ when a source the caller requires is not ready. The same image also carries the 
 docker run --rm -p 8080:8080 -v ./data:/data \
   -e GAMELIB_READ_TOKENS=... -e GAMELIB_ADMIN_TOKENS=... \
   -e GAMELIB_INGEST_TOKENS='xbox-microsoft=...,steam-wishlist+xbox-wishlist=...,steam=...' \
-  ghcr.io/sharkusmanch/containers/game-library:v0.6.0
+  ghcr.io/sharkusmanch/containers/game-library:v0.7.0
 
 # Feed collector, once
 docker run --rm --entrypoint python \
   -e GAMELIB_FEEDS_BASE=https://feeds.example.com \
   -e GAMELIB_API_URL=http://game-library:8080 \
   -e GAMELIB_COLLECT_TOKEN=... \
-  ghcr.io/sharkusmanch/containers/game-library:v0.6.0 -m gamelib.collect
+  ghcr.io/sharkusmanch/containers/game-library:v0.7.0 -m gamelib.collect
 ```
 
 The entrypoint is `python -m gamelib`. The image runs as UID/GID 10000 and works with a read-only
@@ -43,7 +43,7 @@ is a static asset. Keep the existing machine API on its bearer-authenticated ser
 
 Opening the library hostname takes browsers to `/ui/`. The page reads game search results, individual game details and source states through
 three same-origin GET routes. The process adds the library credential when it calls the internal
-API. A direct `GET /healthz` on port 8081 checks the browser process.
+API. A direct `GET /healthz` on port 8081 checks the browser process. Platform badges use bundled [Simple Icons 11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0) artwork.
 
 ## Environment Variables
 
@@ -121,7 +121,7 @@ a required setting was missing. A reported upstream failure still makes the sour
 | `POST /v1/aliases` | admin | Attach a title spelling to a resolved game or pinned local identity |
 | `GET /v1/match?title=&require=&kind=` | read | Is this title mine? See **Matching** |
 | `POST /v1/match` | read | `{"titles": [...], "aliases": {"<title>": [...]}, "require": [...], "kind": [...]}`: up to 50 titles and 50 extra spellings (each spelling takes ~0.1-0.2 s against ~2k held games: split longer lists into several requests); `{"generated_at", "results": [...]}` in the order given |
-| `GET /v1/games?q=&list=&status=&platform=&format=&kind=&limit=&offset=` | read | Games an active entry attaches to, by name: `{"total", "limit", "offset", "games": [{"id", "igdb_id", "name", "verdict", "in_library", "in_wishlist", "platforms", "observed_platforms"}]}` |
+| `GET /v1/games?q=&list=&status=&platform=&format=&kind=&limit=&offset=` | read | Games an active entry attaches to, by name: `{"total", "limit", "offset", "games": [{"id", "igdb_id", "name", "verdict", "in_library", "in_wishlist", "platforms", "observed_platforms", "wishlist_sources"}]}` |
 | `GET /v1/games/{id}` | read | One game: `game` (`id`, `igdb_id`, `name`, `game_type`, `release_year`), `verdict`, `in_library`, `in_wishlist`, `in_library_or_wishlist`, `owned`, `wishlisted`, `related`, `aliases`, `relations`; 404 for an unknown id, a stub or a provisional game no entry holds |
 | `GET /v1/review?source=&limit=&offset=` | read | The review list: `{"total", "limit", "offset", "entries": [{"source", "key", "title", "state", "method", "confidence", "rule", "candidates"}]}`; each candidate is `{"game_id", "name", "confidence", "rule", "igdb_id", "game_type", "release_year"}` (a candidate that became a stub is left out) |
 | `POST /v1/review/{id}/{key}` | admin | Settle one entry; see **Review** |
@@ -190,7 +190,13 @@ each); `limit` 1-500 (default 50), `offset` from 0. Every parameter is checked a
 
 Each game lists platforms for copies with its displayed verdict. `platforms` contains licensed
 platforms. `observed_platforms` contains platforms seen in play records without a corresponding
-platform license in those copies. Wishlist-only games return two empty arrays.
+platform license in those copies. Wishlist-only games return two empty platform arrays.
+`wishlist_sources` lists the distinct enabled wishlist feeds for that game, including membership
+through a wishlisted bundle, regardless of the displayed verdict.
+
+Each copy in the game detail includes its effective `source_title`, preserving any edition wording
+recorded by that source or its title override. A copy inherited from a bundle keeps the bundle's
+product title and `via_bundle` ID. An untitled source entry leaves `source_title` empty.
 
 ## Review
 

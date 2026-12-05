@@ -88,6 +88,8 @@ from gamelib.ui import ASSETS, create_app
 create_app("http://game-library:8080", "test-read")
 for filename in ("index.html", "favicon.svg", "app.js", "styles.css"):
     assert (ASSETS / filename).stat().st_size > 0, filename
+for brand in ("xbox", "windows", "steam", "playstation", "nintendoswitch"):
+    assert (ASSETS / "icons" / f"{brand}.svg").is_file(), brand
 '
 
 echo "smoke test passed"

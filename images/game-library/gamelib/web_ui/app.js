@@ -8,7 +8,7 @@ const names = new Map(Object.entries({
   no_longer_have: "No longer held", none: "No copy recorded", ok: "Ready", ready: "Ready",
   "xbox-microsoft": "Microsoft Store", "xbox-ta": "TrueAchievements seed", manual: "Manual entries",
   steam: "Steam", "steam-wishlist": "Steam wishlist", "xbox-wishlist": "Xbox wishlist",
-  "xbox-series": "Xbox Series X|S", "xbox-one": "Xbox One", "xbox-360": "Xbox 360", windows: "Windows",
+  xbox: "Xbox", "xbox-series": "Xbox Series X|S", "xbox-one": "Xbox One", "xbox-360": "Xbox 360", windows: "Windows",
   ps5: "PlayStation 5", ps4: "PlayStation 4", ps3: "PlayStation 3", switch: "Nintendo Switch",
   "switch-2": "Nintendo Switch 2", "microsoft-store": "Microsoft Store", "playstation-store": "PlayStation Store",
   "nintendo-eshop": "Nintendo eShop", disc: "Disc", digital: "Digital", cartridge: "Cartridge",
@@ -60,6 +60,26 @@ function change(params, changes) {
 function badge(value) {
   const known = ["owned", "subscription", "wishlisted", "ready"].includes(value);
   return el("span", "tag" + (known ? " " + value : ""), label(value));
+}
+
+const platformBrands = new Map(Object.entries({
+  xbox: "xbox", "xbox-series": "xbox", "xbox-one": "xbox", "xbox-360": "xbox",
+  windows: "windows", ps5: "playstation", ps4: "playstation", ps3: "playstation",
+  switch: "nintendo", "switch-2": "nintendo", "xbox-wishlist": "xbox", "steam-wishlist": "steam"
+}));
+
+function platformBadge(value) {
+  const brand = platformBrands.get(value);
+  const chip = el("span", "platform-badge", label(value.replace(/-wishlist$/, "")));
+  if (brand) chip.classList.add("brand-" + brand);
+  return chip;
+}
+
+function platformGroup(values, prefix = "") {
+  const group = el("span", "platform-group");
+  if (prefix) group.append(el("span", "platform-caption", prefix));
+  for (const value of values) group.append(platformBadge(value));
+  return group;
 }
 
 function tags(row) {
@@ -226,7 +246,8 @@ async function showCatalog(params, signal) {
     }
     const grid = el("div", "grid");
     const header = el("div", "table-head");
-    header.append(el("span", "", "Title"), el("span", "", "Access"));
+    const wishlistView = list === "wishlist";
+    header.append(el("span", "", "Title"), el("span", "", wishlistView ? "Store" : "Access"));
     grid.append(header);
     for (const game of result.games) {
       const row = link("", change(params, {game: game.id}), "game-row");
@@ -234,12 +255,21 @@ async function showCatalog(params, signal) {
       arrow.setAttribute("aria-hidden", "true");
       const title = el("span", "game-title");
       title.append(el("span", "game-name", game.name));
-      const platforms = (game.platforms || []).map(label);
-      if (game.observed_platforms?.length) {
-        platforms.push("Observed on " + game.observed_platforms.map(label).join(", "));
+      const platforms = el("span", "game-platforms");
+      if (game.platforms?.length) platforms.append(platformGroup(game.platforms));
+      if (game.observed_platforms?.length) platforms.append(platformGroup(game.observed_platforms, "Observed on"));
+      if (wishlistView && game.verdict !== "wishlisted") platforms.prepend(badge(game.verdict));
+      if (!wishlistView && game.wishlist_sources?.length) {
+        platforms.append(platformGroup(game.wishlist_sources, "Wishlisted on"));
       }
-      if (platforms.length) title.append(el("span", "game-platforms", platforms.join(" · ")));
-      row.append(title, tags(game), arrow);
+      if (platforms.childElementCount) title.append(platforms);
+      let summary;
+      if (wishlistView) {
+        summary = game.wishlist_sources?.length ? platformGroup(game.wishlist_sources) : el("span", "meta", "Store unknown");
+      } else {
+        summary = tags(game);
+      }
+      row.append(title, summary, arrow);
       grid.append(row);
     }
     results.append(grid);
@@ -264,12 +294,20 @@ function detailSection(title, items) {
 function copyRecord(copy, params) {
   const record = el("div", "record");
   const head = el("div", "record-head");
-  const platforms = copy.platforms.map(label).join(" / ") || "Platform unspecified";
-  head.append(el("h3", "", platforms), badge(copy.status));
+  head.append(el("h3", "", copy.source_title || "Copy title unavailable"), badge(copy.status));
   record.append(head);
-  const meta = [label(copy.format), label(copy.source)];
-  if (copy.storefront && label(copy.storefront) !== label(copy.source)) meta.push(label(copy.storefront));
-  record.append(el("p", "meta", meta.filter(Boolean).join(" · ")));
+  if (copy.platforms.length) {
+    const basis = copy.platform_basis === "observed" ? "Observed on" : "";
+    record.append(platformGroup(copy.platforms, basis));
+  } else {
+    record.append(el("p", "meta", "Platform unspecified"));
+  }
+  const meta = [label(copy.format)];
+  if (copy.storefront && copy.storefront !== "unknown" && label(copy.storefront) !== label(copy.source)) {
+    meta.push(label(copy.storefront));
+  }
+  meta.push("Source: " + label(copy.source));
+  record.append(el("p", "meta", meta.join(" · ")));
   const context = [];
   if (copy.status_detail && copy.status_detail.toLowerCase() !== label(copy.status).toLowerCase()) context.push(copy.status_detail);
   if (copy.acquired_at) context.push("Acquired " + date(copy.acquired_at));
@@ -303,7 +341,7 @@ async function showDetail(params, signal) {
     if (detail.wishlisted.length) {
       const wishes = detail.wishlisted.map(wish => {
         const item = el("div", "record");
-        item.append(el("h3", "", wish.title), el("p", "meta", label(wish.source)));
+        item.append(el("h3", "", wish.title), platformGroup([wish.source]));
         if (wish.via_bundle) item.append(link("Wishlisted through a bundle", change(params, {game: wish.via_bundle}), "meta"));
         return item;
       });

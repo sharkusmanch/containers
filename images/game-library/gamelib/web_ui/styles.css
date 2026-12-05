@@ -31,6 +31,8 @@ button { border: 0; background: none; }
 .bar nav a[aria-current="page"]::after { position: absolute; bottom: 0; left: 0; right: 0; height: 3px; background: #d1e6a3; content: ""; }
 .top :focus-visible { outline-color: #d1e6a3; outline-offset: -2px; }
 main { padding-block: 30px 68px; }
+/* Navigation moves focus here so Tab continues in the new view. */
+main:focus { outline: none; }
 h1, h2, h3, p { margin: 0; }
 h1, h2, h3 { font-family: var(--display); }
 h1 { font-size: clamp(2.8rem, 6.3vw, 5rem); line-height: .98; letter-spacing: -.072em; font-weight: 700; text-wrap: balance; }
@@ -69,7 +71,29 @@ h3 { font-size: 1.13rem; line-height: 1.25; letter-spacing: -.028em; }
 .game-row:hover, .game-row:focus-visible { background: #f0f4e9; }
 .game-row:focus-visible { outline-offset: -3px; }
 .game-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 14px; min-width: 0; }
-.game-platforms { font-size: .81rem; color: var(--muted); overflow-wrap: anywhere; }
+.game-platforms, .platform-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.game-platforms { gap: 4px 8px; }
+.platform-caption { color: var(--muted); font-size: .76rem; }
+.platform-badge {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow-wrap: anywhere;
+  background: var(--platform-bg, #eff0eb); color: var(--platform-ink, #46524b);
+  padding: 3px 7px; border-radius: 5px; font-size: .73rem; font-weight: 620; line-height: 1.35;
+}
+.platform-badge[class*="brand-"]::before {
+  content: ""; flex: 0 0 13px; width: 13px; height: 13px; background-color: currentColor;
+  -webkit-mask: var(--platform-icon) center / contain no-repeat;
+  mask: var(--platform-icon) center / contain no-repeat;
+}
+.brand-xbox { --platform-icon: url("./icons/xbox.svg"); --platform-ink: #276039; --platform-bg: #e7f2e8; }
+.brand-windows { --platform-icon: url("./icons/windows.svg"); --platform-ink: #145880; --platform-bg: #e5f3fa; }
+.brand-steam { --platform-icon: url("./icons/steam.svg"); --platform-ink: #233e53; --platform-bg: #e7edf3; }
+.brand-playstation { --platform-icon: url("./icons/playstation.svg"); --platform-ink: #263e92; --platform-bg: #eaedfc; }
+.brand-nintendo { --platform-icon: url("./icons/nintendoswitch.svg"); --platform-ink: #962f36; --platform-bg: #fbeaec; }
+.record > .platform-group { margin-top: 8px; }
+.record-head h3 { overflow-wrap: anywhere; min-width: 0; }
+@media (forced-colors: active) {
+  .platform-badge { border: 1px solid CanvasText; }
+}
 .game-name { font-size: .97rem; font-weight: 625; overflow-wrap: anywhere; }
 .chevron { display: inline-block; width: 7px; height: 7px; border-top: 1.5px solid #758071; border-right: 1.5px solid #758071; transform: rotate(45deg); }
 .tags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
@@ -118,7 +142,7 @@ h3 { font-size: 1.13rem; line-height: 1.25; letter-spacing: -.028em; }
   .filter { min-width: 0; padding-inline: 7px 4px; }
   .filter select { font-size: .82rem; }
   .game-title { display: grid; gap: 2px; }
-  .game-platforms { font-size: .77rem; }
+
   .table-head, .game-row { padding-inline: 12px; gap: 8px; grid-template-columns: minmax(0, 1fr) 100px 7px; }
   .game-name { font-size: .9rem; }
   .game-row { min-height: 55px; }
