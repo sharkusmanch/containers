@@ -22,6 +22,21 @@ The daemon listens on `127.0.0.1:4317`. In Kubernetes, port-forward the pod for 
 
 Run `python3 /app/gateway.py` as the command in a second container in the same pod. Keep the keyring password and state mounts on the daemon container. Expose the gateway's authenticated TLS listener through the Service.
 
+## ChatGPT plan fallback
+
+The optional ChatGPT profile sends translated requests to the public Responses API. The
+pool container needs access to `auth.openai.com` and `api.openai.com`. For enrollment, forward
+TCP 1455 to the pool pod on the computer where you open the browser. Run
+`python3 -m claude_unlimited.siwc enroll` in the pool container and open its one-time URL.
+The pool saves the connection in its private Secret Service keyring and refreshes it there.
+
+After enrollment, use an account-verified model slug with
+`claude_unlimited.profiles.stage_siwc_profile(model)` to create the disabled fallback profile.
+Test it with a synthetic request before enabling it. Anthropic API credit and spend-limit
+rejections can rotate to the enabled fallback at a request boundary. Anthropic can continue
+accepting requests if the linked organization has other billing sources, so confirm the
+organization's credit policy before relying on the fallback to stop paid usage.
+
 ## Volumes
 
 | Path | Description |
@@ -38,4 +53,4 @@ A wrong password prevents the daemon from starting. Restore the unlock file to t
 
 - Run under container supervision as UID/GID 10000 with a private D-Bus session and GNOME Keyring.
 - Disable periodic self-update and automatic metered API-key priming, and omit the dashboard CSRF token from daemon stdout. Preserve the beta query through the Anthropic inference routes.
-- Ship a separate inference-only gateway. The pilot uses API keys and the image omits Claude and Codex enrollment CLIs.
+- Ship a separate inference-only gateway and the optional Sign in with ChatGPT enrollment module.

@@ -10,15 +10,20 @@ ARG CLAUDE_UNLIMITED_COMMIT
 RUN apk add --no-cache git
 
 WORKDIR /build
-COPY container.patch /tmp/container.patch
+COPY container.patch openai-plan.patch siwc.py test_siwc.py /tmp/
 RUN git init \
     && git remote add origin https://github.com/DevDock-AI/claude-unlimited.git \
     && git fetch --depth=1 origin "${CLAUDE_UNLIMITED_COMMIT}" \
     && git checkout --detach FETCH_HEAD \
-    && git apply /tmp/container.patch
+    && git apply /tmp/container.patch /tmp/openai-plan.patch \
+    && cp /tmp/siwc.py claude_unlimited/siwc.py \
+    && cp /tmp/test_siwc.py tests/test_siwc_auth.py
 
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python3 -m pip install --only-binary=:all: --prefix=/deps .
+    python3 -m pip install --only-binary=:all: --prefix=/deps . \
+    && python3 -m venv /tmp/pool-tests \
+    && /tmp/pool-tests/bin/python -m pip install --only-binary=:all: '.[dev]' \
+    && /tmp/pool-tests/bin/python -m pytest -q tests/test_siwc_auth.py tests/test_siwc_spike.py
 
 FROM base AS runtime
 ARG BUILD_DATE
