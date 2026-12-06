@@ -9,7 +9,7 @@ ARG WSYNC_COMMIT=ffe70b3afdc5b8464824a90e5c8c9bbe2d8f478c
 ARG PYTHON_VERSION=3.15
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Builder stage
