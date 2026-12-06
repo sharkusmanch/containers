@@ -1,4 +1,4 @@
-import { MCP_SECRET_ENV } from "./mcp-config.js";
+import { MCP_SECRET_ENV, PUBLIC_WEB_SEARCH_TOOL } from "./mcp-config.js";
 
 /**
  * The built-in tools the agent gets, and no others: never Agent/Task (sub-agents get their own
@@ -30,6 +30,16 @@ export interface ClaudeRun {
 
 /** The `claude` arguments for one question. The prompt comes last, after `--`. */
 export function claudeArgs(run: ClaudeRun): string[] {
+  const localSearch = run.allowedTools.includes(PUBLIC_WEB_SEARCH_TOOL);
+  const tools = localSearch ? BUILTIN_TOOLS.filter((tool) => tool !== "WebSearch") : BUILTIN_TOOLS;
+  const instructions = localSearch
+    ? [
+        run.appendSystemPrompt,
+        `Use ${PUBLIC_WEB_SEARCH_TOOL} wherever the guide says WebSearch. Send only brief public search terms, such as game or item names. Keep player identifiers, saved progress, guide text and conversation history private. Use the returned sources as evidence.`,
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+    : run.appendSystemPrompt;
   return [
     "-p",
     "--output-format",
@@ -42,16 +52,16 @@ export function claudeArgs(run: ClaudeRun): string[] {
     run.mcpConfigPath,
     "--strict-mcp-config",
     "--tools",
-    BUILTIN_TOOLS.join(","),
+    tools.join(","),
     "--allowedTools",
-    [...BUILTIN_TOOLS, ...run.allowedTools].join(","),
+    [...tools, ...run.allowedTools].join(","),
     "--permission-mode",
     "dontAsk",
     "--no-session-persistence",
     "--setting-sources",
     "user,project",
     ...run.skillsDirs.flatMap((dir) => ["--plugin-dir", dir]),
-    ...(run.appendSystemPrompt === null ? [] : ["--append-system-prompt", run.appendSystemPrompt]),
+    ...(instructions === null ? [] : ["--append-system-prompt", instructions]),
     // The option lists above are variadic: `--` keeps the prompt from being read as one of them,
     // or as an option when it starts with a dash.
     "--",
@@ -124,6 +134,7 @@ const CONTROLLED_ENV = new Set<string>([
   ...SHARED_ENV,
   "CLAUDE_CODE_OAUTH_TOKEN",
   "REDLIB_URL",
+  "AGENT_WEB_SEARCH_URL",
   ...SET,
 ]);
 

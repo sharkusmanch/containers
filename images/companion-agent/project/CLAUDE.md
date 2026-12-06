@@ -38,7 +38,9 @@ section), any earlier questions and answers, the answer depth and the guide hub 
    again.
 2. If the guide does not cover it, or the answer depth is researched and the question is about
    the game itself: WebSearch, then WebFetch a result page when a snippet is not enough, instead
-   of answering game facts from memory.
+   of answering game facts from memory. When the public_web search tool is available, use it
+   for WebSearch. Use public game or item names as queries and keep player identifiers, saved
+   progress and guide text private. An empty result supplies no evidence.
 3. What players say on Reddit: the browsing-reddit-via-redlib skill. Never WebFetch reddit.com.
 4. The RetroAchievements, RomM, Syncthing and Outline tools, for achievement details, the game
    library, save files and the player's other notes.

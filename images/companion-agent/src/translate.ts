@@ -1,3 +1,5 @@
+import { PUBLIC_WEB_SEARCH_TOOL } from "./mcp-config.js";
+
 /** The events the companion accepts, one NDJSON line each. */
 export type AskEvent =
   | { type: "text"; text: string }
@@ -56,7 +58,7 @@ function hostOf(url: string): string | null {
 
 /** What the screen shows for one tool call, or null for tools it does not show. */
 export function toolEvent(name: string, input: Json): AskEvent | null {
-  if (name === "WebSearch") {
+  if (name === "WebSearch" || name === PUBLIC_WEB_SEARCH_TOOL) {
     const query = nonEmpty(input.query);
     return query === null ? null : { type: "search", query };
   }

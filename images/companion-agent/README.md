@@ -14,7 +14,7 @@ the image at a pinned version.
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.5.0
+- **Version**: v0.5.1
 
 ## Usage
 
@@ -27,7 +27,7 @@ docker run --rm -p 8080:8080 \
   -v /path/to/vibepollo-plugin:/agent/skills/vibepollo:ro \
   -e AGENT_SKILLS_DIRS=/agent/skills/redlib,/agent/skills/vibepollo \
   -e AGENT_CHILD_ENV=VIBEPOLLO_TOKEN,VIBEPOLLO_HOST -e VIBEPOLLO_TOKEN=... -e VIBEPOLLO_HOST=... \
-  ghcr.io/sharkusmanch/containers/companion-agent:v0.5.0
+  ghcr.io/sharkusmanch/containers/companion-agent:v0.5.1
 ```
 
 In the cluster it runs as non-root (uid 10000) with a read-only root filesystem, `emptyDir`
@@ -39,6 +39,7 @@ volumes at `/home/agent` and `/tmp`, and no service-account token.
 | --------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `AGENT_TOKEN`               | Yes      | Bearer token the companion sends to `POST /ask` and `POST /label`                                                                                                                                                                                                                                                                                                                                   |
 | `AGENT_INFERENCE_ROUTE`     | No       | Inference route for both Ask and page labels. Defaults to `direct`; set `pool` to use Claude Unlimited                                                                                                                                                                                                                                                                                              |
+| `AGENT_WEB_SEARCH_URL`      | No       | Pool mode only. Set to `http://degoog.search.svc.cluster.local:4444/api/search` to use the internal public web search backend for Ask                                                                                                                                                                                                                                                               |
 | `CLAUDE_CODE_OAUTH_TOKEN`   | Direct   | Claude subscription token for `claude -p` in direct mode                                                                                                                                                                                                                                                                                                                                            |
 | `CLAUDE_JOBS_POOL_TOKEN`    | Pool     | Service credential for Claude Unlimited’s internal messages endpoint                                                                                                                                                                                                                                                                                                                                |
 | `HOME`                      | Yes      | Writable directory (image default `/home/agent`); each question gets its own HOME inside it                                                                                                                                                                                                                                                                                                         |
@@ -67,6 +68,13 @@ Mount the gateway's public CA at `/etc/claude-unlimited-ca/ca.crt`. Both the bea
 CA certificate are required at startup. Each Claude child receives `ANTHROPIC_BASE_URL`,
 `ANTHROPIC_AUTH_TOKEN` and `NODE_EXTRA_CA_CERTS`. The gateway owns the upstream credentials and
 model mapping. Pool mode rejects provider, proxy and Node TLS overrides in `AGENT_CHILD_ENV`.
+
+When `AGENT_WEB_SEARCH_URL` is set in pool mode, Ask receives the exact tool
+`mcp__public_web__search` in place of native `WebSearch`. Its helper sends a single public query
+to degoog and returns up to five source titles, HTTP(S) links and snippets. Each question has
+three outbound searches, including failed requests. Reconnecting a helper shares that question's
+limit. Redirects are refused and each response is capped at 256 KiB and ten seconds. The helper
+runs with only the question's temporary `HOME`. Labels have no search tool.
 
 An MCP server is configured only when its URL is set. The service refuses to start when a
 configured server lacks its token, or when `allowed-tools.json` allows none of its tools.
@@ -172,7 +180,7 @@ claude -p --output-format stream-json --verbose --include-partial-messages
   characters or less) followed by a tool call, which is narration and dropped. Tool calls show
   as: `Searched your guide: …`, `Read guide: page › section`, `Checked your guide` (other
   companion tools), `RomM: search roms` and the like for the other MCP servers, a `search`
-  event for WebSearch, `Opened: <host>` for WebFetch and `Ran a command` for the shell. Read,
+  event for WebSearch or the local public search tool, `Opened: <host>` for WebFetch and `Ran a command` for the shell. Read,
   Grep, Glob and Skill show nothing. An error result ends the answer with "The assistant is
   unavailable right now. Try again in a minute.", and a refusal with "I can't help with that
   one."

@@ -1,3 +1,8 @@
+import { fileURLToPath } from "node:url";
+
+export const PUBLIC_WEB_SEARCH_TOOL = "mcp__public_web__search";
+const PUBLIC_WEB_SEARCH_URL = "http://degoog.search.svc.cluster.local:4444/api/search";
+
 /** The MCP servers the agent may use, the env that configures each, and its tool-name prefix. */
 const SERVERS = [
   { key: "companion", urlEnv: "COMPANION_MCP_URL", tokenEnv: "COMPANION_MCP_TOKEN" },
@@ -20,9 +25,15 @@ interface HttpServer {
   headers?: { authorization: string };
 }
 
+interface StdioServer {
+  type: "stdio";
+  command: string;
+  args: string[];
+}
+
 export interface McpSetup {
   /** The `--mcp-config` file's content. */
-  config: { mcpServers: Record<string, HttpServer> };
+  config: { mcpServers: Record<string, HttpServer | StdioServer> };
   /** `mcp__<server>__<tool>` for every allowlisted tool of a configured server. */
   allowedTools: string[];
 }
@@ -54,7 +65,7 @@ function parseAllowlist(raw: unknown): Map<string, string[]> {
  */
 export function buildMcp(env: Record<string, string | undefined>, allowlist: unknown): McpSetup {
   const allowed = parseAllowlist(allowlist);
-  const mcpServers: Record<string, HttpServer> = {};
+  const mcpServers: Record<string, HttpServer | StdioServer> = {};
   const allowedTools: string[] = [];
   for (const { key, urlEnv, tokenEnv } of SERVERS) {
     const url = env[urlEnv];
@@ -72,6 +83,25 @@ export function buildMcp(env: Record<string, string | undefined>, allowlist: unk
     }
     mcpServers[key] = server;
     allowedTools.push(...names.map((n) => `mcp__${key}__${n}`));
+  }
+  const endpoint = env.AGENT_WEB_SEARCH_URL;
+  if (env.AGENT_INFERENCE_ROUTE === "pool" && endpoint) {
+    if (endpoint !== PUBLIC_WEB_SEARCH_URL) {
+      throw new Error("AGENT_WEB_SEARCH_URL must be the internal degoog /api/search endpoint");
+    }
+    // Claude expands HOME to this question's private run directory; the helper receives no tokens.
+    mcpServers.public_web = {
+      type: "stdio",
+      command: "/usr/bin/env",
+      args: [
+        "-i",
+        "HOME=${HOME}",
+        process.execPath,
+        fileURLToPath(new URL("./public-search.js", import.meta.url)),
+        endpoint,
+      ],
+    };
+    allowedTools.push(PUBLIC_WEB_SEARCH_TOOL);
   }
   return { config: { mcpServers }, allowedTools };
 }
