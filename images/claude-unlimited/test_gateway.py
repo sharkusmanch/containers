@@ -65,8 +65,11 @@ class GatewayTest(unittest.TestCase):
         self.addCleanup(tokens.cleanup)
         self.tokens = Path(tokens.name)
         (self.tokens / "paseo").write_text("caller-fixture\n")
+        self.scheduled = self.tokens / "scheduled"
+        self.scheduled.mkdir()
+        (self.scheduled / "job").write_text("job-fixture")
         self.proxy = self.run_server(
-            gateway.inference_handler(self.tokens, upstream_port=self.upstream.server_port)
+            gateway.inference_handler(self.tokens, upstream_port=self.upstream.server_port, scheduled_directory=self.scheduled)
         )
 
     def request(self, method, url, headers=None, body=None):
@@ -91,6 +94,20 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(upstream_headers["Authorization"], "Bearer daemon-fixture")
         self.assertEqual(upstream_headers["anthropic-beta"], "test")
         self.assertNotIn("x-api-key", upstream_headers)
+
+    def test_only_scheduler_credentials_select_the_plan(self):
+        for token, supplied, expected in [("job-fixture", "0", "1"), ("caller-fixture", "1", None)]:
+            headers = {"Authorization": "Bearer " + token, "X-CU-ChatGPT-Only": supplied}
+            self.request("POST", "/v1/messages", headers, b"{}")
+            self.assertEqual(Daemon.requests[-1][2].get("X-CU-ChatGPT-Only"), expected)
+
+    def test_shared_and_revoked_scheduler_bearers_fail_closed(self):
+        (self.tokens / "ambiguous").write_text("job-fixture")
+        self.assertEqual(self.request("POST", "/v1/messages", {"Authorization": "Bearer job-fixture"}, b"{}")[0], 401)
+        (self.tokens / "ambiguous").unlink()
+        (self.scheduled / "job").unlink()
+        self.assertEqual(self.request("POST", "/v1/messages", {"Authorization": "Bearer job-fixture"}, b"{}")[0], 401)
+        self.assertFalse(Daemon.requests)
 
     def test_invalid_bearer_and_admin_paths_never_contact_daemon(self):
         self.assertEqual(self.request("POST", "/v1/messages", body=b"{}")[0], 401)

@@ -22,6 +22,13 @@ The daemon listens on `127.0.0.1:4317`. In Kubernetes, port-forward the pod for 
 
 Run `python3 /app/gateway.py` as the command in a second container in the same pod. Keep the keyring password and state mounts on the daemon container. Expose the gateway's authenticated TLS listener through the Service.
 
+## Scheduled callers
+
+Mount individual scheduler bearers in `/run/claude-unlimited/scheduled-callers`. The gateway pins
+their requests, including subagents, to the single enabled Sign in with ChatGPT profile. A missing or
+disabled profile, quota refusal, or interrupted response is an error. General caller bearers in
+`/run/claude-unlimited/callers` use ordinary pool routing. A bearer present in both is rejected.
+
 ## ChatGPT plan fallback
 
 The optional ChatGPT profile sends translated requests to the public Responses API. The

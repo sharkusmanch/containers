@@ -1,0 +1,51 @@
+diff --git a/claude_unlimited/daemon.py b/claude_unlimited/daemon.py
+index 4f951e3..5b4fa81 100644
+--- a/claude_unlimited/daemon.py
++++ b/claude_unlimited/daemon.py
+@@ -1585,6 +1585,8 @@ class _DashboardHandler(BaseHTTPRequestHandler):
+         inbound_headers = {k: v for k, v in self.headers.items()}
+ 
+         def serve():
++            if self.headers.get("X-CU-ChatGPT-Only") == "1":
++                return _gateway.handle(method, path, inbound_headers, body, chatgpt_only=True)
+             return _gateway.handle(method, path, inbound_headers, body,
+                                    forced_profile_id=grant.forced_profile_id,
+                                    distribute=grant.distribute)
+diff --git a/claude_unlimited/gateway.py b/claude_unlimited/gateway.py
+index cf7da69..d0830e4 100644
+--- a/claude_unlimited/gateway.py
++++ b/claude_unlimited/gateway.py
+@@ -1190,7 +1190,7 @@ class Gateway:
+ 
+     def handle(self, method: str, path: str, headers: dict, body: bytes,
+                forced_profile_id: Optional[str] = None,
+-               distribute: bool = False) -> GatewayResult:
++               distribute: bool = False, chatgpt_only: bool = False) -> GatewayResult:
+         """forced_profile_id (see session_tokens.py) pins this ONE request
+         to exactly that Profile — set by a `claude-unlimited code --profile`
+         terminal session, and scoped to it alone: unlike force_active()
+@@ -1252,6 +1252,15 @@ class Gateway:
+             held_to = forced_profile_id
+             with self._lock:
+                 pool = load_pool()
++                if chatgpt_only:
++                    # The scheduler credential authorizes only the locally enrolled
++                    # ChatGPT grant. Resolve it from this same snapshot as the request.
++                    plans = [p for p in pool.profiles if p.enabled and p.kind == "codex"
++                             and p.auth_mode == openai_bridge.SIWC_AUTH_MODE]
++                    if len(plans) != 1:
++                        return GatewayResult(503, {}, None, None, error="chatgpt_plan_unavailable",
++                                             error_detail="Expected one enabled Sign in with ChatGPT profile.")
++                    forced_profile_id = held_to = plans[0].id
+                 snapshot = self._sync_snapshot(pool)
+                 pre_recovery_states = {rt.profile_id: rt.state for rt in snapshot.profiles}
+                 snapshot = recover_expired_cooldowns(snapshot, now)
+@@ -1269,7 +1278,7 @@ class Gateway:
+                     # serve, the subagent fails; it is never rerouted. A
+                     # DISABLED holder counts as no holder: subagents then
+                     # follow the pin, as they do when nothing is flagged.
+-                    subagent_target = self._forced_subagent_profile(pool) if is_subagent else None
++                    subagent_target = self._forced_subagent_profile(pool) if is_subagent and not chatgpt_only else None
+                     if subagent_target is not None:
+                         held_to = subagent_target.id
+                     decision = self._forced_decision(pool, held_to, now, fit)

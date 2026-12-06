@@ -9,6 +9,7 @@ from pathlib import Path
 
 MAX_BODY = 32 * 1024 * 1024
 AUTH_DIR = Path("/run/claude-unlimited/callers")
+SCHEDULED_AUTH_DIR = Path("/run/claude-unlimited/scheduled-callers")
 TLS_DIR = Path("/run/claude-unlimited/tls")
 ROUTES = {
     path + query
@@ -35,6 +36,8 @@ RESPONSE_HEADERS = {
 
 
 def caller_tokens(directory):
+    if not directory.exists():
+        return []
     # Projected Kubernetes Secrets also contain hidden atomic-writer links.
     return [
         token
@@ -61,7 +64,7 @@ def daemon_bearer(port):
         connection.close()
 
 
-def inference_handler(tokens_directory, upstream_port=4317):
+def inference_handler(tokens_directory, upstream_port=4317, scheduled_directory=SCHEDULED_AUTH_DIR):
     class Gateway(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         timeout = 30
@@ -84,7 +87,7 @@ def inference_handler(tokens_directory, upstream_port=4317):
             if self.requestline.split()[1] != "/healthz":
                 return self.error(404, "not_found_error", "Unknown inference route.")
             try:
-                if not caller_tokens(tokens_directory):
+                if not (caller_tokens(tokens_directory) or caller_tokens(scheduled_directory)):
                     raise ValueError("no authorized callers")
                 daemon_bearer(upstream_port)
             except (OSError, ValueError, KeyError, http.client.HTTPException):
@@ -103,10 +106,11 @@ def inference_handler(tokens_directory, upstream_port=4317):
                 return self.error(401, "authentication_error", "Invalid inference credential.")
             presented = values[0].removeprefix("Bearer ").encode("latin-1")
             try:
-                allowed = any(hmac.compare_digest(presented, token) for token in caller_tokens(tokens_directory))
+                scheduled = any(hmac.compare_digest(presented, token) for token in caller_tokens(scheduled_directory))
+                general = any(hmac.compare_digest(presented, token) for token in caller_tokens(tokens_directory))
             except OSError:
                 return self.error(503, "api_error", "Inference pool is unavailable.")
-            if not allowed:
+            if scheduled == general:  # Unknown or ambiguous credential.
                 return self.error(401, "authentication_error", "Invalid inference credential.")
 
             lengths = self.headers.get_all("Content-Length", [])
@@ -133,6 +137,8 @@ def inference_handler(tokens_directory, upstream_port=4317):
                     name.lower(): value for name, value in self.headers.items()
                     if name.lower() in REQUEST_HEADERS
                 }
+                if scheduled:
+                    headers["X-CU-ChatGPT-Only"] = "1"
                 headers["Authorization"] = daemon_bearer(upstream_port)
                 connection.request("POST", self.path, body=body, headers=headers)
                 response = connection.getresponse()
