@@ -25,13 +25,15 @@ code that writes. Rollback is `DRY_RUN=true`.
 
 ## Environment variables
 
-From `app/config.py`. A blank value counts as unset.
+Service settings are read by `app/config.py`. The runner selects its credentials from the inference settings below.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `BOOKORBIT_URL` | *required* | API base **including** `/api/v1`, e.g. `http://bookorbit.media.svc.cluster.local:3000/api/v1` |
 | `BOOKORBIT_USER` / `BOOKORBIT_PASS` | *required* | read-only use; login is throttled, so a failed login waits 300 s |
-| `CLAUDE_CODE_OAUTH_TOKEN` | *required for runs* | passed through to `claude -p` (the only secret the child sees) |
+| `LIBRARIAN_INFERENCE_ROUTE` | `direct` | `direct` uses Claude OAuth. `pool` routes both librarian and reviewer through Claude Unlimited. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | *required for direct runs* | Claude OAuth credential for each subprocess |
+| `CLAUDE_JOBS_POOL_TOKEN` | *required for pool runs* | Dedicated gateway bearer. Mount the gateway CA at `/etc/claude-unlimited-ca/ca.crt`. Requests go to `https://claude-unlimited.toolbox.svc.cluster.local:8443`. |
 | `DRY_RUN` | `true` | `false` files approved intents of `LIVE_SOURCES` arrivals for real |
 | `LIVE_SOURCES` | `manual,libation` | sources that execute live when `DRY_RUN=false`; the rest stay simulated, and their escalations wait without a Vikunja task or push |
 | `INTAKE_ROOT` | `/media/library_intake` | contains `libation/`, `kindle/`, `manual/` |

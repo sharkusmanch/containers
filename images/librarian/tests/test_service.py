@@ -17,6 +17,7 @@ import urllib.request
 
 import pytest
 from prometheus_client import REGISTRY
+from requests.certs import where as ca_bundle
 
 from app import states
 from app.bookorbit import BookorbitClient, LibraryIndex
@@ -202,6 +203,36 @@ def metric(name, **labels):
 
 
 # --- (a) happy path ----------------------------------------------------------
+
+
+def test_pooled_arrival_uses_gateway_for_both_roles(tmp_path, svc_factory, monkeypatch):
+    monkeypatch.setenv("LIBRARIAN_INFERENCE_ROUTE", "pool")
+    monkeypatch.setenv("CLAUDE_JOBS_POOL_TOKEN", "fixture-caller")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "fixture-native")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fixture-api")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://wrong.example")
+    monkeypatch.setenv("BOOKORBIT_PASS", "fixture-service")
+    monkeypatch.setattr("app.runner.POOL_CA_FILE", ca_bundle(), raising=False)
+    model = FakeModel(librarian=attach_script(), reviewer=approve_all)
+    children = []
+
+    def capture(argv, *, env, **options):
+        children.append(env)
+        return model(argv, env=env, **options)
+
+    clock = Clock()
+    svc = svc_factory(capture, clock)
+    add_libation(tmp_path)
+    for delta in (0, 1, 11):
+        clock.t += delta
+        svc.tick()
+    assert model.calls == ["librarian", "reviewer"]
+    for env in children:
+        assert env["ANTHROPIC_BASE_URL"] == "https://claude-unlimited.toolbox.svc.cluster.local:8443"
+        assert env["ANTHROPIC_AUTH_TOKEN"] == "fixture-caller"
+        assert env["NODE_EXTRA_CA_CERTS"] == ca_bundle()
+        assert set(env).isdisjoint({"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "BOOKORBIT_PASS",
+                                    "CLAUDE_JOBS_POOL_TOKEN", "LIBRARIAN_INFERENCE_ROUTE"})
 
 
 def test_stable_arrival_runs_librarian_then_reviewer_and_simulates(tmp_path, svc_factory, caplog):

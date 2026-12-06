@@ -83,7 +83,9 @@ tests never send a real signal to a real process group.
 import json
 import logging
 import os
+import re
 import signal
+import ssl
 import subprocess
 import threading
 import time
@@ -97,11 +99,8 @@ _READER_JOIN_TIMEOUT = 5  # seconds to wait for the reader thread to drain after
 
 _MAX_PROMPT_BYTES = 100_000
 
-# child_env allowlist: keys copied from base_env verbatim if present. HOME
-# and CLAUDE_CONFIG_DIR are deliberately NOT here -- child_env always
-# derives them from run_dir instead (fix round 1, I1). TZ is handled
-# separately below (copied only if the caller set one).
-_ALLOWED_COPY_KEYS = ("PATH", "CLAUDE_CODE_OAUTH_TOKEN")
+POOL_URL = "https://claude-unlimited.toolbox.svc.cluster.local:8443"
+POOL_CA_FILE = "/etc/claude-unlimited-ca/ca.crt"
 
 
 def claude_argv(settings, prompt_text: str, mcp_config: dict, model: str) -> list[str]:
@@ -160,14 +159,27 @@ def child_env(settings, base_env: Mapping[str, str], run_dir: str) -> dict[str, 
     if not _is_strictly_under(run_dir_real, runs_root_real):
         raise ValueError(f"run_dir {run_dir!r} must be strictly under runs_root {settings.runs_root!r}")
 
-    env = {key: base_env[key] for key in _ALLOWED_COPY_KEYS if key in base_env}
+    env = {key: base_env[key] for key in ("PATH", "TZ") if key in base_env}
+    route = base_env.get("LIBRARIAN_INFERENCE_ROUTE", "direct")
+    if route == "pool":
+        token = base_env.get("CLAUDE_JOBS_POOL_TOKEN", "")
+        if not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
+            raise ValueError("CLAUDE_JOBS_POOL_TOKEN must contain a valid gateway bearer")
+        try:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=POOL_CA_FILE)
+        except OSError:
+            raise ValueError(f"gateway CA is missing or invalid at {POOL_CA_FILE}") from None
+        env.update(ANTHROPIC_BASE_URL=POOL_URL, ANTHROPIC_AUTH_TOKEN=token, NODE_EXTRA_CA_CERTS=POOL_CA_FILE)
+    elif route == "direct":
+        if "CLAUDE_CODE_OAUTH_TOKEN" in base_env:
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = base_env["CLAUDE_CODE_OAUTH_TOKEN"]
+    else:
+        raise ValueError("LIBRARIAN_INFERENCE_ROUTE must be direct or pool")
     env["HOME"] = run_dir_real
     env["CLAUDE_CONFIG_DIR"] = os.path.join(run_dir_real, "claude-config")
     # Unconditional lockdown flags -- always set regardless of base_env.
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     env["DISABLE_AUTOUPDATER"] = "1"
-    if "TZ" in base_env:
-        env["TZ"] = base_env["TZ"]
     return env
 
 

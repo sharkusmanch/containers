@@ -127,6 +127,34 @@ def test_child_env_ignores_base_env_home_and_config_dir(tmp_path):
     assert env["CLAUDE_CONFIG_DIR"] != "/root/.claude"
 
 
+@pytest.mark.parametrize("token", [None, "", "two words", "invalid\nheader"])
+def test_pool_refuses_missing_or_invalid_bearer(tmp_path, token):
+    base_env = {"LIBRARIAN_INFERENCE_ROUTE": "pool", "CLAUDE_CODE_OAUTH_TOKEN": "native"}
+    if token is not None:
+        base_env["CLAUDE_JOBS_POOL_TOKEN"] = token
+    with pytest.raises(ValueError, match="CLAUDE_JOBS_POOL_TOKEN"):
+        child_env(_settings(RUNS_ROOT=str(tmp_path)), base_env, str(tmp_path / "run"))
+
+
+@pytest.mark.parametrize("contents", [None, "not a PEM certificate"])
+def test_pool_refuses_missing_or_invalid_ca(tmp_path, monkeypatch, contents):
+    path = tmp_path / "ca.crt"
+    if contents is not None:
+        path.write_text(contents)
+    monkeypatch.setattr(runner_mod, "POOL_CA_FILE", str(path), raising=False)
+    with pytest.raises(ValueError, match="CA"):
+        child_env(_settings(RUNS_ROOT=str(tmp_path)),
+                  {"LIBRARIAN_INFERENCE_ROUTE": "pool", "CLAUDE_JOBS_POOL_TOKEN": "fixture"},
+                  str(tmp_path / "run"))
+
+
+def test_unknown_inference_route_refuses_native_fallback(tmp_path):
+    with pytest.raises(ValueError, match="LIBRARIAN_INFERENCE_ROUTE"):
+        child_env(_settings(RUNS_ROOT=str(tmp_path)),
+                  {"LIBRARIAN_INFERENCE_ROUTE": "poool", "CLAUDE_CODE_OAUTH_TOKEN": "native"},
+                  str(tmp_path / "run"))
+
+
 def test_child_env_rejects_run_dir_outside_runs_root(tmp_path):
     runs_root = tmp_path / "runs"
     settings = _settings(RUNS_ROOT=str(runs_root))

@@ -66,7 +66,7 @@ class Stopping(BaseException):
     Deliberately NOT an Exception subclass -- see the module docstring."""
 
 
-_ENV_PASSTHROUGH = ("PATH", "CLAUDE_CODE_OAUTH_TOKEN", "TZ")
+_RUN_ENV_KEYS = ("PATH", "TZ", "LIBRARIAN_INFERENCE_ROUTE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_JOBS_POOL_TOKEN")
 _TOOL_PREFIX = "mcp__librarian__"
 
 
@@ -117,7 +117,7 @@ def launch(svc, run: Run, prompt_text: str, model: str) -> tuple[str, object]:
     os.makedirs(cwd, exist_ok=True)
     transcript = os.path.join(svc.transcript_dir, f"{run.run_id}-{run.mode}.jsonl")
     mcp = build_mcp_config(sys.executable, f"http://127.0.0.1:{svc.api_port}", run.token, run.mode)
-    base_env = {k: os.environ[k] for k in _ENV_PASSTHROUGH if k in os.environ}
+    base_env = {k: os.environ[k] for k in _RUN_ENV_KEYS if k in os.environ}
 
     result = None
     svc.set_run(run)
