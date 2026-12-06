@@ -31,7 +31,11 @@ interface Harness {
 
 let h: Harness;
 
-async function start(overrides: Partial<Config> = {}, claudeMd = true): Promise<Harness> {
+async function start(
+  overrides: Partial<Config> = {},
+  claudeMd = true,
+  env: Record<string, string> = {},
+): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), "agent-test-"));
   const project = join(dir, "project");
   const home = join(dir, "home");
@@ -69,6 +73,7 @@ async function start(overrides: Partial<Config> = {}, claudeMd = true): Promise<
       VIBEPOLLO_TOKEN: "ro-token-test",
       REDLIB_URL: "http://redlib.test",
       LANG: "C.UTF-8",
+      ...env,
     },
     log: (msg, extra = {}) => logs.push({ msg, extra }),
   });
@@ -546,6 +551,47 @@ function labelReply(name: string, result: string, fields: Record<string, unknown
 }
 
 describe("labels", () => {
+  it("runs Ask and labels on the same pinned pool with separate tool and credential scopes", async () => {
+    await stop(h);
+    h = await start({}, true, {
+      AGENT_INFERENCE_ROUTE: "pool",
+      CLAUDE_JOBS_POOL_TOKEN: "pool-fixture",
+      ANTHROPIC_API_KEY: "unused-key",
+      OPENAI_API_KEY: "unused-key",
+      ANTHROPIC_BASE_URL: "https://unused.example",
+      ANTHROPIC_AUTH_TOKEN: "unused-token",
+      NODE_EXTRA_CA_CERTS: "/unused",
+    });
+    const file = labelReply("pool-reply.json", "{}");
+    expect((await events(await ask(body(`replay:${file}`)))).at(-1)?.type).toBe("done");
+    expect((await label(titlesBody([`replay:${file}`]))).status).toBe(200);
+    const calls = records();
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call.env).toMatchObject({
+        ANTHROPIC_BASE_URL: "https://claude-unlimited.toolbox.svc.cluster.local:8443",
+        ANTHROPIC_AUTH_TOKEN: "pool-fixture",
+        NODE_EXTRA_CA_CERTS: "/etc/claude-unlimited-ca/ca.crt",
+      });
+      for (const key of [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_JOBS_POOL_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "AGENT_TOKEN",
+        "COMPANION_MCP_TOKEN",
+      ]) {
+        expect(call.env).not.toHaveProperty(key);
+      }
+    }
+    const asked = calls.find((call) => call.argv.includes("--allowedTools"));
+    const labeled = calls.find((call) => call.argv.includes("--disable-slash-commands"));
+    expect(asked?.env.VIBEPOLLO_TOKEN).toBe("ro-token-test");
+    expect(labeled?.env).not.toHaveProperty("VIBEPOLLO_TOKEN");
+    expect(labeled?.argv).toEqual(labelArgs(buildLabelPrompt([`replay:${file}`])));
+    expect(JSON.stringify(h.logs)).not.toContain("pool-fixture");
+  });
+
   it("answers the valid labels from haiku's reply", async () => {
     const file = join(h.dir, "labels.json");
     const first = `replay:${file}`;

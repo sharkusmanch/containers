@@ -1,3 +1,4 @@
+import { rootCertificates } from "node:tls";
 import { describe, expect, it } from "vitest";
 import { loadConfig, skillsStatus } from "../src/config.js";
 
@@ -149,5 +150,55 @@ describe("loadConfig: AGENT_CHILD_ENV", () => {
     expect(loadConfig({ ...ok, AGENT_CHILD_ENV: "VIBEPOLLO_TOKEN" }).childEnvNames).toEqual([
       "VIBEPOLLO_TOKEN",
     ]);
+  });
+});
+
+describe("loadConfig: pool routing", () => {
+  const pooled = {
+    AGENT_TOKEN: "service",
+    HOME: "/h",
+    AGENT_INFERENCE_ROUTE: "pool",
+    CLAUDE_JOBS_POOL_TOKEN: "pool-token",
+  };
+  it("reads the fixed pool CA on startup", () => {
+    const paths: string[] = [];
+    loadConfig(pooled, (path) => {
+      paths.push(path);
+      return rootCertificates[0]!;
+    });
+    expect(paths).toEqual(["/etc/claude-unlimited-ca/ca.crt"]);
+  });
+  it("rejects an unknown route", () => {
+    expect(() => loadConfig({ ...pooled, AGENT_INFERENCE_ROUTE: "typo" })).toThrow(
+      /AGENT_INFERENCE_ROUTE/,
+    );
+  });
+  it.each(["", "bad token", "bad\n"])("refuses an invalid pool token", (token) => {
+    expect(() => loadConfig({ ...pooled, CLAUDE_JOBS_POOL_TOKEN: token })).toThrow(
+      /CLAUDE_JOBS_POOL_TOKEN/,
+    );
+  });
+  it("refuses an absent or malformed pool CA", () => {
+    for (const read of [
+      () => {
+        throw new Error("missing");
+      },
+      () => "bad pem",
+    ]) {
+      expect(() => loadConfig(pooled, read)).toThrow(/pool CA/);
+    }
+  });
+  it.each([
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_API_KEY",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_JOBS_POOL_TOKEN",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "HTTPS_PROXY",
+  ])("refuses a conflicting child variable %s", (name) => {
+    expect(() =>
+      loadConfig({ ...pooled, AGENT_CHILD_ENV: name }, () => rootCertificates[0]!),
+    ).toThrow(new RegExp(name));
   });
 });

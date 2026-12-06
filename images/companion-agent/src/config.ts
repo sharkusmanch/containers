@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
+import { X509Certificate } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { CONTROLLED_ENV, SECRET_ENV } from "./argv.js";
+import { inferenceEnv, reservedChildEnv } from "./argv.js";
 
 export interface Config {
   port: number;
@@ -63,7 +64,7 @@ function childEnvNames(env: Record<string, string | undefined>): string[] {
     if (!ENV_NAME.test(name)) {
       throw new Error(`AGENT_CHILD_ENV: "${name}" is not a valid variable name (A-Z, 0-9, _)`);
     }
-    if (CONTROLLED_ENV.has(name) || SECRET_ENV.has(name)) {
+    if (reservedChildEnv(name, env.AGENT_INFERENCE_ROUTE)) {
       throw new Error(`AGENT_CHILD_ENV: ${name} is controlled by the service and cannot be listed`);
     }
   }
@@ -81,7 +82,18 @@ export function skillsStatus(
   return { loaded, missing };
 }
 
-export function loadConfig(env: Record<string, string | undefined>): Config {
+export function loadConfig(
+  env: Record<string, string | undefined>,
+  readCa: (path: string) => string = (path) => readFileSync(path, "utf8"),
+): Config {
+  const ca = inferenceEnv(env).NODE_EXTRA_CA_CERTS;
+  if (ca !== undefined) {
+    try {
+      if (!new X509Certificate(readCa(ca)).ca) throw new Error("Not a CA certificate");
+    } catch {
+      throw new Error(`A valid pool CA is required at ${ca}`);
+    }
+  }
   const or = (key: string, dflt: string): string => {
     const v = env[key];
     return v === undefined || v === "" ? dflt : v;

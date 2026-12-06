@@ -86,9 +86,27 @@ export function labelArgs(prompt: string): string[] {
   ];
 }
 
-// Copied from the service's environment when set; nothing else is (no AGENT_TOKEN, MCP tokens)
-// except the names the operator lists in AGENT_CHILD_ENV.
-const PASSED = ["PATH", "LANG", "TZ", "CLAUDE_CODE_OAUTH_TOKEN", "REDLIB_URL"] as const;
+const SHARED_ENV = ["PATH", "LANG", "TZ"] as const;
+const POOL_CA = "/etc/claude-unlimited-ca/ca.crt";
+
+/** The only provider credentials passed into either kind of Claude process. */
+export function inferenceEnv(base: Record<string, string | undefined>): Record<string, string> {
+  const route = base.AGENT_INFERENCE_ROUTE ?? "direct";
+  if (route === "direct") {
+    const token = base.CLAUDE_CODE_OAUTH_TOKEN;
+    return token === undefined ? {} : { CLAUDE_CODE_OAUTH_TOKEN: token };
+  }
+  if (route !== "pool") throw new Error("AGENT_INFERENCE_ROUTE must be direct or pool");
+  const token = base.CLAUDE_JOBS_POOL_TOKEN;
+  if (!token || !/^[A-Za-z0-9._~+/-]+=*$/.test(token) || token.trim() !== token) {
+    throw new Error("CLAUDE_JOBS_POOL_TOKEN must contain a valid gateway bearer");
+  }
+  return {
+    ANTHROPIC_BASE_URL: "https://claude-unlimited.toolbox.svc.cluster.local:8443",
+    ANTHROPIC_AUTH_TOKEN: token,
+    NODE_EXTRA_CA_CERTS: POOL_CA,
+  };
+}
 
 // Set by the service itself. CLAUDE_PLUGIN_ROOT is here only to keep it off AGENT_CHILD_ENV:
 // Claude Code substitutes it per plugin inside each skill's text, and the service must not set a
@@ -102,13 +120,30 @@ const SET = [
 ] as const;
 
 /** Names AGENT_CHILD_ENV may not list: the service controls them. */
-export const CONTROLLED_ENV: ReadonlySet<string> = new Set([...PASSED, ...SET]);
+const CONTROLLED_ENV = new Set<string>([
+  ...SHARED_ENV,
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "REDLIB_URL",
+  ...SET,
+]);
 
 /** Secrets the claude child must never get, whatever AGENT_CHILD_ENV says. */
-export const SECRET_ENV: ReadonlySet<string> = new Set(["AGENT_TOKEN", ...MCP_SECRET_ENV]);
+const SECRET_ENV = new Set(["AGENT_TOKEN", "CLAUDE_JOBS_POOL_TOKEN", ...MCP_SECRET_ENV]);
+
+/** An Ask skill's extra environment cannot replace the pool, its trust or its credentials. */
+export function reservedChildEnv(name: string, route: string | undefined): boolean {
+  return (
+    CONTROLLED_ENV.has(name) ||
+    SECRET_ENV.has(name) ||
+    (route === "pool" &&
+      /^(?:ANTHROPIC_|CLAUDE_|OPENAI_|CODEX_|AZURE_OPENAI_|NODE_|SSL_CERT_|(?:ALL|HTTP|HTTPS|NO)_PROXY$)/.test(
+        name,
+      ))
+  );
+}
 
 /**
- * The environment of one label run: PATH, LANG, TZ and the OAuth token when set, the run's HOME,
+ * The environment of one label run: PATH, LANG, TZ, the selected provider, the run's HOME,
  * and the service's own switches that keep claude from updating itself or calling home. No skill
  * settings (REDLIB_URL) and no AGENT_CHILD_ENV names: a label run has no tools to use them.
  */
@@ -116,8 +151,8 @@ export function labelEnv(
   base: Record<string, string | undefined>,
   runHome: string,
 ): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const key of ["PATH", "LANG", "TZ", "CLAUDE_CODE_OAUTH_TOKEN"]) {
+  const env = inferenceEnv(base);
+  for (const key of SHARED_ENV) {
     const value = base[key];
     if (value !== undefined) env[key] = value;
   }
@@ -133,17 +168,12 @@ export function childEnv(
   runHome: string,
   extraNames: readonly string[],
 ): Record<string, string> {
-  const env: Record<string, string> = {};
-  // The extra names are refused here too, not only in loadConfig: a name the service controls or a
-  // secret is never copied.
-  const extra = extraNames.filter((name) => !CONTROLLED_ENV.has(name) && !SECRET_ENV.has(name));
-  for (const key of [...PASSED, ...extra]) {
+  const env = labelEnv(base, runHome);
+  const extra = extraNames.filter((name) => !reservedChildEnv(name, base.AGENT_INFERENCE_ROUTE));
+  for (const key of ["REDLIB_URL", ...extra]) {
     const value = base[key];
     if (value !== undefined) env[key] = value;
   }
-  env.HOME = runHome;
-  env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
-  env.DISABLE_AUTOUPDATER = "1";
   // MCP tools stay loaded up front: deferred behind ToolSearch (not in --tools) they would be
   // unreachable.
   env.ENABLE_TOOL_SEARCH = "false";

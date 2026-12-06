@@ -14,7 +14,7 @@ the image at a pinned version.
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.4.0
+- **Version**: v0.5.0
 
 ## Usage
 
@@ -27,7 +27,7 @@ docker run --rm -p 8080:8080 \
   -v /path/to/vibepollo-plugin:/agent/skills/vibepollo:ro \
   -e AGENT_SKILLS_DIRS=/agent/skills/redlib,/agent/skills/vibepollo \
   -e AGENT_CHILD_ENV=VIBEPOLLO_TOKEN,VIBEPOLLO_HOST -e VIBEPOLLO_TOKEN=... -e VIBEPOLLO_HOST=... \
-  ghcr.io/sharkusmanch/containers/companion-agent:v0.4.0
+  ghcr.io/sharkusmanch/containers/companion-agent:v0.5.0
 ```
 
 In the cluster it runs as non-root (uid 10000) with a read-only root filesystem, `emptyDir`
@@ -38,7 +38,9 @@ volumes at `/home/agent` and `/tmp`, and no service-account token.
 | Variable                    | Required | Description                                                                                                                                                                                                                                                                                                                                                                                         |
 | --------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `AGENT_TOKEN`               | Yes      | Bearer token the companion sends to `POST /ask` and `POST /label`                                                                                                                                                                                                                                                                                                                                   |
-| `CLAUDE_CODE_OAUTH_TOKEN`   | Yes      | Claude subscription token for `claude -p`                                                                                                                                                                                                                                                                                                                                                           |
+| `AGENT_INFERENCE_ROUTE`     | No       | Inference route for both Ask and page labels. Defaults to `direct`; set `pool` to use Claude Unlimited                                                                                                                                                                                                                                                                                              |
+| `CLAUDE_CODE_OAUTH_TOKEN`   | Direct   | Claude subscription token for `claude -p` in direct mode                                                                                                                                                                                                                                                                                                                                            |
+| `CLAUDE_JOBS_POOL_TOKEN`    | Pool     | Service credential for Claude Unlimited’s internal messages endpoint                                                                                                                                                                                                                                                                                                                                |
 | `HOME`                      | Yes      | Writable directory (image default `/home/agent`); each question gets its own HOME inside it                                                                                                                                                                                                                                                                                                         |
 | `COMPANION_MCP_URL`         | No       | The companion's MCP endpoint. Needs `COMPANION_MCP_TOKEN`                                                                                                                                                                                                                                                                                                                                           |
 | `COMPANION_MCP_TOKEN`       | No       | Bearer token for `COMPANION_MCP_URL`                                                                                                                                                                                                                                                                                                                                                                |
@@ -59,6 +61,12 @@ volumes at `/home/agent` and `/tmp`, and no service-account token.
 | `TZ`, `LANG`                | No       | Passed to claude when set                                                                                                                                                                                                                                                                                                                                                                           |
 | `PORT`                      | No       | Listening port (default `8080`)                                                                                                                                                                                                                                                                                                                                                                     |
 | `CLAUDE_BIN`                | No       | The `claude` executable (default `claude`; the tests point it at a fake)                                                                                                                                                                                                                                                                                                                            |
+
+Pool mode sends both kinds of request to `https://claude-unlimited.toolbox.svc.cluster.local:8443`.
+Mount the gateway's public CA at `/etc/claude-unlimited-ca/ca.crt`. Both the bearer and a readable
+CA certificate are required at startup. Each Claude child receives `ANTHROPIC_BASE_URL`,
+`ANTHROPIC_AUTH_TOKEN` and `NODE_EXTRA_CA_CERTS`. The gateway owns the upstream credentials and
+model mapping. Pool mode rejects provider, proxy and Node TLS overrides in `AGENT_CHILD_ENV`.
 
 An MCP server is configured only when its URL is set. The service refuses to start when a
 configured server lacks its token, or when `allowed-tools.json` allows none of its tools.
@@ -100,7 +108,7 @@ claude -p --output-format json --model haiku --strict-mcp-config --tools ""
   `^[\p{L}\p{N}][\p{L}\p{N} &'%.\-]*$`. A label given to two titles is dropped for both.
 - **Process.** As for a question (own process group, kill on timeout, disconnect or shutdown),
   except that claude's working directory is the run's empty HOME, so no house rules load, and
-  its environment is only `PATH`, `LANG`, `TZ`, `CLAUDE_CODE_OAUTH_TOKEN` (when set) and its
+  its environment contains `PATH`, `LANG`, `TZ`, the selected route’s inference variables and its
   `HOME`, plus `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1`: no
   `REDLIB_URL` and none of the `AGENT_CHILD_ENV` names.
 
@@ -146,7 +154,7 @@ claude -p --output-format stream-json --verbose --include-partial-messages
   guide, even when the guide covers it, still kept to the player's progress; `full` a direct,
   complete answer, spoilers allowed.
 - **Process.** stdin is `/dev/null`; claude runs in its own process group with an allowlisted
-  environment (`PATH`, `LANG`, `TZ`, `CLAUDE_CODE_OAUTH_TOKEN`, `REDLIB_URL`, the names listed in
+  environment (`PATH`, `LANG`, `TZ`, the selected route’s inference variables, `REDLIB_URL`, the names listed in
   `AGENT_CHILD_ENV`, its own `HOME`). `AGENT_TOKEN` and the MCP tokens are not in the child's
   environment, but the child runs as the same uid as the server, so a shell command can still
   read them (`/proc/<pid>/environ`, the MCP config file). That is an accepted risk: the tokens
