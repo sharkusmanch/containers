@@ -13,7 +13,7 @@ ARG CHDMAN_ALPINE_VERSION=1.0.0
 ARG KUBECTL_VERSION=v1.37.3
 
 # renovate: datasource=github-releases depName=helm/helm
-ARG HELM_VERSION=v4.3.2
+ARG HELM_VERSION=v4.3.3
 
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
 ARG CLAUDE_VERSION=2.1.337
