@@ -1,7 +1,7 @@
 # xbox-wishlist-sync
 
-Mirrors an Xbox wishlist, one way, onto a Deku Deals wishlist and a TrueAchievements wishlist. Built to run
-as an hourly Kubernetes CronJob; the Xbox wishlist is never written.
+Mirrors an Xbox wishlist, one way, onto a Deku Deals wishlist and a TrueAchievements wishlist.
+The Kubernetes CronJob checks for changes every four hours.
 
 ## Upstream
 

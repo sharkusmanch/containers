@@ -3,7 +3,7 @@
 # Pinned to a commit of the xbox-wishlist-sync source. Pin only commits whose CI passed in that
 # repo; Renovate tracks main and opens a PR per new commit.
 # renovate: datasource=github-commits depName=sharkusmanch/xbox-wishlist-sync branch=main
-ARG WSYNC_COMMIT=ffe70b3afdc5b8464824a90e5c8c9bbe2d8f478c
+ARG WSYNC_COMMIT=71aea6c6e405110e08103e4f9765ec3f1f38b4ba
 
 # renovate: datasource=docker depName=python versioning=docker
 ARG PYTHON_VERSION=3.15
@@ -53,7 +53,7 @@ LABEL org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.source="https://github.com/sharkusmanch/containers" \
       org.opencontainers.image.upstream="https://github.com/sharkusmanch/xbox-wishlist-sync" \
       org.opencontainers.image.title="xbox-wishlist-sync" \
-      org.opencontainers.image.description="Mirror an Xbox wishlist one-way onto Deku Deals and TrueAchievements (run as an hourly CronJob)"
+      org.opencontainers.image.description="Mirror an Xbox wishlist one-way onto Deku Deals and TrueAchievements"
 
 # Create non-root user
 RUN addgroup -g 10000 appgroup && \
