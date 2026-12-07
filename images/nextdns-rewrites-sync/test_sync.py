@@ -14,6 +14,8 @@ from sync import (
     load_denylists,
     merge_denylists,
     safe_log_response,
+    load_static_rewrites_paths,
+    merge_static_rewrites,
 )
 
 
@@ -261,3 +263,31 @@ def test_load_denylists_reads_and_merges_dirs(tmp_path):
     (d1 / "notes.txt").write_text("ignored")
     merged = load_denylists(f"{d1}:{d2}")
     assert merged == {"Kids": ["one.example.com", "two.example.com"]}
+
+
+def test_static_rewrites_paths_merge_and_skip_missing(tmp_path):
+    pub = tmp_path / "public.yaml"
+    pub.write_text("- {name: a.example.com, content: 192.0.2.1}\n")
+    priv = tmp_path / "private.yaml"
+    priv.write_text("- {name: b.example.com, content: 192.0.2.2}\n")
+    got = load_static_rewrites_paths(f"{pub}:{tmp_path / 'absent.yaml'}:{priv}")
+    assert [e["name"] for e in got] == ["a.example.com", "b.example.com"]
+
+
+def test_static_rewrites_single_path_unchanged(tmp_path):
+    pub = tmp_path / "public.yaml"
+    pub.write_text("- {name: a.example.com, content: 192.0.2.1}\n")
+    assert load_static_rewrites_paths(str(pub)) == [{"name": "a.example.com", "content": "192.0.2.1"}]
+
+
+def test_merge_static_rewrites_collapses_exact_duplicates():
+    e = {"name": "a.example.com", "content": "192.0.2.1"}
+    assert merge_static_rewrites([("x", [e]), ("y", [dict(e)])]) == [e]
+
+
+def test_merge_static_rewrites_rejects_conflicting_content():
+    with pytest.raises(ValueError, match="a.example.com"):
+        merge_static_rewrites([
+            ("x", [{"name": "a.example.com", "content": "192.0.2.1"}]),
+            ("y", [{"name": "a.example.com", "content": "192.0.2.9"}]),
+        ])

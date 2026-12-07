@@ -18,7 +18,10 @@ Environment variables (required):
   NEXTDNS_PROFILE_IDS          Comma-separated profile IDs (reconciles to all)
 
 Optional:
-  STATIC_REWRITES_PATH         Path to YAML file with static entries (default /etc/static/rewrites.yaml)
+  STATIC_REWRITES_PATH         Colon-separated YAML files of static entries (default
+                               /etc/static/rewrites.yaml). A missing file is skipped, so a
+                               second, private source can be mounted optionally; the same
+                               name with different content in two files aborts the run.
   DENYLIST_DIRS                Colon-separated dirs of per-profile denylist YAML (default /etc/denylist)
   CIRCUIT_BREAKER_THRESHOLD    Deletion ratio that aborts the run (default 0.20)
   RATE_LIMIT_DELAY             Seconds between API writes (default 0.2)
@@ -281,6 +284,36 @@ def load_denylists(dirs: str) -> dict[str, list[str]]:
     return merge_denylists(sources)
 
 
+def merge_static_rewrites(sources: list[tuple[str, list[dict]]]) -> list[dict]:
+    """Concatenate static rewrite lists from several files.
+
+    Exact duplicates collapse to one entry. The same name with different content in
+    two files is a conflict: raise rather than let file order decide the answer.
+    """
+    merged: list[dict] = []
+    seen: dict[str, tuple[str, str]] = {}
+    for path, entries in sources:
+        for e in entries:
+            name, content = e.get("name"), e.get("content")
+            if name in seen:
+                prev_content, prev_path = seen[name]
+                if prev_content == content:
+                    continue
+                raise ValueError(
+                    f"rewrite {name!r} is {prev_content!r} in {prev_path} but {content!r} in {path}"
+                )
+            if name:
+                seen[name] = (content, path)
+            merged.append(e)
+    return merged
+
+
+def load_static_rewrites_paths(paths: str) -> list[dict]:
+    """Load every colon-separated static rewrites file (missing ones are skipped)."""
+    files = [p for p in paths.split(":") if p]
+    return merge_static_rewrites([(p, load_static_rewrites(p)) for p in files])
+
+
 def load_static_rewrites(path: str) -> list[dict]:
     if not os.path.exists(path):
         log.info("no static rewrites file at %s, skipping", path)
@@ -315,7 +348,7 @@ def main() -> int:
         log.error("NEXTDNS_PROFILE_IDS is empty")
         return 1
 
-    static = load_static_rewrites(static_path)
+    static = load_static_rewrites_paths(static_path)
     log.info("loaded %d static rewrites", len(static))
 
     denylists = load_denylists(denylist_dirs)
