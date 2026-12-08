@@ -22,7 +22,7 @@ ARG MUSE_VERSION=1.4.25-R9361.1
 ARG KUBECTL_VERSION=v1.37.3
 
 # renovate: datasource=github-releases depName=helm/helm
-ARG HELM_VERSION=v4.3.2
+ARG HELM_VERSION=v4.3.3
 
 # renovate: datasource=github-releases depName=sigstore/cosign
 ARG COSIGN_VERSION=v3.1.6
