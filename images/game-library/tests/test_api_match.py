@@ -758,7 +758,9 @@ def test_games_paging_and_filters(client, path):
     assert [g["name"] for g in page["games"]] == ["Bravo", "Charlie"]
     assert page["games"][0] == {"id": ids["Bravo"], "igdb_id": 201, "name": "Bravo", "verdict": "subscription",
                                 "in_library": False, "in_wishlist": False, "platforms": [],
-                                "observed_platforms": ["xbox-one"], "wishlist_sources": []}
+                                "observed_platforms": ["xbox-one"], "wishlist_sources": [],
+                                "snapshot_only": True, "snapshot_as_of": page["games"][0]["snapshot_as_of"]}
+    assert page["games"][0]["snapshot_as_of"].startswith("2026-12-03T09:59:00")
     assert [g["name"] for g in get().json()["games"]] == ["Alpha", "Bravo", "Charlie", "Delta Force", "Echo"]
     assert [g["name"] for g in get(q="delta").json()["games"]] == ["Delta Force"]
     assert [g["name"] for g in get(list="wishlist").json()["games"]] == ["Echo"]

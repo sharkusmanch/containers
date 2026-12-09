@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .games import BUNDLE_LINKS, STUB_WHERE, game_child_sql
 from .normalize import norm
-from .readiness import EFFECTIVE_TITLE
+from .readiness import EFFECTIVE_TITLE, evidence_dates
 from .resolve import EFFECTIVE_KIND
 
 
@@ -16,10 +16,11 @@ class TitleRow:
     source: str
     game_id: int | None
     platforms: tuple[str, ...]
+    snapshot_only: bool = False  # every copy behind the row comes from a snapshot source (never a wishlist row)
 
     def as_dict(self) -> dict:
         return {"title": self.title, "source": self.source,
-                "game_id": self.game_id, "platforms": list(self.platforms)}
+                "game_id": self.game_id, "platforms": list(self.platforms), "snapshot_only": self.snapshot_only}
 
 
 # Entries with their override, current resolution and that resolution's game; `ACTIVE` keeps the entries
@@ -69,25 +70,29 @@ def title_rows(conn: sqlite3.Connection, *,
                sources: Collection[str] | None = None) -> list[TitleRow]:
     """`sources` limits the rows to those sources (None means every source). A bundle entry also lists each
     game it contains under that game's name, with the bundle copy's status (wishlist: as a wishlist row).
-    Rows of one game, source and normalised title are merged."""
-    found: list[tuple[str, str, int | None, tuple[str, ...]]] = []  # (title, source, game_id, platforms)
+    Rows of one game, source and normalised title are merged. `snapshot_only` says every copy merged into a
+    library row comes from a snapshot source."""
+    # (title, source, game_id, platforms, from a snapshot source)
+    found: list[tuple[str, str, int | None, tuple[str, ...], bool]] = []
+    dates = evidence_dates(conn)
     wanted = lambda r: sources is None or r["source_id"] in sources
     if "library" in lists:
         join = copy_join(sources is None or "manual" in sources)
         for sql in (_own_rows_sql(_LIBRARY_COLS, join), _child_rows_sql(_LIBRARY_COLS, join)):
             for r in conn.execute(sql, ("library",)):
                 if wanted(r) and r["status"] in statuses and r["format"] not in exclude_formats:
-                    found.append((r["title"], r["status"], r["game_id"], tuple(json.loads(r["platforms"]))))
+                    found.append((r["title"], r["status"], r["game_id"], tuple(json.loads(r["platforms"])),
+                                  dates.get(r["source_id"], (False, None))[0]))
     if "wishlist" in lists:
         for sql in (_own_rows_sql("", ""), _child_rows_sql("", "")):
             for r in conn.execute(sql, ("wishlist",)):
                 if wanted(r):
-                    found.append((r["title"], "wishlist", r["game_id"], ()))
-    merged: dict[tuple[str, str, int | None], tuple[str, set[str]]] = {}
-    for title, source, game_id, plats in found:
+                    found.append((r["title"], "wishlist", r["game_id"], (), False))
+    merged: dict[tuple[str, str, int | None], tuple[str, set[str], bool]] = {}
+    for title, source, game_id, plats, snapshot in found:
         key = (norm(title) or title.strip().casefold(), source, game_id)  # "!!!" and "???" are not one title
-        best, seen = merged.get(key, (title, set()))
-        merged[key] = (min(best, title), seen | set(plats))
+        best, seen, dated = merged.get(key, (title, set(), True))
+        merged[key] = (min(best, title), seen | set(plats), dated and snapshot)
     order = lambda item: (item[0][0], item[0][1], item[0][2] is not None, item[0][2] or 0)
-    return [TitleRow(t, key[1], key[2], tuple(sorted(p)))
-            for key, (t, p) in sorted(merged.items(), key=order)]
+    return [TitleRow(t, key[1], key[2], tuple(sorted(p)), dated)
+            for key, (t, p, dated) in sorted(merged.items(), key=order)]

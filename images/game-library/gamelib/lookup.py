@@ -53,6 +53,7 @@ from .games import BUNDLE_LINKS, DLC_SQL, candidates, game_child_sql
 from .match.rules import Candidate, MatchResult, match_title
 from .match.signature import signature
 from .normalize import norm
+from .readiness import evidence_dates, snapshot_only
 from .resolve import DLC_ONLY_BUNDLE, EFFECTIVE_KIND
 from .titles import ACTIVE, ATTACHED, ENTRY_FROM
 
@@ -248,7 +249,8 @@ def _build(conn, index: Index, query: str, found: Found, review: int | None, sou
     result = found.result
     out = {"query": query, "verdict": result.outcome if result.outcome != "match" else "none",
            "in_library": False, "in_wishlist": False, "in_library_or_wishlist": False, "edition_owned": False,
-           "via_review": False, "confidence": result.confidence, "rule": result.rule, "game": None,
+           "via_review": False, "snapshot_only": False, "snapshot_as_of": None,
+           "confidence": result.confidence, "rule": result.rule, "game": None,
            "owned": [], "wishlisted": [], "related": [], "candidates": [dict(c) for c in result.candidates]}
     related: dict[int, dict] = {}
     members: list[int] = []
@@ -267,6 +269,7 @@ def _build(conn, index: Index, query: str, found: Found, review: int | None, sou
         if main is not None:
             out["game"] = _game_ref(main)
             present: set[str] = set()
+            counted: list[tuple[str, str]] = []  # (status, source) of every counting copy
             in_library = in_wishlist = edition_owned = False
             for g, a, via, rv in parts:
                 out["owned"] += [{**asdict(c), "platforms": list(c.platforms), "via_edition": via,
@@ -275,12 +278,15 @@ def _build(conn, index: Index, query: str, found: Found, review: int | None, sou
                 edition_owned |= via is not None and any(c.status == "owned" for c in a.owned)
                 if g in counting:
                     present |= {c.status for c in a.owned} | ({"wishlisted"} if a.wishlisted else set())
+                    counted += [(c.status, c.source) for c in a.owned]
                     in_library |= any(c.status == "owned" for c in a.owned)
                     in_wishlist |= bool(a.wishlisted)
                 for rel in a.related:
                     if rel["id"] not in members and rel["id"] != review:
                         related.setdefault(rel["id"], dict(rel))
-            out.update(verdict=next((v for v in VERDICTS if v in present), "none"), in_library=in_library,
+            verdict = next((v for v in VERDICTS if v in present), "none")
+            dated, as_of = snapshot_only(verdict, [src for st, src in counted if st == verdict], evidence_dates(conn))
+            out.update(verdict=verdict, in_library=in_library, snapshot_only=dated, snapshot_as_of=as_of,
                        in_wishlist=in_wishlist, in_library_or_wishlist=in_library or in_wishlist,
                        edition_owned=edition_owned,
                        via_review=any(row["via_review"] is not None for row in out["owned"] + out["wishlisted"]))
@@ -312,6 +318,7 @@ def _platform_fields(copies: Iterable[tuple[str, tuple[str, ...]]]) -> dict:
 def _summary(a: GameAnswer) -> dict:
     platforms = _platform_fields((c.platform_basis, c.platforms) for c in a.owned if c.status == a.verdict)
     return {**_game_ref(a), "verdict": a.verdict, "in_library": a.in_library, "in_wishlist": a.in_wishlist,
+            "snapshot_only": a.snapshot_only, "snapshot_as_of": a.snapshot_as_of,
             "wishlist_sources": sorted({w["source"] for w in a.wishlisted}), **platforms}
 
 
@@ -343,11 +350,13 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
         return len(rows), [_summary(a) for a in page]
 
     present: dict[int, dict[str, list[tuple[str, tuple[str, ...]]]]] = {}
+    evidence_sources: dict[int, dict[str, set[str]]] = {}  # game -> status -> the sources behind it
     wishlist_sources: dict[int, set[str]] = {}
     matching_copies = set()
     wanted_platforms = set(platforms)
     for gid, source_id, status, fmt, basis, copy_platforms in listing_evidence(conn, sources):
         evidence = present.setdefault(gid, {}).setdefault(status, [])
+        evidence_sources.setdefault(gid, {}).setdefault(status, set()).add(source_id)
         if basis is not None and copy_platforms:
             evidence.append((basis, copy_platforms))
         if status == "wishlisted":
@@ -372,11 +381,13 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
             continue
         kept.append(row)
     page = []
+    dates = evidence_dates(conn)
     for row in kept[offset:offset + limit]:
         seen = present.get(row["id"], {})
         verdict = next((v for v in VERDICTS if v in seen), "none")
+        dated, as_of = snapshot_only(verdict, evidence_sources.get(row["id"], {}).get(verdict, ()), dates)
         page.append({**dict(row), "verdict": verdict, "in_library": "owned" in seen,
-                     "in_wishlist": "wishlisted" in seen,
+                     "in_wishlist": "wishlisted" in seen, "snapshot_only": dated, "snapshot_as_of": as_of,
                      "wishlist_sources": sorted(wishlist_sources.get(row["id"], ())),
                      **_platform_fields(seen.get(verdict, ()))})
     return len(kept), page
@@ -400,5 +411,6 @@ def game_detail(conn: sqlite3.Connection, game_id: int, sources: Collection[str]
     return {"game": {**a.game, "game_type": kind["game_type"], "release_year": kind["release_year"]},
             "verdict": a.verdict, "in_library": a.in_library, "in_wishlist": a.in_wishlist,
             "in_library_or_wishlist": in_lib_or_wish,
+            "snapshot_only": a.snapshot_only, "snapshot_as_of": a.snapshot_as_of,
             "owned": [{**asdict(c), "platforms": list(c.platforms)} for c in a.owned],
             "wishlisted": list(a.wishlisted), "related": list(a.related), "aliases": aliases, "relations": relations}

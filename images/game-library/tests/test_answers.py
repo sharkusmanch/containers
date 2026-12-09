@@ -74,9 +74,11 @@ def test_ta_owned_and_microsoft_paid_are_one_game_with_two_copies(conn, load):
     assert (a.verdict, a.in_library, a.in_wishlist, a.wishlisted, a.related) == ("owned", True, False, (), ())
     assert a.owned == (  # ordered by source
         CopyView(("xbox-series",), "licensed", "microsoft-store", "digital", "owned", None, "paid", "xbox-microsoft",
-                 "2017-03-02", None, "xbox-microsoft/P1#digital", None, "Assassin's Creed IV Black Flag"),
+                 "2017-03-02", None, "xbox-microsoft/P1#digital", None, "Assassin's Creed IV Black Flag",
+                 False, "2026-12-04T09:00:00.000000Z"),
         CopyView(("xbox-one",), "observed", "microsoft-store", "digital", "owned", "Owned", None, "xbox-ta",
-                 None, None, "xbox-ta/1#digital", None, "Assassin’s Creed® IV: Black Flag"))
+                 None, None, "xbox-ta/1#digital", None, "Assassin’s Creed® IV: Black Flag",
+                 True, "2026-12-04T09:00:00.000000Z"))
 
 
 def test_game_pass_only_is_subscription_and_not_in_library(conn, load):
@@ -96,7 +98,8 @@ def test_steam_wishlist_and_game_pass_is_subscription_and_in_wishlist(conn, load
     resolve(conn, "steam-wishlist", "413150", sv)
     a = answer_for(conn, sv, ALL)
     assert (a.verdict, a.in_library, a.in_wishlist) == ("subscription", False, True)
-    assert a.wishlisted == ({"source": "steam-wishlist", "title": "Stardew Valley", "via_bundle": None},)
+    assert a.wishlisted == ({"source": "steam-wishlist", "title": "Stardew Valley", "via_bundle": None,
+                             "snapshot": False, "as_of": "2026-12-04T09:00:00.000000Z"},)
 
 
 def yakuza(conn):
@@ -138,7 +141,7 @@ def test_wishlisted_bundle_children_are_wishlisted_never_owned(conn, load):
     a = answer_for(conn, ids[4], ALL)
     assert (a.verdict, a.in_library, a.in_wishlist, a.owned) == ("wishlisted", False, True, ())
     assert a.wishlisted == ({"source": "xbox-wishlist", "title": "The Yakuza Remastered Collection",
-                             "via_bundle": bundle},)
+                             "via_bundle": bundle, "snapshot": False, "as_of": "2026-12-04T09:00:00.000000Z"},)
 
 
 def test_dlc_never_makes_the_base_game_owned(conn, load):
@@ -296,7 +299,7 @@ def test_title_rows_carry_the_resolved_game_and_none_while_unresolved(conn, load
     assert got == {("Halo 3", "owned"): h3, ("Obscure Indie", "owned"): indie, ("Unsure Thing", "owned"): None,
                    ("Croakwood", "wishlist"): None}
     assert title_rows(conn, sources={"steam-wishlist"})[0].as_dict() == {
-        "title": "Croakwood", "source": "wishlist", "game_id": None, "platforms": []}
+        "title": "Croakwood", "source": "wishlist", "game_id": None, "platforms": [], "snapshot_only": False}
 
 
 def test_two_games_with_one_title_stay_two_rows(conn, load):
@@ -361,7 +364,8 @@ def test_a_dlc_only_bundle_is_dlc_with_no_title_row_but_owned_as_itself(conn, lo
     a = answer_for(conn, bundle, ALL)  # the purchase is still a purchase
     assert (a.verdict, a.in_library, a.in_wishlist) == ("owned", True, True)
     assert views(a) == [("xbox-microsoft", "digital", "owned", None)]
-    assert a.wishlisted == ({"source": "xbox-wishlist", "title": "Minecraft Dungeons Ultimate DLC Bundle", "via_bundle": None},)
+    assert a.wishlisted == ({"source": "xbox-wishlist", "title": "Minecraft Dungeons Ultimate DLC Bundle", "via_bundle": None,
+                            "snapshot": False, "as_of": "2026-12-04T09:00:00.000000Z"},)
     for gid in (howl, base):  # it derives nothing, and the base game is not owned
         b = answer_for(conn, gid, ALL)
         assert (b.verdict, b.owned, b.wishlisted) == ("none", (), ())

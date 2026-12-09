@@ -12,13 +12,15 @@ class SourceDef:
     expected_interval_s: int
     proof: str
     required_chains: tuple[str, ...] = ()
+    # A one-time import that is never refreshed: its facts describe its `data_at`, not the present.
+    snapshot: bool = False
 
 
 REGISTRY: dict[str, SourceDef] = {
     s.id: s
     for s in (
         SourceDef("manual", "library", "manual", 0, "count"),
-        SourceDef("xbox-ta", "library", "manual", 0, "count"),
+        SourceDef("xbox-ta", "library", "manual", 0, "count", snapshot=True),
         SourceDef("xbox-microsoft", "library", "push", 86400, "pagination", ("licences", "orders")),
         SourceDef("steam", "library", "pull", 86400, "count"),
         SourceDef("xbox-wishlist", "wishlist", "pull", 900, "count"),

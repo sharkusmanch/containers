@@ -3,6 +3,7 @@ import sqlite3
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
+from .sources import REGISTRY
 from .timeutil import parse_ts
 
 EFFECTIVE_TITLE = "COALESCE(NULLIF(TRIM(o.title), ''), NULLIF(TRIM(e.title), ''), '')"
@@ -30,6 +31,8 @@ class SourceState:
     latest_attempt_outcome: str | None
     last_error: str | None
     entries: int
+    mode: str
+    snapshot: bool
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -64,7 +67,36 @@ def _state(conn: sqlite3.Connection, row, now: datetime) -> SourceState:
         data_at=row["accepted_generation"], last_complete_at=row["last_complete_at"],
         latest_attempt_at=row["latest_attempt_at"],
         latest_attempt_outcome=row["latest_attempt_outcome"], last_error=row["last_error"],
-        entries=counts["entries"])
+        entries=counts["entries"], **_registry_facts(row))
+
+
+def _registry_facts(row) -> dict:
+    known = REGISTRY.get(row["id"])
+    return {"mode": known.mode if known else row["mode"], "snapshot": bool(known and known.snapshot)}
+
+
+def evidence_dates(conn: sqlite3.Connection) -> dict[str, tuple[bool, str | None]]:
+    """source id -> (snapshot, data_at): how dated each source's evidence is (contract v0.9.0 section 1)."""
+    return {row["id"]: (_registry_facts(row)["snapshot"], row["accepted_generation"])
+            for row in conn.execute("SELECT id, mode, accepted_generation FROM source")}
+
+
+def snapshot_only(verdict: str, sources_of_verdict, dates: dict[str, tuple[bool, str | None]]
+                  ) -> tuple[bool, str | None]:
+    """(snapshot_only, snapshot_as_of) for an answer whose verdict is backed by copies from
+    `sources_of_verdict` (the sources of every counting copy whose status equals the verdict). True only
+    for a copy-status verdict whose every such copy comes from a snapshot source; `as_of` is then the
+    oldest of those sources' `data_at`."""
+    if verdict not in SNAPSHOT_VERDICTS:
+        return False, None
+    found = [dates.get(s, (False, None)) for s in sources_of_verdict]
+    if not found or not all(snap for snap, _ in found):
+        return False, None
+    stamps = sorted(at for _, at in found if at is not None)
+    return True, (stamps[0] if stamps else None)
+
+
+SNAPSHOT_VERDICTS = ("owned", "subscription", "unconfirmed", "no_longer_have")
 
 
 def source_state(conn: sqlite3.Connection, source_id: str, now: datetime) -> SourceState:

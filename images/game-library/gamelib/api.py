@@ -438,7 +438,8 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
                                              enabled) for title, spellings in queries]
             finally:
                 conn.execute("COMMIT")
-        sources = [{"id": s.id, "list": s.list, "state": s.state, "data_at": s.data_at} for s in states]
+        sources = [{"id": s.id, "list": s.list, "state": s.state, "data_at": s.data_at, "mode": s.mode,
+                    "snapshot": s.snapshot} for s in states]
         not_ready = [s.id for s in states if s.state != "ok"]
         return {"generated_at": fmt_ts(now),
                 "results": [{**a, "sources": sources, "not_ready_sources": not_ready} for a in answers]}

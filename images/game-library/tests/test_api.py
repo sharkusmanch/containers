@@ -42,7 +42,8 @@ def test_titles_require_gate(client, set_now, READ, FEEDS):
     assert ok.status_code == 200
     body = ok.json()
     assert [x["title"] for x in body["rows"]] == ["Game 0", "Game 1"]
-    assert body["rows"][0] == {"title": "Game 0", "source": "wishlist", "game_id": None, "platforms": []}
+    assert body["rows"][0] == {"title": "Game 0", "source": "wishlist", "game_id": None, "platforms": [],
+                                "snapshot_only": False}
     mine = [s for s in body["sources"] if s["id"] == "steam-wishlist"][0]
     assert (mine["state"], mine["latest_complete"], mine["entries"]) == ("ok", True, 2)
     assert client.get("/v1/titles", headers=READ).status_code == 200            # nothing required: never 503
