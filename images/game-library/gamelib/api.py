@@ -44,8 +44,9 @@ MATCH_QUERY_KEYS = {"title", "require", "kind"}
 MATCH_BODY_KEYS = {"titles", "aliases", "require", "kind"}
 GAMES_QUERY_KEYS = {"q", "list", "wishlist_store", "owned", "status", "platform", "format", "kind", "limit", "offset"}
 REVIEW_QUERY_KEYS = {"source", "limit", "offset"}
-# Each spelling costs ~0.1-0.2 s against a library of ~2k held games (difflib over the index), so a full batch
-# stays around 10 s, well inside the ingress's 60 s timeout.
+# Measured on the real library (~3,200 held games): each spelling costs ~0.7 s on a full core and ~1.5 s at a
+# 500m CPU limit, 98% of it difflib scoring in rules.match_title against every indexed title. A full batch can
+# therefore pass the gateway's timeout; the README tells clients to send at most ~10 titles per request.
 MAX_MATCH_TITLES = 50
 MAX_MATCH_ALIASES = 50  # spellings added by `aliases`, over the whole batch
 DEFAULT_PAGE, MAX_PAGE = 50, 500
