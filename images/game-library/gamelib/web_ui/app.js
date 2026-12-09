@@ -195,13 +195,21 @@ function setCollectionCount(tab, total) {
     document.createTextNode(number.format(total)), el("span", "sr", total === 1 ? " title" : " titles"));
 }
 
+// [visually hidden separator, visible text]: screen readers hear "…titles, 2,667 owned".
+function ownedCountParts(total) {
+  return [", ", number.format(total) + " owned"];
+}
+
 async function loadOwnedCount(tab) {
   const owned = tab.querySelector(".owned-count");
   if (!owned || owned.textContent || pendingCounts.has(owned)) return;
   pendingCounts.add(owned);
   try {
     const result = await fetchData("games?" + new URLSearchParams({list: "library", owned: "true", limit: "1"}));
-    if (Number.isInteger(result.total)) owned.textContent = number.format(result.total) + " owned";
+    if (Number.isInteger(result.total)) {
+      const [separator, text] = ownedCountParts(result.total);
+      owned.replaceChildren(el("span", "sr", separator), document.createTextNode(text));
+    }
   } catch {
     // The total alone still shows; the owned share is filled in on a later visit.
   } finally {

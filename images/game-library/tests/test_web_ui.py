@@ -50,6 +50,7 @@ const out = {};
   out.copyDated = c.copyDating({source: "xbox-ta", snapshot: true, as_of: "2026-12-01T01:07:32.000000Z"});
   out.copyCorrected = c.copyDating({source: "xbox-ta", snapshot: false, as_of: null});
   out.copyCurrent = c.copyDating({source: "xbox-microsoft", snapshot: false, as_of: "2026-12-08T13:07:54Z"});
+  out.ownedParts = c.ownedCountParts(2667);
   out.unconfirmed = ["resolved", "local_pinned", "local", "needs_review", "pending", undefined]
     .map(s => c.matchUnconfirmed(s));
   const attempt = async steps => {
@@ -109,3 +110,11 @@ def test_only_snapshot_copies_are_described_as_dated_imports(helpers):
                                     "Recorded 1 Dec 2026 by a one-time import")
     assert helpers["copyCorrected"] == ""  # a status the owner corrected is not seed evidence
     assert helpers["copyCurrent"] == ""
+
+
+def test_the_library_tab_reads_its_two_counts_apart(helpers):
+    """The tab's accessible name is "Library 3,229 titles, 2,667 owned", not "...titles2,667 owned": the
+    separator is visually hidden, the visible text keeps its layout."""
+    hidden, visible = helpers["ownedParts"]
+    assert hidden == ", " and visible in ("2,667 owned", "2.667 owned", "2 667 owned")
+    assert "Library 3,229 titles" + hidden + visible == "Library 3,229 titles, " + visible
