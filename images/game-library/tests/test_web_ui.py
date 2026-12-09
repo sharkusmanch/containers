@@ -47,6 +47,9 @@ const out = {};
   out.caption = c.snapshotCaption({snapshot_only: true, snapshot_as_of: "2026-12-01T01:07:32.000000Z"});
   out.captionCurrent = c.snapshotCaption({snapshot_only: false, snapshot_as_of: null});
   out.captionUndated = c.snapshotCaption({snapshot_only: true, snapshot_as_of: null});
+  out.copyDated = c.copyDating({source: "xbox-ta", snapshot: true, as_of: "2026-12-01T01:07:32.000000Z"});
+  out.copyCorrected = c.copyDating({source: "xbox-ta", snapshot: false, as_of: null});
+  out.copyCurrent = c.copyDating({source: "xbox-microsoft", snapshot: false, as_of: "2026-12-08T13:07:54Z"});
   out.unconfirmed = ["resolved", "local_pinned", "local", "needs_review", "pending", undefined]
     .map(s => c.matchUnconfirmed(s));
   const attempt = async steps => {
@@ -99,3 +102,10 @@ def test_a_redirect_to_sign_in_reads_as_an_expired_session(helpers):
 def test_the_script_writes_text_only():
     source = APP.read_text()
     assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function", source)
+
+
+def test_only_snapshot_copies_are_described_as_dated_imports(helpers):
+    assert helpers["copyDated"] in ("Recorded Dec 1, 2026 by a one-time import",
+                                    "Recorded 1 Dec 2026 by a one-time import")
+    assert helpers["copyCorrected"] == ""  # a status the owner corrected is not seed evidence
+    assert helpers["copyCurrent"] == ""

@@ -32,6 +32,8 @@ def mixed(tmp_path):
         ta("4", "Sold Thing", ownership="No longer have"),
         ta("5", "Mystery Thing", ownership="Something odd"),
         ta("6", "Both Owned"),
+        ta("8", "Corrected Pass", ownership="Xbox Game Pass"),
+        ta("9", "Reformatted Seed"),
     ], SEED_AT)
     deliver(path, "xbox-microsoft", [ms("m2", "Gears Tactics"), ms("m6", "Both Owned"),
                                      ms("m7", "Store Only")], MS_AT)
@@ -45,12 +47,16 @@ def mixed(tmp_path):
              "Mystery Thing": [("xbox-ta", "5")],
              "Both Owned": [("xbox-ta", "6"), ("xbox-microsoft", "m6")],
              "Store Only": [("xbox-microsoft", "m7")],
+             "Corrected Pass": [("xbox-ta", "8")], "Reformatted Seed": [("xbox-ta", "9")],
              "Wanted Game": [("steam-wishlist", "70"), ("xbox-wishlist", "x1")]}
     for n, (name, entries) in enumerate(pairs.items(), start=100):
         ids[name] = game(str(path), n, name)
         for sid, key in entries:
             resolve(str(path), sid, key, ids[name])
     with closing(connect(str(path))) as c:
+        # the owner's word on the status is not dated evidence; a format-only fix leaves the seed's status
+        manual.create(c, {"copy_id": "xbox-ta/8#digital", "status": "owned"}, ("xbox-ta",), NOW)
+        manual.create(c, {"copy_id": "xbox-ta/9#digital", "format": "disc"}, ("xbox-ta",), NOW)
         rec = manual.create(c, {"title": "Shelf Copy", "format": "disc", "platforms": ["ps5"]}, (), NOW)
         ids["Shelf Copy"] = review.keep_local(c, "manual", rec, NOW)["game"]["id"]
     return ids
@@ -174,7 +180,7 @@ def test_the_batched_list_and_the_detail_agree_on_snapshot_only(client, tmp_path
     flags = {d["game"]["name"]: d["snapshot_only"] for d in details.values()}
     assert flags == {"Halo Infinite": True, "Gears Tactics": False, "Old Disc Game": True, "Sold Thing": True,
                      "Mystery Thing": True, "Both Owned": False, "Store Only": False, "Wanted Game": False,
-                     "Shelf Copy": False}
+                     "Shelf Copy": False, "Corrected Pass": False, "Reformatted Seed": True}
 
 
 def test_bundle_derived_seed_copies_count_as_snapshot(client, tmp_path, READ):
@@ -199,3 +205,32 @@ def test_bundle_derived_seed_copies_count_as_snapshot(client, tmp_path, READ):
         assert d["owned"][0]["via_bundle"] == parent and d["owned"][0]["snapshot"] is True
         for row in (listed[name], filtered[name]):
             assert (row["snapshot_only"], row["snapshot_as_of"]) == (True, SEED_AT)
+
+
+def test_a_status_correction_is_the_owners_word_on_every_path(client, tmp_path, READ):
+    ids = mixed(tmp_path)
+    m = match(client, READ, "Corrected Pass")
+    assert (m["verdict"], m["in_library"], m["snapshot_only"], m["snapshot_as_of"]) == ("owned", True, False, None)
+    [copy] = m["owned"]
+    assert (copy["source"], copy["snapshot"], copy["as_of"]) == ("xbox-ta", False, None)
+    d = detail(client, READ, ids["Corrected Pass"])
+    assert (d["verdict"], d["snapshot_only"], d["owned"][0]["snapshot"]) == ("owned", False, False)
+    for params in ({}, {"list": "library"}):
+        games = client.get("/v1/games", params={**params, "limit": 500}, headers=READ).json()["games"]
+        row = next(g for g in games if g["id"] == ids["Corrected Pass"])
+        assert (row["verdict"], row["snapshot_only"], row["snapshot_as_of"]) == ("owned", False, None), params
+    rows = client.get("/v1/titles", headers=READ).json()["rows"]
+    assert [r["snapshot_only"] for r in rows if r["title"] == "Corrected Pass"] == [False]
+
+
+def test_a_correction_that_leaves_the_status_keeps_the_seed_date(client, tmp_path, READ):
+    ids = mixed(tmp_path)
+    m = match(client, READ, "Reformatted Seed")
+    assert (m["verdict"], m["snapshot_only"], m["snapshot_as_of"]) == ("owned", True, SEED_AT)
+    [copy] = m["owned"]
+    assert (copy["format"], copy["snapshot"], copy["as_of"]) == ("disc", True, SEED_AT)
+    assert detail(client, READ, ids["Reformatted Seed"])["snapshot_only"] is True
+    games = client.get("/v1/games", params={"list": "library", "limit": 500}, headers=READ).json()["games"]
+    assert next(g for g in games if g["id"] == ids["Reformatted Seed"])["snapshot_only"] is True
+    rows = client.get("/v1/titles", headers=READ).json()["rows"]
+    assert [r["snapshot_only"] for r in rows if r["title"] == "Reformatted Seed"] == [True]

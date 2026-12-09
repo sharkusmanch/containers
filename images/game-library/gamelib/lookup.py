@@ -53,7 +53,7 @@ from .games import BUNDLE_LINKS, DLC_SQL, candidates, game_child_sql
 from .match.rules import Candidate, MatchResult, match_title
 from .match.signature import signature
 from .normalize import norm
-from .readiness import evidence_dates, snapshot_only
+from .readiness import copy_dating, evidence_dates, snapshot_only
 from .resolve import DLC_ONLY_BUNDLE, EFFECTIVE_KIND
 from .titles import ACTIVE, ATTACHED, ENTRY_FROM
 
@@ -303,7 +303,7 @@ def _build(conn, index: Index, query: str, found: Found, review: int | None, sou
         if main is not None:
             out["game"] = _game_ref(main)
             present: set[str] = set()
-            counted: list[tuple[str, str]] = []  # (status, source) of every counting copy
+            counted: list[tuple[str, tuple[bool, str | None]]] = []  # (status, (snapshot, as_of)) per counting copy
             in_library = in_wishlist = edition_owned = False
             for g, a, via, rv in parts:
                 out["owned"] += [{**asdict(c), "platforms": list(c.platforms), "via_edition": via,
@@ -312,14 +312,14 @@ def _build(conn, index: Index, query: str, found: Found, review: int | None, sou
                 edition_owned |= via is not None and any(c.status == "owned" for c in a.owned)
                 if g in counting:
                     present |= {c.status for c in a.owned} | ({"wishlisted"} if a.wishlisted else set())
-                    counted += [(c.status, c.source) for c in a.owned]
+                    counted += [(c.status, (c.snapshot, c.as_of)) for c in a.owned]
                     in_library |= any(c.status == "owned" for c in a.owned)
                     in_wishlist |= bool(a.wishlisted)
                 for rel in a.related:
                     if rel["id"] not in members and rel["id"] != review:
                         related.setdefault(rel["id"], dict(rel))
             verdict = next((v for v in VERDICTS if v in present), "none")
-            dated, as_of = snapshot_only(verdict, [src for st, src in counted if st == verdict], evidence_dates(conn))
+            dated, as_of = snapshot_only(verdict, [d for st, d in counted if st == verdict])
             out.update(verdict=verdict, in_library=in_library, snapshot_only=dated, snapshot_as_of=as_of,
                        in_wishlist=in_wishlist, in_library_or_wishlist=in_library or in_wishlist,
                        edition_owned=edition_owned,
@@ -414,13 +414,14 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
         return len(rows), [{**_summary(a), "match_state": state[a.game["id"]]} for a in page]
 
     present: dict[int, dict[str, list[tuple[str, tuple[str, ...]]]]] = {}
-    evidence_sources: dict[int, dict[str, set[str]]] = {}  # game -> status -> the sources behind it
+    evidence_dating: dict[int, dict[str, set[tuple[bool, str | None]]]] = {}  # game -> status -> copy dating
     wishlist_sources: dict[int, set[str]] = {}
     matching_copies = set()
     wanted_platforms = set(platforms)
-    for gid, source_id, status, fmt, basis, copy_platforms in listing_evidence(conn, sources):
+    dates = evidence_dates(conn)
+    for gid, source_id, status, fmt, basis, copy_platforms, owner in listing_evidence(conn, sources):
         evidence = present.setdefault(gid, {}).setdefault(status, [])
-        evidence_sources.setdefault(gid, {}).setdefault(status, set()).add(source_id)
+        evidence_dating.setdefault(gid, {}).setdefault(status, set()).add(copy_dating(source_id, owner, dates))
         if basis is not None and copy_platforms:
             evidence.append((basis, copy_platforms))
         if status == "wishlisted":
@@ -445,12 +446,11 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
             continue
         kept.append(row)
     page = []
-    dates = evidence_dates(conn)
     state = match_states(conn, [row["id"] for row in kept[offset:offset + limit]])
     for row in kept[offset:offset + limit]:
         seen = present.get(row["id"], {})
         verdict = next((v for v in VERDICTS if v in seen), "none")
-        dated, as_of = snapshot_only(verdict, evidence_sources.get(row["id"], {}).get(verdict, ()), dates)
+        dated, as_of = snapshot_only(verdict, evidence_dating.get(row["id"], {}).get(verdict, ()))
         page.append({**dict(row), "verdict": verdict, "in_library": "owned" in seen,
                      "in_wishlist": "wishlisted" in seen, "snapshot_only": dated, "snapshot_as_of": as_of,
                      "match_state": state[row["id"]],

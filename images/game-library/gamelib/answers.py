@@ -39,9 +39,9 @@ from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 
 from .games import BUNDLE_LINKS, DLC_SQL, STUB_WHERE, game_child_sql
-from .readiness import EFFECTIVE_TITLE, evidence_dates, snapshot_only
+from .readiness import EFFECTIVE_TITLE, copy_dating, evidence_dates, snapshot_only
 from .resolve import DLC_ONLY_BUNDLE, EFFECTIVE_KIND
-from .titles import ACTIVE, ATTACHED, ENTRY_FROM, copy_join
+from .titles import ACTIVE, ATTACHED, ENTRY_FROM, copy_join, owner_status_sql
 
 VERDICTS = ("owned", "subscription", "wishlisted", "unconfirmed", "no_longer_have")  # strongest first
 _RELATED_KINDS = {"remaster_of": "has_remaster", "remake_of": "has_remake", "port_of": "has_port"}
@@ -121,8 +121,9 @@ def _in_a_bundle(conn: sqlite3.Connection, game_id: int) -> bool:
 
 
 def listing_evidence(conn: sqlite3.Connection, sources: Collection[str]
-                     ) -> Iterator[tuple[int, str, str, str | None, str | None, tuple[str, ...]]]:
-    """Yield (game id, source id, status, format, platform basis, platforms) for all counted copies and wishlist entries.
+                     ) -> Iterator[tuple[int, str, str, str | None, str | None, tuple[str, ...], bool]]:
+    """Yield (game id, source id, status, format, platform basis, platforms, owner status) for all counted copies
+    and wishlist entries; `owner status` says a manual correction sets the copy's status (`owner_status_sql`).
 
     Read each source row once. A resolved game-kind bundle contributes the same evidence to
     each game child as it does in the individual copy and wishlist queries.
@@ -134,18 +135,20 @@ def listing_evidence(conn: sqlite3.Connection, sources: Collection[str]
         children.setdefault(parent, set()).add(child)
 
     src = json.dumps(sorted(sources))
+    corrections = "manual" in sources
     for kind, columns, join in (
-            ("library", "c.status, c.format, c.platform_basis, c.platforms", copy_join("manual" in sources)),
-            ("wishlist", "'wishlisted', NULL, NULL, NULL", "")):
+            ("library", f"c.status, c.format, c.platform_basis, c.platforms, {owner_status_sql(corrections)}",
+             copy_join(corrections)),
+            ("wishlist", "'wishlisted', NULL, NULL, NULL, 0", "")):
         rows = conn.execute(
             f"SELECT r.game_id, e.source_id, {columns}, (r.state = 'resolved' AND {EFFECTIVE_KIND} = 'game') AS derives "
             f"{ENTRY_FROM} {join} WHERE {ACTIVE} AND {_COUNTS} AND s.list = ? AND {_IN_SOURCES}", (kind, src))
-        for gid, source_id, status, fmt, basis, raw_platforms, derives in rows:
+        for gid, source_id, status, fmt, basis, raw_platforms, owner, derives in rows:
             platforms = tuple(json.loads(raw_platforms)) if raw_platforms else ()
-            yield gid, source_id, status, fmt, basis, platforms
+            yield gid, source_id, status, fmt, basis, platforms, bool(owner)
             if derives:
                 for child in children.get(gid, ()):
-                    yield child, source_id, status, fmt, basis, platforms
+                    yield child, source_id, status, fmt, basis, platforms, bool(owner)
 
 
 Dates = dict[str, tuple[bool, str | None]]  # source id -> (snapshot, data_at), from `readiness.evidence_dates`
@@ -154,7 +157,8 @@ Dates = dict[str, tuple[bool, str | None]]  # source id -> (snapshot, data_at), 
 def _copies(conn: sqlite3.Connection, game_id: int, sources: str, corrections: bool,
             dates: Dates) -> tuple[CopyView, ...]:
     base = f"{ENTRY_FROM} {copy_join(corrections)} WHERE {ACTIVE} AND s.list = 'library' AND {_IN_SOURCES}"
-    cols = _COPY_COLS + (", c.manual_id" if corrections else ", NULL AS manual_id")
+    cols = _COPY_COLS + (", c.manual_id" if corrections else ", NULL AS manual_id") + \
+        f", {owner_status_sql(corrections)} AS owner_status"
     rows = conn.execute(f"SELECT {cols}, NULL AS via {base} AND r.game_id = ? AND {_COUNTS}",
                         (sources, game_id)).fetchall()
     if _in_a_bundle(conn, game_id):
@@ -164,7 +168,7 @@ def _copies(conn: sqlite3.Connection, game_id: int, sources: str, corrections: b
     return tuple(CopyView(tuple(json.loads(r["platforms"])), r["platform_basis"], r["storefront"], r["format"],
                           r["status"], r["status_detail"] or None, r["evidence"], r["source_id"], r["acquired_at"],
                           r["via"], r["copy_id"], r["manual_id"], r["source_title"],
-                          *dates.get(r["source_id"], (False, None))) for r in rows)
+                          *copy_dating(r["source_id"], r["owner_status"], dates)) for r in rows)
 
 
 def _wishes(conn: sqlite3.Connection, game_id: int, sources: str, dates: Dates) -> tuple[dict, ...]:
@@ -209,7 +213,7 @@ def answer_for(conn: sqlite3.Connection, game_id: int, sources: Collection[str])
     owned, wishes = _copies(conn, game_id, src, corrections, dates), _wishes(conn, game_id, src, dates)
     present = {c.status for c in owned} | ({"wishlisted"} if wishes else set())
     verdict = next((v for v in VERDICTS if v in present), "none")
-    dated, as_of = snapshot_only(verdict, [c.source for c in owned if c.status == verdict], dates)
+    dated, as_of = snapshot_only(verdict, [(c.snapshot, c.as_of) for c in owned if c.status == verdict])
     return GameAnswer(
         game={"id": g["id"], "igdb_id": g["igdb_id"], "name": g["name"]},
         owned=owned, wishlisted=wishes, related=_related(conn, game_id, src, corrections, dates),

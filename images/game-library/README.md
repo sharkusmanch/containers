@@ -281,7 +281,9 @@ dated they are.
 - Source objects (`/v1/sources`, and `sources` in `/v1/titles` and `/v1/match`): `mode` (`push`, `pull` or
   `manual`) and `snapshot` (bool). `data_at` is unchanged.
 - Copies (`owned[]`) and wishlist entries (`wishlisted[]`) in `/v1/match` and `/v1/games/{id}`: `snapshot`
-  (from their source) and `as_of` (that source's `data_at`, or null when it has none).
+  (from their source) and `as_of` (that source's `data_at`, or null when it has none). A copy whose manual
+  correction sets its `status` has `snapshot: false` and `as_of: null` (the status is the owner's word, and
+  corrections record no time); a correction of other fields only leaves the source's values.
 - Answers (each `/v1/match` result, `/v1/games/{id}`, each `/v1/games` summary): `snapshot_only` is true when
   the verdict is `owned`, `subscription`, `unconfirmed` or `no_longer_have` and every counting copy with that
   status comes from a snapshot source; `snapshot_as_of` is then that source's `data_at`, else null. Never

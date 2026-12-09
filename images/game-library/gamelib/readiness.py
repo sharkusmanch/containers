@@ -81,15 +81,23 @@ def evidence_dates(conn: sqlite3.Connection) -> dict[str, tuple[bool, str | None
             for row in conn.execute("SELECT id, mode, accepted_generation FROM source")}
 
 
-def snapshot_only(verdict: str, sources_of_verdict, dates: dict[str, tuple[bool, str | None]]
-                  ) -> tuple[bool, str | None]:
-    """(snapshot_only, snapshot_as_of) for an answer whose verdict is backed by copies from
-    `sources_of_verdict` (the sources of every counting copy whose status equals the verdict). True only
-    for a copy-status verdict whose every such copy comes from a snapshot source; `as_of` is then the
-    oldest of those sources' `data_at`."""
+def copy_dating(source_id: str, owner_status: bool, dates: dict[str, tuple[bool, str | None]]
+                ) -> tuple[bool, str | None]:
+    """(snapshot, as_of) of one copy: its source's, unless a manual correction sets its status. Then the
+    status is the owner's word, not dated evidence, and no time is recorded for it: (False, None)."""
+    if owner_status:
+        return False, None
+    return dates.get(source_id, (False, None))
+
+
+def snapshot_only(verdict: str, dating_of_verdict) -> tuple[bool, str | None]:
+    """(snapshot_only, snapshot_as_of) for an answer whose verdict is backed by copies dated
+    `dating_of_verdict` ((snapshot, as_of) of every counting copy whose status equals the verdict, from
+    `copy_dating`). True only for a copy-status verdict whose every such copy is a snapshot; `as_of` is then
+    the oldest of their dates."""
     if verdict not in SNAPSHOT_VERDICTS:
         return False, None
-    found = [dates.get(s, (False, None)) for s in sources_of_verdict]
+    found = list(dating_of_verdict)
     if not found or not all(snap for snap, _ in found):
         return False, None
     stamps = sorted(at for _, at in found if at is not None)

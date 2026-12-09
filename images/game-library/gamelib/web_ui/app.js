@@ -356,6 +356,14 @@ function detailSection(title, items) {
   return section;
 }
 
+// A copy whose status rests on a one-time import. A status the owner corrected is not (snapshot: false).
+function copyDating(copy) {
+  const dated = "snapshot" in copy ? copy.snapshot === true : copy.source === "xbox-ta";
+  if (!dated) return "";
+  const recorded = date(copy.as_of) || sourceDate(copy.source);
+  return recorded ? "Recorded " + recorded + " by a one-time import" : "Dated import record";
+}
+
 function copyRecord(copy, params) {
   const record = el("div", "record");
   const head = el("div", "record-head");
@@ -376,10 +384,8 @@ function copyRecord(copy, params) {
   const context = [];
   if (copy.status_detail && copy.status_detail.toLowerCase() !== label(copy.status).toLowerCase()) context.push(copy.status_detail);
   if (copy.acquired_at) context.push("Acquired " + date(copy.acquired_at));
-  if (copy.snapshot || copy.source === "xbox-ta") {
-    const recorded = date(copy.as_of) || sourceDate(copy.source);
-    context.push(recorded ? "Recorded " + recorded + " by a one-time import" : "Dated import record");
-  }
+  const dating = copyDating(copy);
+  if (dating) context.push(dating);
   if (context.length) record.append(el("p", "meta", context.join(" · ")));
   if (copy.via_bundle) {
     const via = el("p", "meta");

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from .games import BUNDLE_LINKS, STUB_WHERE, game_child_sql
 from .normalize import norm
-from .readiness import EFFECTIVE_TITLE, evidence_dates
+from .readiness import EFFECTIVE_TITLE, copy_dating, evidence_dates
 from .resolve import EFFECTIVE_KIND
 
 
@@ -36,10 +36,18 @@ ACTIVE = "e.gone_at IS NULL AND COALESCE(o.ignored, 0) = 0"
 # The resolution may attach the entry to `g`: only a resolved one reaches an IGDB game; any other points at
 # the entry's own provisional game.
 ATTACHED = "(r.state = 'resolved' OR (g.provisional_source = e.source_id AND g.provisional_key = e.source_key))"
-_LIBRARY_COLS = ", c.status, c.format, c.platforms"
+_LIBRARY_COLS = ", c.status, c.format, c.platforms, c.copy_id"
 _GAMES = f"{ACTIVE} AND {EFFECTIVE_KIND} = 'game'"
 # A row's game: the IGDB game of a resolved entry, the provisional game of a local one; None while unresolved.
 _ROW_GAME = f"CASE WHEN r.state IN ('resolved', 'local') AND {ATTACHED} THEN r.game_id END"
+
+
+def owner_status_sql(corrections: bool) -> str:
+    """1 when an applied manual correction sets the copy's status (`c` is the joined copy), else 0."""
+    if not corrections:
+        return "0"
+    return ("EXISTS (SELECT 1 FROM copy_correction m WHERE m.copy_id = c.copy_id "
+            "AND json_type(m.fields, '$.status') IS NOT NULL)")
 
 
 def copy_join(corrections: bool) -> str:
@@ -77,12 +85,14 @@ def title_rows(conn: sqlite3.Connection, *,
     dates = evidence_dates(conn)
     wanted = lambda r: sources is None or r["source_id"] in sources
     if "library" in lists:
-        join = copy_join(sources is None or "manual" in sources)
-        for sql in (_own_rows_sql(_LIBRARY_COLS, join), _child_rows_sql(_LIBRARY_COLS, join)):
+        corrections = sources is None or "manual" in sources
+        join = copy_join(corrections)
+        cols = _LIBRARY_COLS + f", {owner_status_sql(corrections)} AS owner_status"
+        for sql in (_own_rows_sql(cols, join), _child_rows_sql(cols, join)):
             for r in conn.execute(sql, ("library",)):
                 if wanted(r) and r["status"] in statuses and r["format"] not in exclude_formats:
                     found.append((r["title"], r["status"], r["game_id"], tuple(json.loads(r["platforms"])),
-                                  dates.get(r["source_id"], (False, None))[0]))
+                                  copy_dating(r["source_id"], r["owner_status"], dates)[0]))
     if "wishlist" in lists:
         for sql in (_own_rows_sql("", ""), _child_rows_sql("", "")):
             for r in conn.execute(sql, ("wishlist",)):
