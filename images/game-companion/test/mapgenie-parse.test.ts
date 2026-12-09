@@ -55,6 +55,12 @@ describe("CHALLENGE", () => {
     expect(CHALLENGE.test("<title>Just a moment...</title>")).toBe(true);
     expect(CHALLENGE.test("<title>Example Quest map</title>")).toBe(false);
   });
+
+  it("matches a Fastly client challenge, by its title or its asset path", () => {
+    expect(CHALLENGE.test("<title>Client Challenge</title>")).toBe(true);
+    expect(CHALLENGE.test('<script src="/_fs-ch-AbC123/script.js"></script>')).toBe(true);
+    expect(CHALLENGE.test('<a href="/example-quest/challenges">Challenges</a>')).toBe(false);
+  });
 });
 
 describe("parseSitemap", () => {

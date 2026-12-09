@@ -351,6 +351,16 @@ describe("MapGenieReader", () => {
     expect(challengeStops).toBe(1);
   });
 
+  it("a Fastly client challenge page blocks reads", async () => {
+    replies.set(TOWN_PAGE, ok("<html><title>Client Challenge</title></html>"));
+    const failure = await reader()
+      .readGame("example-quest", ["town"])
+      .catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(MapGenieBlocked);
+    expect((failure as MapGenieBlocked).reason).toBe("challenge");
+    expect(challengeStops).toBe(1);
+  });
+
   it("does not take a page that parses for a challenge", async () => {
     replies.set(TOWN_PAGE, ok(`${TOWN_HTML}<script src="/recaptcha.js"></script>`));
     await reader().readGame("example-quest", ["town"]);

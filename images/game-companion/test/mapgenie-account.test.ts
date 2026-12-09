@@ -236,6 +236,9 @@ function expectNoSecret(text: string, secrets: string[]): void {
   }
 }
 
+const FASTLY_CHALLENGE =
+  '<html><head><title>Client Challenge</title></head><body><script src="/_fs-ch-AbC123/script.js"></script></body></html>';
+
 describe("Redactor", () => {
   it("blanks a value in every form it is remembered in", () => {
     const r = new Redactor();
@@ -562,6 +565,13 @@ describe("MapGenieAccount: a failed sign-in", () => {
     [
       "is a challenge page",
       { status: 200, text: "<html><div class='cf-turnstile'></div></html>" },
+      "challenge or CAPTCHA",
+      "login/rejected",
+      1,
+    ],
+    [
+      "is a Fastly client challenge",
+      { status: 200, text: FASTLY_CHALLENGE },
       "challenge or CAPTCHA",
       "login/rejected",
       1,

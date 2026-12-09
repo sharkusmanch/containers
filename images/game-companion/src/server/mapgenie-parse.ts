@@ -60,9 +60,12 @@ export interface MapProgress {
   mismatches: number;
 }
 
-/** Text that marks a bot-check page served in place of the one asked for. */
+/**
+ * Text that marks a bot-check page served in place of the one asked for: Cloudflare's, a CAPTCHA,
+ * or Fastly's "Client Challenge" (a 200 whose scripts load from `/_fs-ch-<id>/`; seen 2026-12-08).
+ */
 export const CHALLENGE =
-  /captcha|turnstile|cf-chl|challenge-platform|just a moment|attention required/i;
+  /captcha|turnstile|cf-chl|challenge-platform|just a moment|attention required|<title>\s*client challenge|\/_fs-ch-/i;
 
 const NO_GROUP = "(no group)";
 
