@@ -1,0 +1,25 @@
+#!/bin/bash
+# Run one Forgejo job per iteration, then wipe the container's process and file
+# state so nothing (daemons, files, secrets) leaks into the next job.
+set -u
+
+RUNNER_CONFIG="${RUNNER_CONFIG:-/config/config.yaml}"
+RUNNER_SCRUB_DIRS="${RUNNER_SCRUB_DIRS:-/data /tmp}"
+
+while true; do
+  for dir in $RUNNER_SCRUB_DIRS; do
+    # Contents only: the directory itself is often a mount point.
+    [ -d "$dir" ] && find "$dir" -mindepth 1 -delete 2>/dev/null
+  done
+
+  forgejo-runner -c "$RUNNER_CONFIG" one-job --wait
+  rc=$?
+
+  # Kill every other process in this PID namespace (PID 1 and ourselves are spared).
+  kill -9 -1 2>/dev/null
+
+  # 0 = job done, 2 = no job available; anything else is trouble reaching Forgejo.
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+    sleep 10
+  fi
+done
