@@ -35,13 +35,27 @@ export interface MapGenieHttpOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   log?: (line: string, extra?: Record<string, string | number>) => void;
+  /** Sent with every request; `DEFAULT_USER_AGENT` when not given. */
+  userAgent?: string;
 }
 
 export const BASE_URL = "https://mapgenie.io";
-export const USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+/**
+ * The companion says what it is. Since 2026-12-08 Map Genie's CDN (Fastly) answers a browser's
+ * user agent on a connection that is not a browser's with its client challenge, and lets an
+ * honest one through.
+ */
+export const DEFAULT_USER_AGENT =
+  "game-companion (self-hosted; reads its owner's Map Genie progress)";
+
+/** The user agent with the companion's version in it. */
+export function userAgentFor(version: string): string {
+  return `game-companion/${version} (self-hosted; reads its owner's Map Genie progress)`;
+}
 
 const STATE_FILE = "state.json";
+/** What the canary asks for: in the allowlist already, and the first thing a sign-in needs. */
+const LOGIN_PROBE_PATH = "/login";
 const MIN_GAP_MS = 2000;
 const REQUEST_TIMEOUT_MS = 25_000;
 const BACKOFF_START_MS = 60_000;
@@ -99,6 +113,7 @@ export class MapGenieHttp {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly log: (line: string, extra?: Record<string, string | number>) => void;
+  private readonly userAgent: string;
 
   private day = "";
   private count = 0;
@@ -127,6 +142,7 @@ export class MapGenieHttp {
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? realSleep;
     this.log = opts.log ?? (() => undefined);
+    this.userAgent = opts.userAgent ?? DEFAULT_USER_AGENT;
   }
 
   /** Reads `<stateDir>/state.json`. A missing file starts fresh; a damaged one never lifts a limit. Never rejects. */
@@ -185,7 +201,23 @@ export class MapGenieHttp {
     init: { headers?: Record<string, string>; body?: string } = {},
   ): Promise<HttpReply> {
     if (!isAllowed(method, path)) return Promise.reject(new MapGenieBlocked("forbidden"));
-    const run = this.queue.then(() => this.run(method, path, kind, init));
+    return this.enqueue(() => this.run(method, path, kind, init, false));
+  }
+
+  /**
+   * The canary's one request: the sign-in form, asked for with no cookie. It waits its turn,
+   * keeps the spacing, spends from the budget and respects a backoff like any other, but it is
+   * made during a challenge block, and a challenge in its reply starts none: it only looks. The
+   * reply is handed back as it came, for the caller to judge; it is not counted.
+   */
+  probe(): Promise<HttpReply> {
+    return this.enqueue(() =>
+      this.run("GET", LOGIN_PROBE_PATH, null, { headers: { Accept: "text/html" } }, true),
+    );
+  }
+
+  private enqueue(task: () => Promise<HttpReply>): Promise<HttpReply> {
+    const run = this.queue.then(task);
     this.queue = run.then(
       () => undefined,
       () => undefined,
@@ -248,21 +280,25 @@ export class MapGenieHttp {
     }
   }
 
-  private checkBlocks(): void {
-    if (this.challengeBlocked()) throw new MapGenieBlocked("challenge");
+  private checkBlocks(probe: boolean): void {
+    if (!probe && this.challengeBlocked()) throw new MapGenieBlocked("challenge");
     if (this.now() < this.backoffUntil) throw new MapGenieBlocked("backoff");
   }
 
-  /** One request's turn: nothing else is in flight while this runs. */
+  /**
+   * One request's turn: nothing else is in flight while this runs. `kind` is null for the
+   * canary's probe, which is not counted; `probe` lets it past a challenge block.
+   */
   private async run(
     method: "GET" | "POST",
     path: string,
-    kind: RequestKind,
+    kind: RequestKind | null,
     init: { headers?: Record<string, string>; body?: string },
+    probe: boolean,
   ): Promise<HttpReply> {
     // Checked again here, so nothing reaches `fetch` without having passed it.
     if (!isAllowed(method, path)) throw new MapGenieBlocked("forbidden");
-    this.checkBlocks();
+    this.checkBlocks(probe);
     this.rollDay();
     if (this.count >= this.dailyBudget) {
       if (this.budgetLoggedDay !== this.day) {
@@ -277,7 +313,7 @@ export class MapGenieHttp {
 
     // A block may have been set during the wait (`stopForChallenge` is public), and the wait
     // may have crossed midnight.
-    this.checkBlocks();
+    this.checkBlocks(probe);
     this.rollDay();
     this.count += 1;
     // On disk before the request goes out, so a crash cannot hand the request back. If it cannot
@@ -289,19 +325,19 @@ export class MapGenieHttp {
 
     const reply = await this.send(method, path, init);
     if (reply === null) {
-      this.record(kind, "error");
+      if (kind !== null) this.record(kind, "error");
       throw new MapGenieHttpError(null);
     }
 
     const { status } = reply;
-    if ((status === 403 || status === 503) && CHALLENGE.test(reply.text)) {
+    if (!probe && (status === 403 || status === 503) && CHALLENGE.test(reply.text)) {
       this.stopForChallenge();
-      this.record(kind, "error");
+      if (kind !== null) this.record(kind, "error");
       await this.writes;
       throw new MapGenieBlocked("challenge");
     }
     if (status === 429 || (status >= 500 && status <= 599)) {
-      this.record(kind, "error");
+      if (kind !== null) this.record(kind, "error");
       this.backoffMs =
         this.backoffMs === 0 ? BACKOFF_START_MS : Math.min(this.backoffMs * 2, BACKOFF_MAX_MS);
       this.backoffUntil = this.now() + this.backoffMs;
@@ -334,7 +370,7 @@ export class MapGenieHttp {
     try {
       const response = await this.doFetch(BASE_URL + path, {
         method,
-        headers: { "User-Agent": USER_AGENT, ...init.headers },
+        headers: { "User-Agent": this.userAgent, ...init.headers },
         ...(init.body === undefined ? {} : { body: init.body }),
         redirect: "manual",
         signal: controller.signal,

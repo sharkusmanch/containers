@@ -65,6 +65,9 @@ const FAMILIES = [
   "signin_blocked",
   "challenge_blocked",
   "budget_exhausted",
+  "canary_ok",
+  "canary_challenged",
+  "canary_last_check_timestamp_seconds",
 ];
 
 describe("renderMapGenieMetrics", () => {
@@ -175,6 +178,12 @@ describe("renderMapGenieMetrics", () => {
         `# HELP ${P}budget_exhausted 1 when the daily request budget is used up.`,
         `# TYPE ${P}budget_exhausted gauge`,
         `${P}budget_exhausted 1`,
+        `# HELP ${P}canary_ok 1 when the last anonymous check got Map Genie's sign-in form.`,
+        `# TYPE ${P}canary_ok gauge`,
+        `# HELP ${P}canary_challenged 1 when the last anonymous check got a bot-check page.`,
+        `# TYPE ${P}canary_challenged gauge`,
+        `# HELP ${P}canary_last_check_timestamp_seconds Unix time of the last anonymous check of Map Genie.`,
+        `# TYPE ${P}canary_last_check_timestamp_seconds gauge`,
         "",
       ].join("\n"),
     );
@@ -186,6 +195,29 @@ describe("renderMapGenieMetrics", () => {
         `# TYPE ${P}configured gauge\n` +
         `${P}configured 0\n`,
     );
+  });
+
+  it("renders the canary's last result, and nothing for it before the first check", () => {
+    const lines = (canary: MapGenieSnapshot["canary"]) =>
+      samples(renderMapGenieMetrics(snapshot(canary === undefined ? {} : { canary }))).filter((l) =>
+        l.includes("canary"),
+      );
+    expect(lines(undefined)).toStrictEqual([]);
+    expect(lines({ result: null, checkedAt: null })).toStrictEqual([]);
+    const at = Date.UTC(2026, 11, 8, 22, 0, 0) + 999;
+    expect(lines({ result: "ok", checkedAt: at })).toStrictEqual([
+      `${P}canary_ok 1`,
+      `${P}canary_challenged 0`,
+      `${P}canary_last_check_timestamp_seconds ${Math.floor(at / 1000)}`,
+    ]);
+    expect(lines({ result: "challenge", checkedAt: at }).slice(0, 2)).toStrictEqual([
+      `${P}canary_ok 0`,
+      `${P}canary_challenged 1`,
+    ]);
+    expect(lines({ result: "error", checkedAt: at }).slice(0, 2)).toStrictEqual([
+      `${P}canary_ok 0`,
+      `${P}canary_challenged 0`,
+    ]);
   });
 
   it("keeps every family's HELP and TYPE lines when no game has data", () => {

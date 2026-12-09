@@ -118,6 +118,7 @@ nothing but an address typed on that device is ever framed.
 | `MAPGENIE_POLL_MS`         | No       | Least time between two reads of one game while it is played (default `300000`; values under `120000` are raised to it)                                                                             |
 | `MAPGENIE_FINAL_DELAY_MS`  | No       | How long after play stops the one last read is made (default `180000`)                                                                                                                             |
 | `MAPGENIE_DAILY_BUDGET`    | No       | Requests to Map Genie allowed per UTC day (default `400`)                                                                                                                                          |
+| `MAPGENIE_CANARY_MS`       | No       | Time between two anonymous checks of Map Genie's sign-in page (default `21600000`, 6 h; `0` turns them off; other values under `600000` are raised to it)                                          |
 | `PORT`                     | No       | Listening port (default `8080`)                                                                                                                                                                    |
 | `STATIC_DIR`               | No       | Directory of the built front end (default `/app/dist/web`)                                                                                                                                         |
 
@@ -267,8 +268,10 @@ metrics carry `game_companion_mapgenie_configured 0` alone.
 | `MAPGENIE_POLL_MS`        | `300000` | Least time between two reads of one game. Values under `120000` are raised to it   |
 | `MAPGENIE_FINAL_DELAY_MS` | `180000` | How long after play stops the one last read is made                                |
 | `MAPGENIE_DAILY_BUDGET`   | `400`    | Requests allowed per UTC day; `game_companion_mapgenie_budget_exhausted` is 1 at 0 |
+| `MAPGENIE_CANARY_MS`      | 6 h      | Time between two canary checks (below); `0` turns them off, else at least 10 min   |
 
-A value that is not a positive integer stops the service at start.
+A value that is not a positive integer (a whole number, for `MAPGENIE_CANARY_MS`) stops the
+service at start.
 
 **Which games.** A guide is linked to a Map Genie game by a `| Collectibles On | Map Genie … |`
 table row in the guide hub whose cell links to `https://mapgenie.io/<game>`. Map Genie is read
@@ -289,6 +292,20 @@ is refused before it is sent:
 - `GET /api/v1/maps/<id>/data`
 - `GET /api/v1/user/map-data/<id>`
 - `GET /login` and `POST /login`
+
+Every request says what it is: `User-Agent: game-companion/<version> (self-hosted; reads its
+owner's Map Genie progress)`. It does not pose as a browser. Map Genie's CDN (Fastly) answers a
+browser's user agent on a connection that is not a browser's with its "Client Challenge" page,
+and since 2026-12-08 it does so for every such request; an honest user agent is let through.
+
+**Canary.** One minute after start and then every `MAPGENIE_CANARY_MS`, played or not, the
+service asks for `GET /login` with no cookie and looks at the answer: the sign-in form is `ok`,
+a bot-check page is `challenge`, anything else (another page, an error, no reply) is `error`.
+It takes its turn with the other requests, keeps the 2 s spacing, spends from the daily budget
+and waits out a backoff, but it is made during a challenge block, so it shows when a bot check
+has gone. It signs nothing in, counts in no `requests_total`, and starts or lifts no block. A
+check the budget or a backoff holds back is skipped and the last result stands. The log says
+`mapgenie canary` with the result whenever it changes.
 
 **Budgets.**
 
@@ -355,25 +372,30 @@ metrics.
 `group` and `filter` are the map's own titles; `achievement`, `scope` and `needs` are the guide's
 table (`needs` cut to 120 characters). No label names the account.
 
-| Metric                        | Labels                                                   | Meaning                                                          |
-| ----------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------- |
-| `configured`                  |                                                          | 1 when Map Genie progress is enabled                             |
-| `game_info`                   | `game`, `title`, `guide`                                 | Always 1; names a game and the guide it belongs to               |
-| `found`                       | `game`, `map`, `group`, `filter`                         | Locations marked found in a filter                               |
-| `total`                       | `game`, `map`, `group`, `filter`                         | Locations in a filter                                            |
-| `tracked`                     | `game`, `map`, `group`, `filter`                         | 1 when the filter is a tracked category                          |
-| `in_preset`                   | `game`, `map`, `group`, `filter`                         | 1 when the filter is in the chosen preset                        |
-| `withheld`                    | `game`, `map`, `group`, `filter`                         | Locations in a filter that the map does not publish              |
-| `need`                        | `game`, `guide`, `achievement`, `scope`                  | The count a row needs, for a plain-count row only                |
-| `need_filter`                 | `game`, `achievement`, `scope`, `map`, `group`, `filter` | Always 1; a filter whose finds count toward a row                |
-| `need_info`                   | `game`, `achievement`, `scope`, `needs`                  | Always 1 per row, with its Needs text                            |
-| `last_read_timestamp_seconds` | `game`                                                   | Unix time of the last successful read of a game                  |
-| `session_active`              | `game`                                                   | 1 while the game is being played                                 |
-| `session_found`               | `game`                                                   | Locations found since the current or latest session began        |
-| `requests_total`              | `kind`, `result`                                         | Requests made to Map Genie (`page`, `map_data`, `user`, `login`) |
-| `signin_blocked`              |                                                          | 1 while sign-in is blocked                                       |
-| `challenge_blocked`           |                                                          | 1 while reads are stopped after a bot check                      |
-| `budget_exhausted`            |                                                          | 1 when the daily request budget is used up                       |
+| Metric                                | Labels                                                   | Meaning                                                          |
+| ------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------- |
+| `configured`                          |                                                          | 1 when Map Genie progress is enabled                             |
+| `game_info`                           | `game`, `title`, `guide`                                 | Always 1; names a game and the guide it belongs to               |
+| `found`                               | `game`, `map`, `group`, `filter`                         | Locations marked found in a filter                               |
+| `total`                               | `game`, `map`, `group`, `filter`                         | Locations in a filter                                            |
+| `tracked`                             | `game`, `map`, `group`, `filter`                         | 1 when the filter is a tracked category                          |
+| `in_preset`                           | `game`, `map`, `group`, `filter`                         | 1 when the filter is in the chosen preset                        |
+| `withheld`                            | `game`, `map`, `group`, `filter`                         | Locations in a filter that the map does not publish              |
+| `need`                                | `game`, `guide`, `achievement`, `scope`                  | The count a row needs, for a plain-count row only                |
+| `need_filter`                         | `game`, `achievement`, `scope`, `map`, `group`, `filter` | Always 1; a filter whose finds count toward a row                |
+| `need_info`                           | `game`, `achievement`, `scope`, `needs`                  | Always 1 per row, with its Needs text                            |
+| `last_read_timestamp_seconds`         | `game`                                                   | Unix time of the last successful read of a game                  |
+| `session_active`                      | `game`                                                   | 1 while the game is being played                                 |
+| `session_found`                       | `game`                                                   | Locations found since the current or latest session began        |
+| `requests_total`                      | `kind`, `result`                                         | Requests made to Map Genie (`page`, `map_data`, `user`, `login`) |
+| `signin_blocked`                      |                                                          | 1 while sign-in is blocked                                       |
+| `challenge_blocked`                   |                                                          | 1 while reads are stopped after a bot check                      |
+| `budget_exhausted`                    |                                                          | 1 when the daily request budget is used up                       |
+| `canary_ok`                           |                                                          | 1 when the last canary check got the sign-in form                |
+| `canary_challenged`                   |                                                          | 1 when the last canary check got a bot-check page                |
+| `canary_last_check_timestamp_seconds` |                                                          | Unix time of the last canary check                               |
+
+The three `canary_*` gauges have no sample until the first check is made.
 
 The chosen preset for `in_preset` is the account's preset titled `Mythic` or `Achievements`,
 optionally followed by ` (v<version>)`; the highest version wins and a tie goes to `Mythic`.

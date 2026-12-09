@@ -11,7 +11,8 @@ import { GuidePageService, type GuidePageServiceOptions } from "./guide-pages.js
 import { LabelService } from "./labels.js";
 import { LastPlayedStore } from "./last-played.js";
 import { MapGenieAccount, Redactor, redactingLog } from "./mapgenie-account.js";
-import { MapGenieHttp } from "./mapgenie-http.js";
+import { MapGenieCanary } from "./mapgenie-canary.js";
+import { MapGenieHttp, userAgentFor } from "./mapgenie-http.js";
 import { renderMapGenieMetrics } from "./mapgenie-metrics.js";
 import { MapGenieProgress } from "./mapgenie-progress.js";
 import { MapGenieReader } from "./mapgenie-reader.js";
@@ -117,6 +118,11 @@ const labels = new LabelService({
 });
 await labels.load();
 
+// package.json sits two levels above dist/server in the image and in a local build.
+const { version } = JSON.parse(
+  readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+) as { version: string };
+
 // Map Genie exists only with both credentials: no request, sign-in or state directory without
 // them. It reads the account's finds while a game whose guide links a Map Genie map is played.
 async function startMapGenie(email: string, password: string) {
@@ -128,6 +134,7 @@ async function startMapGenie(email: string, password: string) {
   const http = new MapGenieHttp({
     stateDir,
     dailyBudget: config.mapgenieDailyBudget,
+    userAgent: userAgentFor(version),
     log: mgLog,
   });
   await http.load();
@@ -152,7 +159,9 @@ async function startMapGenie(email: string, password: string) {
     log: mgLog,
   });
   await progress.load();
-  return { http, progress };
+  // An anonymous look at the sign-in form on a timer, played or not, for the metrics.
+  const canary = new MapGenieCanary({ http, intervalMs: config.mapgenieCanaryMs, log: mgLog });
+  return { http, progress, canary };
 }
 const mapgenie =
   config.mapgenieEmail !== null && config.mapgeniePassword !== null
@@ -163,15 +172,12 @@ if (mapgenie) {
   onGuideLoad = (hubId, loaded, complete) => mapgenie.progress.guideLoaded(hubId, loaded, complete);
 }
 
-// package.json sits two levels above dist/server in the image and in a local build.
-const { version } = JSON.parse(
-  readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
-) as { version: string };
 const mcp = config.mcpToken ? { token: config.mcpToken, version } : null;
 log(mcp ? "mcp endpoint enabled" : "mcp endpoint disabled (no token)");
 
 detector.start();
 mapgenie?.progress.start();
+mapgenie?.canary.start();
 // While Outline stays unreachable the index retries every few seconds; log only the first
 // failure of a run, not every retry.
 let lastRefreshFailed = false;
@@ -205,7 +211,10 @@ const handler = createHandler(
     xbox: xbox
       ? { origin: new URL(config.outlineBaseUrl).origin, auth: xbox.auth, client: xbox.client }
       : null,
-    mapgenieMetrics: () => renderMapGenieMetrics(mapgenie?.progress.snapshot() ?? null),
+    mapgenieMetrics: () =>
+      renderMapGenieMetrics(
+        mapgenie ? { ...mapgenie.progress.snapshot(), canary: mapgenie.canary.snapshot() } : null,
+      ),
     // The values in memory only: answering this never makes a Map Genie request.
     mapgenie: (hubId) =>
       index.tree(hubId)
@@ -221,6 +230,7 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
     detector.stop();
     mapgenie?.progress.stop();
+    mapgenie?.canary.stop();
     index.stopAutoRefresh();
     // Label work under way (a request, a cache write), the last-played file's held-back write and
     // the Map Genie request count's queued writes get up to 3 s to finish.

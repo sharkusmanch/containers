@@ -97,6 +97,16 @@ describe("loadConfig", () => {
     expect(c.mapgeniePassword).toBe("  sample password  ");
   });
 
+  it("checks Map Genie from outside every 6 hours unless told otherwise", () => {
+    expect(loadConfig(base).mapgenieCanaryMs).toBe(21_600_000);
+    expect(loadConfig({ ...base, MAPGENIE_CANARY_MS: "0" }).mapgenieCanaryMs).toBe(0);
+    expect(loadConfig({ ...base, MAPGENIE_CANARY_MS: "3600000" }).mapgenieCanaryMs).toBe(3_600_000);
+    // At most one check every 10 minutes.
+    expect(loadConfig({ ...base, MAPGENIE_CANARY_MS: "1000" }).mapgenieCanaryMs).toBe(600_000);
+    expect(() => loadConfig({ ...base, MAPGENIE_CANARY_MS: "-1" })).toThrow(/MAPGENIE_CANARY_MS/);
+    expect(() => loadConfig({ ...base, MAPGENIE_CANARY_MS: "soon" })).toThrow(/MAPGENIE_CANARY_MS/);
+  });
+
   it("rejects Map Genie numbers that are not positive integers", () => {
     expect(() => loadConfig({ ...base, MAPGENIE_DAILY_BUDGET: "0" })).toThrow(
       /MAPGENIE_DAILY_BUDGET/,

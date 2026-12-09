@@ -1,4 +1,5 @@
 import type { MapGenieNeedView } from "../shared/types.js";
+import type { CanarySnapshot } from "./mapgenie-canary.js";
 import type { RequestKind, RequestResult } from "./mapgenie-http.js";
 import type { MapProgress } from "./mapgenie-parse.js";
 
@@ -21,6 +22,8 @@ export interface MapGenieSnapshot {
   signinBlocked: boolean;
   challengeBlocked: boolean;
   budgetExhausted: boolean;
+  /** The canary's last check; absent (or never made) writes no canary samples. */
+  canary?: CanarySnapshot;
 }
 
 const PREFIX = "game_companion_mapgenie_";
@@ -251,6 +254,34 @@ export function renderMapGenieMetrics(s: MapGenieSnapshot | null): string {
     ) +
     flag("signin_blocked", "1 while Map Genie sign-in is blocked.", s.signinBlocked) +
     flag("challenge_blocked", "1 while reads are stopped after a bot check.", s.challengeBlocked) +
-    flag("budget_exhausted", "1 when the daily request budget is used up.", s.budgetExhausted)
+    flag("budget_exhausted", "1 when the daily request budget is used up.", s.budgetExhausted) +
+    canaryFamilies(s.canary)
+  );
+}
+
+/** The canary's families, declared always; samples only once a check has been made. */
+function canaryFamilies(c: CanarySnapshot | undefined): string {
+  const known = c !== undefined && c.result !== null && c.checkedAt !== null ? c : null;
+  const one = (value: (k: CanarySnapshot) => number): Sample[] =>
+    known === null ? [] : [{ labels: [], value: value(known) }];
+  return (
+    family(
+      "canary_ok",
+      "gauge",
+      "1 when the last anonymous check got Map Genie's sign-in form.",
+      one((k) => (k.result === "ok" ? 1 : 0)),
+    ) +
+    family(
+      "canary_challenged",
+      "gauge",
+      "1 when the last anonymous check got a bot-check page.",
+      one((k) => (k.result === "challenge" ? 1 : 0)),
+    ) +
+    family(
+      "canary_last_check_timestamp_seconds",
+      "gauge",
+      "Unix time of the last anonymous check of Map Genie.",
+      one((k) => Math.floor((k.checkedAt ?? 0) / 1000)),
+    )
   );
 }

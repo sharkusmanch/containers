@@ -39,10 +39,14 @@ export interface Config {
   mapgenieFinalDelayMs: number;
   /** Requests to Map Genie allowed per UTC day. */
   mapgenieDailyBudget: number;
+  /** Time between two anonymous checks of Map Genie; 0 turns them off, else never under 600000 ms. */
+  mapgenieCanaryMs: number;
 }
 
 /** The floor of `MAPGENIE_POLL_MS`; lower values are raised to it. */
 const MAPGENIE_POLL_FLOOR_MS = 120_000;
+/** The floor of a non-zero `MAPGENIE_CANARY_MS`; lower values are raised to it. */
+const MAPGENIE_CANARY_FLOOR_MS = 600_000;
 
 const REQUIRED = [
   "STEAM_API_KEY",
@@ -91,6 +95,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     mapgeniePollMs: Math.max(positiveInt(env, "MAPGENIE_POLL_MS", 300_000), MAPGENIE_POLL_FLOOR_MS),
     mapgenieFinalDelayMs: positiveInt(env, "MAPGENIE_FINAL_DELAY_MS", 180_000),
     mapgenieDailyBudget: positiveInt(env, "MAPGENIE_DAILY_BUDGET", 400),
+    mapgenieCanaryMs: canaryMs(nonNegativeInt(env, "MAPGENIE_CANARY_MS", 21_600_000)),
   };
 }
 
@@ -106,6 +111,20 @@ function parseAgentUrl(raw: string | undefined): string | null {
     throw new Error("AGENT_URL must be an http(s) URL");
   }
   return raw.replace(/\/+$/, "");
+}
+
+function canaryMs(ms: number): number {
+  return ms === 0 ? 0 : Math.max(ms, MAPGENIE_CANARY_FLOOR_MS);
+}
+
+function nonNegativeInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (raw.trim() === "" || !Number.isSafeInteger(n) || n < 0) {
+    throw new Error(`${name} must be a whole number of milliseconds (0 turns it off)`);
+  }
+  return n;
 }
 
 function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {

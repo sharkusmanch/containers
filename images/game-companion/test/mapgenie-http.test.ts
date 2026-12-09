@@ -7,7 +7,7 @@ import {
   MapGenieBlocked,
   MapGenieHttp,
   MapGenieHttpError,
-  USER_AGENT,
+  DEFAULT_USER_AGENT,
   isAllowed,
   type BlockReason,
   type RequestKind,
@@ -46,7 +46,7 @@ interface Rig {
   hooks: { onSleep?: () => void };
 }
 
-async function rig(dailyBudget = 400, clock = { t: T0 }): Promise<Rig> {
+async function rig(dailyBudget = 400, clock = { t: T0 }, userAgent?: string): Promise<Rig> {
   const replies: Reply[] = [];
   const sleeps: number[] = [];
   const fetchFn = vi.fn<typeof fetch>(() => {
@@ -73,6 +73,7 @@ async function rig(dailyBudget = 400, clock = { t: T0 }): Promise<Rig> {
       return Promise.resolve();
     },
     log,
+    ...(userAgent === undefined ? {} : { userAgent }),
   });
   await http.load();
   return {
@@ -162,11 +163,19 @@ describe("MapGenieHttp", () => {
     expect(BASE_URL).toBe("https://mapgenie.io");
     expect(init.method).toBe("POST");
     expect(init.body).toBe("a=b");
-    expect(init.headers).toEqual({ "User-Agent": USER_AGENT, Cookie: "made_up=1" });
+    expect(init.headers).toEqual({ "User-Agent": DEFAULT_USER_AGENT, Cookie: "made_up=1" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
-    expect(USER_AGENT).toBe(
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+  });
+
+  it("says what it is: no browser user agent, since Fastly challenges a browser's name on a non-browser connection", async () => {
+    expect(DEFAULT_USER_AGENT).toBe(
+      "game-companion (self-hosted; reads its owner's Map Genie progress)",
     );
+    expect(DEFAULT_USER_AGENT).not.toMatch(/Mozilla|Chrome|Safari|Firefox|Gecko/);
+    const r = await rig(400, { t: T0 }, "game-companion/9.9.9 (test)");
+    await r.http.request("GET", "/login", "login");
+    const [, init] = r.fetchFn.mock.calls[0] as [string, RequestInit];
+    expect(init.headers).toEqual({ "User-Agent": "game-companion/9.9.9 (test)" });
   });
 
   it("spaces requests at least 2 s apart", async () => {
@@ -620,5 +629,57 @@ describe("MapGenieHttp", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("MapGenieHttp.probe", () => {
+  it("asks for the sign-in form with no cookie, even while a challenge block holds", async () => {
+    const r = await rig();
+    r.http.stopForChallenge();
+    r.replies.push({ status: 200, text: "<form>" });
+    const reply = await r.http.probe();
+    expect(reply.status).toBe(200);
+    expect(reply.text).toBe("<form>");
+    const [url, init] = r.fetchFn.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${BASE_URL}/login`);
+    expect(init.method).toBe("GET");
+    expect(init.headers).toEqual({ "User-Agent": DEFAULT_USER_AGENT, Accept: "text/html" });
+    // It only looks: the block is still there, and the request was spent from the budget.
+    expect(r.http.challengeBlocked()).toBe(true);
+    expect(r.http.remaining()).toBe(399);
+  });
+
+  it("hands back a challenge reply without starting a block", async () => {
+    const r = await rig();
+    r.replies.push({ status: 403, text: CHALLENGE_HTML });
+    expect((await r.http.probe()).status).toBe(403);
+    expect(r.http.challengeBlocked()).toBe(false);
+    expect(r.log).not.toHaveBeenCalledWith("mapgenie challenge block");
+  });
+
+  it("keeps to the budget, the backoff and the spacing", async () => {
+    const spent = await rig(1);
+    await spent.http.request("GET", PAGE, "page");
+    expect(await blockedReason(spent.http.probe())).toBe("budget");
+    expect(spent.fetchFn).toHaveBeenCalledTimes(1);
+
+    // Each rig below starts from an empty state directory: they would share it otherwise.
+    await rm(stateDir, { recursive: true, force: true });
+    const r = await rig();
+    r.replies.push({ status: 503, text: "busy" });
+    expect(await httpStatus(r.http.request("GET", PAGE, "page"))).toBe(503);
+    expect(await blockedReason(r.http.probe())).toBe("backoff");
+
+    await rm(stateDir, { recursive: true, force: true });
+    const paced = await rig();
+    await paced.http.request("GET", PAGE, "page");
+    await paced.http.probe();
+    expect(paced.sleeps).toEqual([2000]);
+  });
+
+  it("fails with no status when nothing arrives", async () => {
+    const r = await rig();
+    r.replies.push(new Error("offline"));
+    expect(await httpStatus(r.http.probe())).toBeNull();
   });
 });
