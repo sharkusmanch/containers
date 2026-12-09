@@ -10,7 +10,7 @@ ARG ALPINE_VERSION=3.24
 ARG CHDMAN_ALPINE_VERSION=1.0.0
 
 # renovate: datasource=github-releases depName=kubernetes/kubernetes
-ARG KUBECTL_VERSION=v1.37.3
+ARG KUBECTL_VERSION=v1.37.4
 
 # renovate: datasource=github-releases depName=helm/helm
 ARG HELM_VERSION=v4.3.3
