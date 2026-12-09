@@ -9,7 +9,7 @@ when a source the caller requires is not ready. The same image also carries the 
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.8.0
+- **Version**: v0.9.0
 
 ## Usage
 
@@ -18,14 +18,14 @@ when a source the caller requires is not ready. The same image also carries the 
 docker run --rm -p 8080:8080 -v ./data:/data \
   -e GAMELIB_READ_TOKENS=... -e GAMELIB_ADMIN_TOKENS=... \
   -e GAMELIB_INGEST_TOKENS='xbox-microsoft=...,steam-wishlist+xbox-wishlist=...,steam=...' \
-  ghcr.io/sharkusmanch/containers/game-library:v0.8.0
+  ghcr.io/sharkusmanch/containers/game-library:v0.9.0
 
 # Feed collector, once
 docker run --rm --entrypoint python \
   -e GAMELIB_FEEDS_BASE=https://feeds.example.com \
   -e GAMELIB_API_URL=http://game-library:8080 \
   -e GAMELIB_COLLECT_TOKEN=... \
-  ghcr.io/sharkusmanch/containers/game-library:v0.8.0 -m gamelib.collect
+  ghcr.io/sharkusmanch/containers/game-library:v0.9.0 -m gamelib.collect
 ```
 
 The entrypoint is `python -m gamelib`. The image runs as UID/GID 10000 and works with a read-only
