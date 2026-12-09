@@ -25,8 +25,8 @@ Instead of blindly trusting Docker Hub images, this repo builds images directly 
 | [db-backup](./images/db-backup/) | Database dump toolbox (PostgreSQL/MariaDB/MongoDB clients + curl/jq) for backup CronJobs | Original |
 | [dq8-alchemy-planner](./images/dq8-alchemy-planner/) | Dragon Quest VIII alchemy planner, static site on unprivileged nginx, plus a watcher that publishes the newest PS2 save | [sharkusmanch/dq8-alchemy-planner](https://github.com/sharkusmanch/dq8-alchemy-planner) |
 | [envsubst](./images/envsubst/) | Environment variable substitution with defaults | [a8m/envsubst](https://github.com/a8m/envsubst) |
-| [forgejo-runner](./images/forgejo-runner/) | Forgejo Actions host runner with buildctl and cosign, one job per container | [forgejo/runner](https://code.forgejo.org/forgejo/runner) |
 | [flareproxy](./images/flareproxy/) | HTTP proxy adapter for FlareSolverr | [mimnix/FlareProxy](https://github.com/mimnix/FlareProxy) |
+| [forgejo-runner](./images/forgejo-runner/) | Forgejo Actions host runner with buildctl and cosign, one job per container | [forgejo/runner](https://code.forgejo.org/forgejo/runner) |
 | [game-companion](./images/game-companion/) | Second-screen page showing the current game's guide pages and achievement progress | Original |
 | [game-library](./images/game-library/) | Game library service: per-source snapshots in SQLite, served as one title list with per-source readiness | Original |
 | [hass-mcp](./images/hass-mcp/) | Home Assistant MCP server for Claude/LLMs (stdio) | [voska/hass-mcp](https://github.com/voska/hass-mcp) |
