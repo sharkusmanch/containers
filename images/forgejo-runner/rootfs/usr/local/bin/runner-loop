@@ -1,6 +1,7 @@
 #!/bin/bash
 # Run one Forgejo job per iteration, then wipe the container's process and file
-# state so nothing (daemons, files, secrets) leaks into the next job.
+# state so nothing (daemons, files, secrets) leaks into the next job. Exits 1 if a
+# scrub directory cannot be emptied (the container restart is the recovery).
 set -u
 
 RUNNER_CONFIG="${RUNNER_CONFIG:-/config/config.yaml}"
@@ -8,8 +9,17 @@ RUNNER_SCRUB_DIRS="${RUNNER_SCRUB_DIRS:-/data /tmp}"
 
 while true; do
   for dir in $RUNNER_SCRUB_DIRS; do
-    # Contents only: the directory itself is often a mount point.
-    [ -d "$dir" ] && find "$dir" -mindepth 1 -delete 2>/dev/null
+    [ -d "$dir" ] || continue
+    # Contents only: the directory itself is often a mount point. Read-only
+    # entries (e.g. a Go module cache) must be made writable before deletion.
+    chmod -R u+rwx "$dir" 2>/dev/null
+    find "$dir" -mindepth 1 -delete 2>/dev/null
+    # Never hand the next job a dirty sandbox: exit and let the container restart.
+    if [ -n "$(find "$dir" -mindepth 1 -print -quit 2>/dev/null)" ]; then
+      echo "runner-loop: cannot empty $dir; exiting" >&2
+      sleep 10
+      exit 1
+    fi
   done
 
   forgejo-runner -c "$RUNNER_CONFIG" one-job --wait

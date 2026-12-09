@@ -14,7 +14,7 @@ docker run --rm -v ./config.yaml:/config/config.yaml:ro \
   ghcr.io/sharkusmanch/containers/forgejo-runner:13.3.0
 ```
 
-The default command is `runner-loop`: wipe the scrub directories, run `forgejo-runner one-job --wait`, then `kill -9 -1` to remove every leftover process in the container, and repeat. After a failure other than "no job available" (exit 2) it waits 10 seconds before retrying. It never exits on its own, and the container must have its own PID namespace (the default).
+The default command is `runner-loop`: wipe the scrub directories, run `forgejo-runner one-job --wait`, then `kill -9 -1` to remove every leftover process in the container, and repeat. After a failure other than "no job available" (exit 2) it waits 10 seconds before retrying. It exits 1 (after 10 seconds) only if a scrub directory cannot be emptied, so the container restarts instead of running a job in a dirty sandbox. The container must have its own PID namespace (the default).
 
 The runner must already be registered; the config file points at its credentials.
 
