@@ -43,11 +43,13 @@ def xbox_rows(conn: sqlite3.Connection, include_seed: bool) -> list[dict]:
     legacy_games = set()
     release_dates = defaultdict(set)
     copies = set()
+    years: dict[int, int | None] = {}  # IGDB's first release year on any platform, per game
     for row in rows:
         platforms = tuple(sorted(set(json.loads(row["platforms"])) & XBOX_PLATFORMS))
         if not platforms:
             continue
         gid, title = row["game_id"], row["title"]
+        years[gid] = row["release_year"]
         if row["source_id"] == "xbox-ta":
             if not include_seed:
                 continue
@@ -85,5 +87,5 @@ def xbox_rows(conn: sqlite3.Connection, include_seed: bool) -> list[dict]:
                 continue
         exported.add((gid, title, platform, fmt, ta_id, released))
     return [{"game_id": gid, "title": title, "platforms": [platform], "format": fmt,
-             "ta_id": ta_id, "released": released}
+             "ta_id": ta_id, "released": released, "release_year": years[gid]}
             for gid, title, platform, fmt, ta_id, released in sorted(exported)]

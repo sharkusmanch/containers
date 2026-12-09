@@ -40,9 +40,9 @@ def test_export_applies_ownership_corrections_and_matches_seed_metadata(client, 
 
     assert rows() == [
         {"game_id": gid, "title": "Co-op Hero", "platforms": ["xbox-one"],
-         "format": "digital", "ta_id": 123, "released": "2012-04-07"},
+         "format": "digital", "ta_id": 123, "released": "2012-04-07", "release_year": None},
         {"game_id": local_id, "title": "Steel Disc", "platforms": ["xbox-series"],
-         "format": "disc", "ta_id": None, "released": None}]
+         "format": "disc", "ta_id": None, "released": None, "release_year": None}]
     with closing(connect(str(path))) as db:
         manual.create(db, {"copy_id": "xbox-microsoft/paid#digital", "status": "no_longer_have"},
                       ("xbox-microsoft",), NOW)
@@ -109,4 +109,65 @@ def test_backward_compatibility_requires_sku_specific_generation_evidence(client
                       ("xbox-microsoft",), NOW)
     rows = client.get(URL, headers=READ).json()["rows"]
     assert rows == [{"game_id": gid, "title": "Reissue", "platforms": ["xbox-360"],
-                     "format": "digital", "ta_id": 123, "released": "2011-04-08"}]
+                     "format": "digital", "ta_id": 123, "released": "2011-04-08",
+                     "release_year": None}]
+
+
+# --- contract v0.9.0 section 4: release_year ----------------------------------------------------------------
+
+Y = lambda year: (year - 1970) * 31557600 + 86400 * 40
+
+def export_fixture(path):
+    seeded = ta("123", "Dated Seed Game", media="Disc")
+    seeded["fields"]["released"] = "2016-05-13"
+    old360 = ta("360", "Old Classic", platform="xbox-360")
+    series = ms("new", "New Release")
+    series["fields"]["gens"] = ["ConsoleGen9"]
+    both = ms("both", "Dated Seed Game")
+    both["fields"]["gens"] = ["ConsoleGen8", "ConsoleGen9"]
+    legacy = ms("legacy", "Legacy Port")
+    legacy["fields"]["gens"] = ["ConsoleGen8"]
+    load(path, xbox_ta=[seeded, old360, ta("gp", "Pass Game", ownership="Xbox Game Pass")],
+         xbox_microsoft=[series, both, legacy, ms("free", "Free Thing", "free")])
+    with closing(connect(str(path))) as db:
+        ids = {}
+        for igdb, name, year in ((1, "Dated Seed Game", 2016), (2, "New Release", 2025), (3, "Legacy Port", 2009),
+                                 (4, "Old Classic", 2007), (5, "Pass Game", 2020), (6, "Free Thing", None)):
+            rec = {"id": igdb, "name": name, "game_type": 0}
+            if year:
+                rec["first_release_date"] = Y(year)
+            ids[name] = upsert_igdb_game(db, rec, NOW)
+        for sid, key, name in (("xbox-ta", "123", "Dated Seed Game"), ("xbox-microsoft", "both", "Dated Seed Game"),
+                               ("xbox-microsoft", "new", "New Release"), ("xbox-microsoft", "legacy", "Legacy Port"),
+                               ("xbox-ta", "360", "Old Classic"), ("xbox-ta", "gp", "Pass Game"),
+                               ("xbox-microsoft", "free", "Free Thing")):
+            review.pin_game(db, sid, key, ids[name], NOW)
+        manual.create(db, {"copy_id": "xbox-ta/360#digital", "status": "owned"}, ("xbox-ta",), NOW)
+        rec = manual.create(db, {"title": "Shelf Disc", "format": "disc", "platforms": ["xbox-one"]}, (), NOW)
+        ids["Shelf Disc"] = review.keep_local(db, "manual", rec, NOW)["game"]["id"]
+    return ids
+
+
+def test_rows_gain_only_the_igdb_release_year(client, tmp_path, READ):
+    """The row set and every existing field are exactly what v0.8.0 exported for this fixture (captured from
+    it); the only addition is `release_year`, IGDB's first release year on any platform (null when unknown,
+    as for a kept-local game)."""
+    ids = export_fixture(tmp_path / "api.sqlite")
+    response = client.get(URL, headers=READ)
+    assert response.status_code == 200
+    body = response.json()
+    v080 = [
+        {"game_id": ids["Dated Seed Game"], "title": "Dated Seed Game", "platforms": ["xbox-one"],
+         "format": "digital", "ta_id": 123, "released": "2016-05-13"},
+        {"game_id": ids["Dated Seed Game"], "title": "Dated Seed Game", "platforms": ["xbox-series"],
+         "format": "digital", "ta_id": None, "released": None},
+        {"game_id": ids["New Release"], "title": "New Release", "platforms": ["xbox-series"],
+         "format": "digital", "ta_id": None, "released": None},
+        {"game_id": ids["Old Classic"], "title": "Old Classic", "platforms": ["xbox-360"],
+         "format": "digital", "ta_id": 360, "released": None},
+        {"game_id": ids["Shelf Disc"], "title": "Shelf Disc", "platforms": ["xbox-one"],
+         "format": "disc", "ta_id": None, "released": None}]
+    assert body["count"] == 5
+    assert [{k: v for k, v in row.items() if k != "release_year"} for row in body["rows"]] == v080
+    assert [list(row) for row in body["rows"]] == [[*old, "release_year"] for old in v080]
+    assert [row["release_year"] for row in body["rows"]] == [2016, 2016, 2025, 2007, None]
