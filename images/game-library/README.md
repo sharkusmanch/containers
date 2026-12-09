@@ -110,9 +110,9 @@ a required setting was missing. A reported upstream failure still makes the sour
 | `GET /metrics` | none | Prometheus metrics |
 | `PUT /v1/sources/{id}/snapshot` | ingest (that source) | Deliver a snapshot |
 | `POST /v1/sources/{id}/attempts` | ingest (that source) | Report a failed attempt: `{"attempt_at", "outcome": "failed", "stage", "reason"}`; returns `{"applied": bool}` |
-| `GET /v1/collection/xbox` | read | One consistent snapshot of confirmed Xbox console copies for the Deku collection writer. See below. |
-| `GET /v1/sources` | read or admin | Source states |
-| `GET /v1/titles` | read | Title rows. Query: `list` (`library`, `wishlist`; default both), `status` (default `owned`; also `subscription`, `no_longer_have`, `unconfirmed`), `exclude_format` (any format), `require` (sources) |
+| `GET /v1/collection/xbox` | read | One consistent snapshot of confirmed Xbox console copies for the Deku collection writer. See **Changes in 0.4.0** and **Changes in 0.9.0**. |
+| `GET /v1/sources` | read or admin | Source states; each carries `mode` and `snapshot` (see **Dated and unconfirmed evidence**) |
+| `GET /v1/titles` | read | Title rows (`title`, `source`, `game_id`, `platforms`, `snapshot_only`). Query: `list` (`library`, `wishlist`; default both), `status` (default `owned`; also `subscription`, `no_longer_have`, `unconfirmed`), `exclude_format` (any format), `require` (sources) |
 | `PUT /v1/entries/{id}/{key}/title` | admin | `{"title": "..."}`; an empty string clears the override |
 | `PUT /v1/entries/{id}/{key}/ignore` | admin | `{"ignored": true}` |
 | `POST /v1/manual` | admin | Record one new copy or one correction. Returns the manual record ID |
@@ -121,8 +121,8 @@ a required setting was missing. A reported upstream failure still makes the sour
 | `POST /v1/aliases` | admin | Attach a title spelling to a resolved game or pinned local identity |
 | `GET /v1/match?title=&require=&kind=` | read | Is this title mine? See **Matching** |
 | `POST /v1/match` | read | `{"titles": [...], "aliases": {"<title>": [...]}, "require": [...], "kind": [...]}`: up to 50 titles and 50 extra spellings (each spelling takes ~0.1-0.2 s against ~2k held games: split longer lists into several requests); `{"generated_at", "results": [...]}` in the order given |
-| `GET /v1/games?q=&list=&wishlist_store=&owned=&status=&platform=&format=&kind=&limit=&offset=` | read | Games an active entry attaches to, by name: `{"total", "limit", "offset", "games": [{"id", "igdb_id", "name", "verdict", "in_library", "in_wishlist", "platforms", "observed_platforms", "wishlist_sources"}]}` |
-| `GET /v1/games/{id}` | read | One game: `game` (`id`, `igdb_id`, `name`, `game_type`, `release_year`), `verdict`, `in_library`, `in_wishlist`, `in_library_or_wishlist`, `owned`, `wishlisted`, `related`, `aliases`, `relations`; 404 for an unknown id, a stub or a provisional game no entry holds |
+| `GET /v1/games?q=&list=&wishlist_store=&owned=&status=&platform=&format=&kind=&limit=&offset=` | read | Games an active entry attaches to, by name: `{"total", "limit", "offset", "games": [{"id", "igdb_id", "name", "verdict", "in_library", "in_wishlist", "snapshot_only", "snapshot_as_of", "match_state", "platforms", "observed_platforms", "wishlist_sources"}]}` |
+| `GET /v1/games/{id}` | read | One game: `game` (`id`, `igdb_id`, `name`, `game_type`, `release_year`, `match_state`), `verdict`, `in_library`, `in_wishlist`, `in_library_or_wishlist`, `snapshot_only`, `snapshot_as_of`, `owned`, `wishlisted`, `related`, `aliases`, `relations`; 404 for an unknown id, a stub or a provisional game no entry holds |
 | `GET /v1/review?source=&limit=&offset=` | read | The review list: `{"total", "limit", "offset", "entries": [{"source", "key", "title", "state", "method", "confidence", "rule", "candidates"}]}`; each candidate is `{"game_id", "name", "confidence", "rule", "igdb_id", "game_type", "release_year"}` (a candidate that became a stub is left out) |
 | `POST /v1/review/{id}/{key}` | admin | Settle one entry; see **Review** |
 
@@ -148,14 +148,19 @@ another game of that title), the answer is `uncertain` with both games among the
 
 ```json
 {"query": "AC IV: Black Flag", "verdict": "owned", "in_library": true, "in_wishlist": false,
- "in_library_or_wishlist": true, "edition_owned": false, "via_review": false, "confidence": 0.88, "rule": "acronym",
+ "in_library_or_wishlist": true, "edition_owned": false, "via_review": false,
+ "snapshot_only": true, "snapshot_as_of": "2026-12-01T01:07:32.000000Z", "confidence": 0.88, "rule": "acronym",
  "game": {"id": 412, "igdb_id": 1970, "name": "Assassin's Creed IV Black Flag"},
  "owned": [{"platforms": ["xbox-one"], "platform_basis": "observed", "storefront": "microsoft-store",
             "format": "digital", "status": "owned", "status_detail": "Owned", "evidence": null,
             "source": "xbox-ta", "acquired_at": null, "via_bundle": null, "via_edition": null,
-            "via_review": null}],
- "wishlisted": [], "related": [], "candidates": [{"game_id": 412, "name": "...", "confidence": 0.88, "rule": "acronym"}],
- "sources": [{"id": "xbox-ta", "list": "library", "state": "ok", "data_at": "..."}],
+            "via_review": null, "snapshot": true, "as_of": "2026-12-01T01:07:32.000000Z"}],
+ "wishlisted": [], "related": [],
+ "candidates": [{"game_id": 412, "name": "...", "confidence": 0.88, "rule": "acronym", "igdb_id": 1970,
+                 "game_type": "main_game", "release_year": 2013, "verdict": "owned", "in_library": true,
+                 "in_wishlist": false, "snapshot_only": true}],
+ "sources": [{"id": "xbox-ta", "list": "library", "state": "ok", "data_at": "...", "mode": "manual",
+              "snapshot": true}],
  "not_ready_sources": [], "generated_at": "..."}
 ```
 
@@ -175,7 +180,10 @@ another game of that title), the answer is `uncertain` with both games among the
 - `related`: games linked as remaster, remake or port, and games the query reached only through a
   distinct-release word (`"relation": "distinct_release"`: "Assassin's Creed Rogue" against a library holding
   only the remaster). Never owned.
-- `candidates`: up to five games per spelling, best first, each with the rule that reached it.
+- `candidates`: up to five games per spelling, best first, each with the rule that reached it, the game's
+  `igdb_id`, `game_type` and `release_year`, and its own `verdict`, `in_library`, `in_wishlist` and
+  `snapshot_only`, exactly as `GET /v1/games/{id}` reports them. On `uncertain` they tell same-named games
+  apart; the top-level verdict and flags stay `uncertain`, `in_library: false`.
 - `not_ready_sources` names every enabled source that is not `ok`: a `none` from an incomplete library is
   "don't know yet". `require` works as for `/v1/titles` (400 for an unknown source, 503 when one is not ready).
 - POST `aliases` are extra spellings tried for that title only. Matches that agree (one game, or one IGDB
@@ -262,6 +270,42 @@ counts, so alert on it only where the resolver runs), `game_library_review_pendi
 (the review list's length), `game_library_igdb_requests_total{outcome}` (`ok`, `cached`, `error`; counted
 since start-up) and `game_library_igdb_last_success_timestamp_seconds` (0 until IGDB first answers). Every
 series is exported from start-up.
+
+## Dated and unconfirmed evidence
+
+`xbox-ta` is a one-time TrueAchievements import that is never refreshed: its subscription access, discs and
+"no longer have" records describe its `data_at`, not today. It is the only snapshot source. `manual` is not
+a snapshot: its records are the owner's word. Verdicts are never downgraded for age; these fields say how
+dated they are.
+
+- Source objects (`/v1/sources`, and `sources` in `/v1/titles` and `/v1/match`): `mode` (`push`, `pull` or
+  `manual`) and `snapshot` (bool). `data_at` is unchanged.
+- Copies (`owned[]`) and wishlist entries (`wishlisted[]`) in `/v1/match` and `/v1/games/{id}`: `snapshot`
+  (from their source) and `as_of` (that source's `data_at`, or null when it has none).
+- Answers (each `/v1/match` result, `/v1/games/{id}`, each `/v1/games` summary): `snapshot_only` is true when
+  the verdict is `owned`, `subscription`, `unconfirmed` or `no_longer_have` and every counting copy with that
+  status comes from a snapshot source; `snapshot_as_of` is then that source's `data_at`, else null. Never
+  true for `wishlisted`, `none` or `uncertain`. A copy derived from a seed bundle is seed evidence.
+- `/v1/titles` rows: `snapshot_only`, the same rule over the copies merged into the row (always false for a
+  wishlist row).
+- `match_state` on `/v1/games` summaries and the detail's `game`: `resolved` (an IGDB game), `local_pinned`
+  (a provisional game settled `keep_local`, or one another entry is pinned onto), or the unsettled
+  provisional game's own resolution state: `local`, `needs_review` or `pending`. The browser marks these
+  last three "Match unconfirmed": the title may be a different game.
+
+## Changes in 0.9.0
+
+- Snapshot sources and dated evidence, candidate answers on `/v1/match`, and `match_state` on `/v1/games`;
+  see **Dated and unconfirmed evidence**. All additive: no verdict, match or row changes.
+- `/v1/collection/xbox` rows gain `release_year`: IGDB's first release year of the game on any platform
+  (not its Xbox release year), or null when IGDB has none or the game is a kept-local game. Row count and
+  every other field are unchanged.
+- The browser shows "Match unconfirmed", an "as of" date on snapshot-only answers, the owned count beside
+  the Library total, and "Session expired — reload to sign in" when the sign-in proxy redirects a request.
+- The API no longer redirects a trailing slash (`/metrics/` answered 307 to a plain-http URL); such paths
+  answer 404.
+- `/v1/collection/xbox` requires the `manual` source: with `manual` disabled through `GAMELIB_SOURCES` it
+  answers 503 (`manual` `never_imported`) permanently. Keep `manual` enabled wherever the export is read.
 
 ## Changes in 0.4.0
 

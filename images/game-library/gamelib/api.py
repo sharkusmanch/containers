@@ -216,7 +216,8 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
             if worker is not None:
                 worker.stop()
 
-    app = FastAPI(title="game-library", lifespan=lifespan)
+    # No slash redirects: behind the TLS proxy they named a plain-http URL.
+    app = FastAPI(title="game-library", lifespan=lifespan, redirect_slashes=False)
     enabled = set(settings.sources)
 
     @app.exception_handler(HTTPException)

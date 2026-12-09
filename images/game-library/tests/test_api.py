@@ -1,4 +1,5 @@
 # tests/test_api.py
+import pytest
 from gamelib.api import create_app
 W = lambda n, untitled=(): [{"key": str(i), "title": "" if i in untitled else f"Game {i}", "kind": "game", "fields": {"appid": i}} for i in range(n)]
 def put(client, sid, hdr, generation, entries, **kw):
@@ -296,3 +297,16 @@ def test_browser_home_uses_fixed_same_origin_redirect(client):
     assert response.status_code == 307
     assert response.headers["location"] == "/ui/"
     assert client.get("/v1/games").status_code == 401
+
+
+@pytest.mark.parametrize("path", ["/metrics/", "/healthz/", "/v1/sources/", "/v1/games/", "/v1/titles/"])
+def test_a_trailing_slash_is_not_redirected(client, READ, path):
+    """No slash redirects: they named a plain-http URL behind the TLS proxy (`/metrics/` answered 307)."""
+    response = client.get(path, follow_redirects=False, headers=READ)
+    assert response.status_code == 404 and "location" not in response.headers
+
+
+def test_routes_without_a_trailing_slash_still_answer(client, READ):
+    for path in ("/metrics", "/healthz", "/v1/sources", "/v1/titles", "/v1/games"):
+        assert client.get(path, follow_redirects=False, headers=READ).status_code == 200, path
+    assert client.get("/", follow_redirects=False).headers["location"] == "/ui/"

@@ -171,3 +171,19 @@ def test_rows_gain_only_the_igdb_release_year(client, tmp_path, READ):
     assert [{k: v for k, v in row.items() if k != "release_year"} for row in body["rows"]] == v080
     assert [list(row) for row in body["rows"]] == [[*old, "release_year"] for old in v080]
     assert [row["release_year"] for row in body["rows"]] == [2016, 2016, 2025, 2007, None]
+
+
+def test_export_answers_503_while_manual_is_disabled(tmp_path):
+    """Documented in the README: the export needs `manual`; without it the gate never opens."""
+    from fastapi.testclient import TestClient
+
+    from gamelib.api import create_app
+    from test_api_match import settings
+
+    path = str(tmp_path / "x.sqlite")
+    without_manual = ("xbox-ta", "xbox-microsoft", "steam", "xbox-wishlist", "steam-wishlist")
+    with TestClient(create_app(settings(path, sources=without_manual), clock=lambda: NOW)) as c:
+        load(path, xbox_ta=[ta("1", "A")], xbox_microsoft=[ms("1", "A")])
+        r = c.get(URL, headers={"Authorization": "Bearer read-tok"})
+    assert r.status_code == 503
+    assert r.json()["not_ready"] == [{"id": "manual", "state": "never_imported", "reason": ""}]
