@@ -433,9 +433,10 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
                 if gate is not None:
                     return gate
                 index = lookup.build_index(conn, enabled, kinds)
+                described: dict = {}  # candidate game -> its facts, shared by the batch
                 with matcher_scope():  # one batch's matchers, freed when it ends
                     answers = [lookup.answer(conn, index, title, lookup.match_spellings(index, title, spellings),
-                                             enabled) for title, spellings in queries]
+                                             enabled, described) for title, spellings in queries]
             finally:
                 conn.execute("COMMIT")
         sources = [{"id": s.id, "list": s.list, "state": s.state, "data_at": s.data_at, "mode": s.mode,

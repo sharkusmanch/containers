@@ -223,17 +223,51 @@ def _editions_of(conn, game_id: int) -> set[int]:
 _MEMBERSHIP = ("verdict", "in_library", "in_wishlist")
 
 
-def answer(conn: sqlite3.Connection, index: Index, query: str, found: Found, sources: Collection[str]) -> dict:
+def answer(conn: sqlite3.Connection, index: Index, query: str, found: Found, sources: Collection[str],
+           cache: dict[int, dict | None] | None = None) -> dict:
     """The `/v1/match` body for one query, without the source fields the API adds. After the review
     tie-break (ruling I14b) the review entry's copies are merged only when they change neither the verdict
-    nor the membership flags; otherwise the answer is the uncertain result the tie-break replaced."""
+    nor the membership flags; otherwise the answer is the uncertain result the tie-break replaced.
+    `cache` (game id -> candidate facts) may be shared by the queries of one batch and one transaction."""
     if found.via_review is None:
-        return _build(conn, index, query, found, None, sources)
-    merged = _build(conn, index, query, found, found.via_review, sources)
-    plain = _build(conn, index, query, found, None, sources)
-    if all(merged[k] == plain[k] for k in _MEMBERSHIP):
-        return merged
-    return _build(conn, index, query, Found(found.fallback, found.spelling), None, sources)
+        out = _build(conn, index, query, found, None, sources)
+    else:
+        merged = _build(conn, index, query, found, found.via_review, sources)
+        plain = _build(conn, index, query, found, None, sources)
+        if all(merged[k] == plain[k] for k in _MEMBERSHIP):
+            out = merged
+        else:
+            out = _build(conn, index, query, Found(found.fallback, found.spelling), None, sources)
+    out["candidates"] = _with_answers(conn, out["candidates"], sources, {} if cache is None else cache)
+    return out
+
+
+_CANDIDATE_ANSWER = ("verdict", "in_library", "in_wishlist", "snapshot_only")
+
+
+def _candidate_facts(conn, game_id: int, sources) -> dict | None:
+    """The candidate game's `igdb_id`, `game_type`, `release_year` and its own answer, exactly as
+    `GET /v1/games/{id}` reports them; None for a game `answer_for` refuses (a stub or an orphan)."""
+    a = _answer(conn, game_id, sources)
+    if a is None:
+        return None
+    row = conn.execute("SELECT igdb_id, game_type, release_year FROM game WHERE id = ?", (game_id,)).fetchone()
+    return {"igdb_id": row["igdb_id"], "game_type": row["game_type"], "release_year": row["release_year"],
+            "verdict": a.verdict, "in_library": a.in_library, "in_wishlist": a.in_wishlist,
+            "snapshot_only": a.snapshot_only}
+
+
+def _with_answers(conn, rows: list[dict], sources, cache: dict[int, dict | None]) -> list[dict]:
+    """Contract v0.9.0 section 2: each listed candidate (at most five) with its facts. A candidate the index
+    held but `answer_for` refuses keeps its place with null facts; none is added or dropped."""
+    out = []
+    for row in rows:
+        gid = row["game_id"]
+        if gid not in cache:
+            cache[gid] = _candidate_facts(conn, gid, sources)
+        facts = cache[gid] or dict.fromkeys(("igdb_id", "game_type", "release_year", *_CANDIDATE_ANSWER))
+        out.append({**row, **facts})
+    return out
 
 
 def _downward(index: Index, found: Found) -> bool:
