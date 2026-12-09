@@ -339,6 +339,35 @@ def _build(conn, index: Index, query: str, found: Found, review: int | None, sou
 
 # --- /v1/games ----------------------------------------------------------------------------------------------
 
+UNCONFIRMED_STATES = ("local", "needs_review", "pending")
+
+
+def match_states(conn: sqlite3.Connection, game_ids: Collection[int]) -> dict[int, str]:
+    """Contract v0.9.0 section 3. `resolved` for an IGDB game; for a provisional game `local_pinned` when its
+    own entry was settled `keep_local` or another entry is pinned onto it, else its own entry's resolution
+    state (`local`, `needs_review`, `pending`). A provisional game in none of these (not expected: only a
+    pinned entry attaches to another entry's provisional game) reads `needs_review`, never confirmed."""
+    ids = json.dumps(sorted(set(game_ids)))
+    pinned_onto = {r[0] for r in conn.execute(
+        "SELECT DISTINCT game_id FROM resolution WHERE pinned = 1 AND game_id IN (SELECT value FROM json_each(?))",
+        (ids,))}
+    out = {}
+    for row in conn.execute(
+            "SELECT g.id, g.igdb_id, r.state, r.pinned, r.game_id FROM game g LEFT JOIN resolution r "
+            "ON r.source_id = g.provisional_source AND r.source_key = g.provisional_key "
+            "WHERE g.id IN (SELECT value FROM json_each(?))", (ids,)):
+        own = row["game_id"] == row["id"]
+        if row["igdb_id"] is not None:
+            out[row["id"]] = "resolved"
+        elif row["id"] in pinned_onto:
+            out[row["id"]] = "local_pinned"
+        elif own and row["state"] in UNCONFIRMED_STATES:
+            out[row["id"]] = row["state"]
+        else:
+            out[row["id"]] = "needs_review"
+    return out
+
+
 def _platform_fields(copies: Iterable[tuple[str, tuple[str, ...]]]) -> dict:
     licensed, observed = set(), set()
     for basis, platforms in copies:
@@ -381,7 +410,8 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
     rows = sorted(conn.execute(sql, args), key=lambda r: (r["name"].casefold(), r["id"]))
     if not filtered:
         page = [a for r in rows[offset:offset + limit] if (a := _answer(conn, r["id"], sources)) is not None]
-        return len(rows), [_summary(a) for a in page]
+        state = match_states(conn, [a.game["id"] for a in page])
+        return len(rows), [{**_summary(a), "match_state": state[a.game["id"]]} for a in page]
 
     present: dict[int, dict[str, list[tuple[str, tuple[str, ...]]]]] = {}
     evidence_sources: dict[int, dict[str, set[str]]] = {}  # game -> status -> the sources behind it
@@ -416,12 +446,14 @@ def list_games(conn: sqlite3.Connection, sources: Collection[str], *, q: str | N
         kept.append(row)
     page = []
     dates = evidence_dates(conn)
+    state = match_states(conn, [row["id"] for row in kept[offset:offset + limit]])
     for row in kept[offset:offset + limit]:
         seen = present.get(row["id"], {})
         verdict = next((v for v in VERDICTS if v in seen), "none")
         dated, as_of = snapshot_only(verdict, evidence_sources.get(row["id"], {}).get(verdict, ()), dates)
         page.append({**dict(row), "verdict": verdict, "in_library": "owned" in seen,
                      "in_wishlist": "wishlisted" in seen, "snapshot_only": dated, "snapshot_as_of": as_of,
+                     "match_state": state[row["id"]],
                      "wishlist_sources": sorted(wishlist_sources.get(row["id"], ())),
                      **_platform_fields(seen.get(verdict, ()))})
     return len(kept), page
@@ -442,7 +474,8 @@ def game_detail(conn: sqlite3.Connection, game_id: int, sources: Collection[str]
             relations.append({"kind": r["kind"], "direction": direction,
                               "game": {"id": r["id"], "igdb_id": r["igdb_id"], "name": r["name"]}})
     in_lib_or_wish = a.in_library or a.in_wishlist
-    return {"game": {**a.game, "game_type": kind["game_type"], "release_year": kind["release_year"]},
+    return {"game": {**a.game, "game_type": kind["game_type"], "release_year": kind["release_year"],
+                     "match_state": match_states(conn, [game_id])[game_id]},
             "verdict": a.verdict, "in_library": a.in_library, "in_wishlist": a.in_wishlist,
             "in_library_or_wishlist": in_lib_or_wish,
             "snapshot_only": a.snapshot_only, "snapshot_as_of": a.snapshot_as_of,

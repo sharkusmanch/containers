@@ -46,7 +46,10 @@ h3 { font-size: 1.13rem; line-height: 1.25; letter-spacing: -.028em; }
 .library-tabs a[aria-current="page"] { border-color: var(--green); color: var(--green); }
 .library-tabs a:hover { background: #e9ede3; }
 .collection-count { padding: 2px 6px; border-radius: 4px; background: #e8ece2; color: #4a584c; font: 600 .72rem/1.35 var(--mono); }
-.collection-count:empty { display: none; }
+.collection-count:empty, .owned-count:empty { display: none; }
+.owned-count { color: var(--muted); font: 600 .72rem/1.35 var(--mono); }
+.as-of { color: var(--muted); font-size: .76rem; }
+.tag.unconfirmed-match { background: #f6e7c8; color: #6b4a0e; }
 .library-tabs [aria-current="page"] .collection-count { color: var(--surface); background: var(--green); }
 .fields, #catalog-filters { display: flex; gap: 8px; }
 #filter-toggle { display: none; }

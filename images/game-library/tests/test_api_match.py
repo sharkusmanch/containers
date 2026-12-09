@@ -759,7 +759,8 @@ def test_games_paging_and_filters(client, path):
     assert page["games"][0] == {"id": ids["Bravo"], "igdb_id": 201, "name": "Bravo", "verdict": "subscription",
                                 "in_library": False, "in_wishlist": False, "platforms": [],
                                 "observed_platforms": ["xbox-one"], "wishlist_sources": [],
-                                "snapshot_only": True, "snapshot_as_of": page["games"][0]["snapshot_as_of"]}
+                                "snapshot_only": True, "snapshot_as_of": page["games"][0]["snapshot_as_of"],
+                                "match_state": "resolved"}
     assert page["games"][0]["snapshot_as_of"].startswith("2026-12-03T09:59:00")
     assert [g["name"] for g in get().json()["games"]] == ["Alpha", "Bravo", "Charlie", "Delta Force", "Echo"]
     assert [g["name"] for g in get(q="delta").json()["games"]] == ["Delta Force"]
@@ -792,7 +793,7 @@ def test_one_game_with_aliases_and_relations(client, path):
     body = client.get(f"/v1/games/{orig}", headers=R).json()
     assert (body["verdict"], body["game"]["name"]) == ("none", "Assassin's Creed Rogue")
     assert body["game"] == {"id": orig, "igdb_id": 76, "name": "Assassin's Creed Rogue", "game_type": "main_game",
-                            "release_year": None}
+                            "release_year": None, "match_state": "resolved"}
     assert {"alias": "ac rogue", "kind": "alternative"} in body["aliases"]
     assert [(x["id"], x["relation"], x["in_library"]) for x in body["related"]] == [(rr, "remaster_of", True)]
     assert body["relations"] == [{"kind": "remaster_of", "direction": "in", "game": {
@@ -857,7 +858,8 @@ def test_review_candidates_tell_same_named_games_apart(client, path):
         {**cands[1], "igdb_id": 12, "game_type": "port", "release_year": 2000}]
     assert post_review(client, "xbox-ta", "ff8", {"game_id": port}).status_code == 200
     assert client.get(f"/v1/games/{port}", headers=R).json()["game"] == {
-        "id": port, "igdb_id": 12, "name": "Final Fantasy VIII", "game_type": "port", "release_year": 2000}
+        "id": port, "igdb_id": 12, "name": "Final Fantasy VIII", "game_type": "port", "release_year": 2000,
+        "match_state": "resolved"}
 
 
 def post_review(client, source, key, body, headers=A):

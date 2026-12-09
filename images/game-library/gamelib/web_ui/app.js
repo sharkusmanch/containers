@@ -82,19 +82,70 @@ function platformGroup(values, prefix = "") {
   return group;
 }
 
-function tags(row) {
+const unconfirmedStates = new Set(["local", "needs_review", "pending"]);
+
+// A provisional game nobody has settled: its title may belong to a different game.
+function matchUnconfirmed(state) {
+  return unconfirmedStates.has(state);
+}
+
+// Answers resting only on a one-time import describe that import's date, not today.
+function snapshotCaption(answer) {
+  if (answer?.snapshot_only !== true) return "";
+  const when = date(answer.snapshot_as_of);
+  return when ? "as of " + when : "dated record";
+}
+
+function evidenceNotes(answer, state) {
+  const notes = [];
+  const caption = snapshotCaption(answer);
+  if (caption) {
+    const node = el("span", "as-of", caption);
+    node.title = "Recorded by a one-time import on that date; not refreshed since.";
+    notes.push(node);
+  }
+  if (matchUnconfirmed(state)) {
+    const node = el("span", "tag unconfirmed-match", "Match unconfirmed");
+    node.title = "Not matched to a known game yet. This title may be a different game.";
+    notes.push(node);
+  }
+  return notes;
+}
+
+function tags(row, state) {
   const group = el("div", "tags");
   group.append(badge(row.verdict));
   if (row.in_wishlist && row.verdict !== "wishlisted") group.append(badge("wishlisted"));
+  group.append(...evidenceNotes(row, state));
   return group;
 }
 
+const sessionExpired = "Session expired — reload to sign in";
+
+// fetch() rejects with a bare "Failed to fetch" when the sign-in proxy redirects (redirect: "error").
+// A second request that does not follow redirects tells an expired session from a lost connection.
+async function redirected(url, options) {
+  try {
+    return (await fetch(url, {...options, redirect: "manual"})).type === "opaqueredirect";
+  } catch {
+    return false;
+  }
+}
+
 async function fetchData(endpoint, signal) {
-  const response = await fetch("./data/" + endpoint, {signal, credentials: "same-origin", redirect: "error",
-    headers: {Accept: "application/json"}});
+  const url = "./data/" + endpoint;
+  const options = {signal, credentials: "same-origin", headers: {Accept: "application/json"}};
+  let response;
+  try {
+    response = await fetch(url, {...options, redirect: "error"});
+  } catch (error) {
+    if (signal?.aborted || error?.name === "AbortError") throw error;
+    throw new Error(await redirected(url, options) ? sessionExpired :
+      "Couldn’t reach Game Library. Check the connection and try again.");
+  }
   if (!response.ok) {
     if (response.status === 404) throw new Error("This game record is no longer available.");
-    if ([401, 403].includes(response.status)) throw new Error("Reload the page to sign in again.");
+    if ([401, 403].includes(response.status)) throw new Error(sessionExpired);
     throw new Error("Game Library returned HTTP " + response.status + ".");
   }
   return response.json();
@@ -142,6 +193,20 @@ function sourceDate(sourceId) {
 function setCollectionCount(tab, total) {
   tab.querySelector(".collection-count").replaceChildren(
     document.createTextNode(number.format(total)), el("span", "sr", total === 1 ? " title" : " titles"));
+}
+
+async function loadOwnedCount(tab) {
+  const owned = tab.querySelector(".owned-count");
+  if (!owned || owned.textContent || pendingCounts.has(owned)) return;
+  pendingCounts.add(owned);
+  try {
+    const result = await fetchData("games?" + new URLSearchParams({list: "library", owned: "true", limit: "1"}));
+    if (Number.isInteger(result.total)) owned.textContent = number.format(result.total) + " owned";
+  } catch {
+    // The total alone still shows; the owned share is filled in on a later visit.
+  } finally {
+    pendingCounts.delete(owned);
+  }
 }
 
 async function loadCollectionCount(tab) {
@@ -217,12 +282,13 @@ async function showCatalog(params, signal) {
   const unfiltered = [...query.keys()].every(key => ["list", "limit", "offset"].includes(key));
   for (const tab of collectionTabs) {
     if (!unfiltered || tab.dataset.list !== list) loadCollectionCount(tab);
+    loadOwnedCount(tab);
   }
   const results = byId("results");
   const count = byId("result-count");
   document.title = "Browse · Game Library";
   byId("results-title").textContent = params.get("list") === "wishlist" ? "Wishlist" :
-    params.get("list") === "library" ? "Library" : "All games";
+    params.get("list") === "library" ? "Library (owned, subscription and other access)" : "All games";
   count.textContent = "Loading…";
   results.setAttribute("aria-busy", "true");
   results.replaceChildren();
@@ -253,6 +319,7 @@ async function showCatalog(params, signal) {
       arrow.setAttribute("aria-hidden", "true");
       const title = el("span", "game-title");
       title.append(el("span", "game-name", game.name));
+      if (wishlistView) title.append(...evidenceNotes(game, game.match_state));
       const platforms = el("span", "game-platforms");
       if (game.platforms?.length) platforms.append(platformGroup(game.platforms));
       if (game.observed_platforms?.length) platforms.append(platformGroup(game.observed_platforms, "Observed on"));
@@ -265,7 +332,7 @@ async function showCatalog(params, signal) {
       if (wishlistView) {
         summary = game.wishlist_sources?.length ? platformGroup(game.wishlist_sources) : el("span", "meta", "Store unknown");
       } else {
-        summary = tags(game);
+        summary = tags(game, game.match_state);
       }
       row.append(title, summary, arrow);
       grid.append(row);
@@ -309,7 +376,10 @@ function copyRecord(copy, params) {
   const context = [];
   if (copy.status_detail && copy.status_detail.toLowerCase() !== label(copy.status).toLowerCase()) context.push(copy.status_detail);
   if (copy.acquired_at) context.push("Acquired " + date(copy.acquired_at));
-  if (copy.source === "xbox-ta") context.push(sourceDate(copy.source) ? "Seed recorded " + sourceDate(copy.source) : "Dated seed record");
+  if (copy.snapshot || copy.source === "xbox-ta") {
+    const recorded = date(copy.as_of) || sourceDate(copy.source);
+    context.push(recorded ? "Recorded " + recorded + " by a one-time import" : "Dated import record");
+  }
   if (context.length) record.append(el("p", "meta", context.join(" · ")));
   if (copy.via_bundle) {
     const via = el("p", "meta");
@@ -333,7 +403,7 @@ async function showDetail(params, signal) {
     const typeYear = [label(detail.game.game_type), detail.game.release_year].filter(Boolean).join(" · ");
     title.append(el("h1", "", detail.game.name));
     if (typeYear) title.append(el("p", "", typeYear));
-    title.append(tags(detail));
+    title.append(tags(detail, detail.game.match_state));
     panel.replaceChildren(back, title);
     if (detail.owned.length) panel.append(detailSection("Copies and access", detail.owned.map(copy => copyRecord(copy, params))));
     if (detail.wishlisted.length) {

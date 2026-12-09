@@ -56,6 +56,8 @@ def test_browser_assets_and_health_are_local(browser):
      "/v1/games?q=AC+%26+IV&platform=xbox-one&platform=windows&offset=0"),
     ("/ui/data/games?list=wishlist&wishlist_store=xbox&owned=false",
      "/v1/games?list=wishlist&wishlist_store=xbox&owned=false"),
+    ("/ui/data/games?list=library&owned=true&limit=1",  # the Library tab's owned count
+     "/v1/games?list=library&owned=true&limit=1"),
     ("/ui/data/games/2", "/v1/games/2"),
     ("/ui/data/sources", "/v1/sources"),
 ])
@@ -96,6 +98,13 @@ def test_redirects_and_upstream_errors_are_sanitized(browser, upstream, expected
     assert response.status_code == expected
     assert len(hits) == 1 and "location" not in response.headers
     assert "private server diagnostic" not in response.text
+
+
+def test_new_answer_fields_pass_through_unchanged(browser):
+    client, _, state = browser
+    state["body"] = {"total": 1, "games": [{"id": 1, "match_state": "needs_review", "snapshot_only": True,
+                                            "snapshot_as_of": "2026-12-01T01:07:32.000000Z"}]}
+    assert client.get("/ui/data/games").json() == state["body"]
 
 
 def test_unexpected_upstream_content_is_not_served_as_data(browser):
