@@ -51,6 +51,27 @@ const NUMBER = /(?<![\p{L}\p{N}.,])\d[\d,]*/gu;
 /** What may come right before a second number in a plain count: `of`, `of the`, `of all`. */
 const OF = /\bof\s+(?:all\s+)?(?:the\s+)?$/i;
 
+const SETS = /\bsets?\b/i;
+/** In the Achievement cell only the plural counts: "Card Sets Found", not "Set Sail". */
+const SETS_NAME = /\bsets\b/i;
+
+/**
+ * How many sets a sets row asks for: Needs speaks of a set or sets, or the Achievement cell of
+ * sets, and Needs starts with a whole number of at least 2 (`15 of the 18 sets`,
+ * `3 complete card sets`, `Relic Sets Completed | 4 of 6`). Null for a plain count and for
+ * anything else. `resolveNeeds` turns it into a marker count only when the
+ * row's sets (its filters, one filter per set) number exactly this many.
+ */
+export function setCount(achievement: string, needs: string): number | null {
+  if (plainCount(achievement, needs) !== null) return null;
+  if (!SETS_NAME.test(achievement) && !SETS.test(needs)) return null;
+  const m = LEADING_COUNT.exec(needs.trim());
+  if (!m) return null;
+  const count = Number((m[1] as string).replace(/,/g, ""));
+  // One set is never counted: a single filter that holds every set would read as all of them.
+  return Number.isSafeInteger(count) && count > 1 ? count : null;
+}
+
 /**
  * The count a Needs cell asks for, when it is a plain count of the row's markers:
  *
@@ -296,6 +317,12 @@ export function resolveFilters(cell: string, known: readonly FilterName[]): Filt
  * kept only when the row names at least one filter whose markers, summed over those maps, can
  * hold it: a count of other things (titles ticked in the guide) is no count of the markers.
  *
+ * A sets row (`setCount`) whose filters are one per set is counted in markers instead. When the
+ * game has a preset (any filter on any map in it), the row keeps only its filters in the preset,
+ * so a preset that leaves out the sets to skip says which sets count; without one it keeps all it
+ * names. When the kept filters number exactly the sets asked for, `need` is all their markers and
+ * `filters` lists only them. Otherwise the row is left as any other: all its filters, no number.
+ *
  * `shared` is a guide that links several Map Genie games: a row is then this game's only when it
  * names one of this game's filters.
  */
@@ -321,10 +348,14 @@ export function resolveNeeds(
     for (const w of m.withheld) add(m.map, w, w.count);
   }
 
-  const out: MapGenieNeedView[] = [];
-  for (const row of rows) {
-    const named = resolveFilters(row.filterCell, known);
-    if (shared && named.length === 0) continue;
+  /** Group and filter of each filter in the game's preset, on any map. */
+  const preset = new Set<string>();
+  for (const m of maps) {
+    for (const f of m.filters) if (f.inPreset) preset.add(JSON.stringify([f.group, f.filter]));
+  }
+  const collect = (
+    named: readonly FilterName[],
+  ): { filters: MapGenieNeedFilter[]; total: number } => {
     const filters: MapGenieNeedFilter[] = [];
     let total = 0;
     for (const f of named) {
@@ -336,7 +367,27 @@ export function resolveNeeds(
     filters.sort(
       (a, b) => compare(a.map, b.map) || compare(a.group, b.group) || compare(a.filter, b.filter),
     );
-    const need = row.count !== null && filters.length > 0 && row.count <= total ? row.count : null;
+    return { filters, total };
+  };
+
+  const out: MapGenieNeedView[] = [];
+  for (const row of rows) {
+    const named = resolveFilters(row.filterCell, known);
+    if (shared && named.length === 0) continue;
+    let { filters, total } = collect(named);
+    let need = row.count !== null && filters.length > 0 && row.count <= total ? row.count : null;
+    const sets = row.count === null ? setCount(row.achievement, row.needs) : null;
+    if (sets !== null) {
+      const kept =
+        preset.size > 0
+          ? named.filter((f) => preset.has(JSON.stringify([f.group, f.filter])))
+          : named;
+      const counted = collect(kept);
+      if (kept.length === sets && counted.total > 0) {
+        ({ filters, total } = counted);
+        need = total;
+      }
+    }
     out.push({
       achievement: row.achievement,
       scope: row.scope,

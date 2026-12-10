@@ -4,6 +4,7 @@ import {
   plainCount,
   resolveFilters,
   resolveNeeds,
+  setCount,
   type NeedRow,
 } from "../src/server/mapgenie-needs.js";
 import type { FilterCount, MapProgress } from "../src/server/mapgenie-parse.js";
@@ -74,6 +75,30 @@ describe("plainCount", () => {
     ["Empty", ""],
   ])("%s: %s is not a plain count", (achievement, needs) => {
     expect(plainCount(achievement, needs)).toBeNull();
+  });
+});
+
+describe("setCount", () => {
+  it.each([
+    ["Deck Builder", "2 complete card sets", 2],
+    ["Card Sets Found", "15 of the 18 sets (skipping Jokers, Kings and Queens)", 15],
+    ["Relic Sets Completed", "4 of 6 (do all 6)", 4],
+  ])("%s: %s asks for %i sets", (achievement, needs, count) => {
+    expect(setCount(achievement, needs)).toBe(count);
+  });
+
+  it.each([
+    ["Treasure Hunter", "40 of the 50 chests"],
+    ["Road Warrior", "12 different race wins"],
+    ["Turf War", "One raid on each of the 7 crews"],
+    ["Card Collector", "All 18 sets"],
+    ["Sets of Zero", "0 of 5"],
+    ["Empty Set", ""],
+    ["Fashionista", "1 complete outfit set"],
+    ["Set Sail", "5 of the 6 islands"],
+    ["Full Set", "12 of 12"],
+  ])("%s: %s is no sets count", (achievement, needs) => {
+    expect(setCount(achievement, needs)).toBeNull();
   });
 });
 
@@ -431,5 +456,99 @@ describe("resolveNeeds", () => {
         filters: [],
       },
     ]);
+  });
+});
+
+describe("resolveNeeds for sets rows", () => {
+  const card = (filter: string, total: number, inPreset: boolean): FilterCount => ({
+    group: "Cards",
+    filter,
+    found: 0,
+    total,
+    tracked: false,
+    inPreset,
+  });
+  const deck = (inPreset: (name: string) => boolean): MapProgress[] => [
+    {
+      map: "city",
+      filters: [
+        card("Jokers", 10, inPreset("Jokers")),
+        card("Kings", 12, inPreset("Kings")),
+        card("Queens", 8, inPreset("Queens")),
+        card("Aces", 6, inPreset("Aces")),
+      ],
+      withheld: [],
+      mismatches: 0,
+    },
+    { map: "coast", filters: [card("Kings", 4, inPreset("Kings"))], withheld: [], mismatches: 0 },
+  ];
+  const setsRow = (needs: string, filterCell: string): NeedRow =>
+    row({ achievement: "Card Sets Found", scope: "100%", needs, count: null, filterCell });
+
+  it("counts the markers of the preset's sets when they are the number asked for", () => {
+    const maps = deck((n) => n !== "Aces");
+    const [view] = resolveNeeds(
+      [setsRow("3 of the 4 sets (skipping Aces)", "The card filters under Cards")],
+      maps,
+      false,
+    );
+    expect(view).toMatchObject({
+      need: 34,
+      filters: [
+        { map: "city", group: "Cards", filter: "Jokers" },
+        { map: "city", group: "Cards", filter: "Kings" },
+        { map: "city", group: "Cards", filter: "Queens" },
+        { map: "coast", group: "Cards", filter: "Kings" },
+      ],
+    });
+  });
+
+  it("counts the named sets when the game has no preset", () => {
+    const [view] = resolveNeeds(
+      [setsRow("2 complete card sets", "Kings, Aces")],
+      deck(() => false),
+      false,
+    );
+    expect(view).toMatchObject({ need: 22 });
+    expect(view?.filters.map((f) => f.filter)).toEqual(["Aces", "Kings", "Kings"]);
+  });
+
+  it("gives no number, and keeps every named filter, when the kept sets are not the number asked for", () => {
+    const maps = deck((n) => n !== "Aces");
+    const [view] = resolveNeeds(
+      [setsRow("2 of the 4 sets", "The card filters under Cards")],
+      maps,
+      false,
+    );
+    expect(view?.need).toBeNull();
+    expect(view?.filters).toHaveLength(5);
+  });
+
+  it("leaves out a named set that is not in the preset, even when the cell names it", () => {
+    const maps = deck((n) => n === "Kings" || n === "Queens");
+    const [view] = resolveNeeds(
+      [setsRow("3 complete card sets", "Kings, Queens, Aces")],
+      maps,
+      false,
+    );
+    expect(view?.need).toBeNull();
+    const [two] = resolveNeeds(
+      [setsRow("2 complete card sets", "Kings, Queens, Aces")],
+      maps,
+      false,
+    );
+    expect(two).toMatchObject({ need: 24 });
+    expect(two?.filters.map((f) => f.filter)).toEqual(["Kings", "Queens", "Kings"]);
+  });
+
+  it("does not change a plain-count row, whatever the preset holds", () => {
+    const maps = deck((n) => n === "Kings");
+    const [view] = resolveNeeds(
+      [row({ needs: "20 of the 36 cards", count: 20, filterCell: "Jokers, Kings, Queens, Aces" })],
+      maps,
+      false,
+    );
+    expect(view?.need).toBe(20);
+    expect(view?.filters).toHaveLength(5);
   });
 });

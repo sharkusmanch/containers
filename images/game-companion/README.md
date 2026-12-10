@@ -347,6 +347,14 @@ loaded table. The rows are kept with the counts in the state file. Per row:
   dropped when the row names no filter, or its filters' markers over the maps read are fewer
   than it (a count of things the map doesn't hold). When in doubt there is no number: the
   dashboard shows the row by its Needs text instead.
+- _Sets._ A row that isn't a plain count, where Needs has `set` or `sets` (or the Achievement
+  cell has `sets`) and Needs starts with a whole number of at least 2 (`15 of the 18 sets`,
+  `3 complete card sets`), asks for that many sets, one filter per set. When the game has a chosen preset (any filter in it), the row keeps only its
+  filters in the preset, so a preset that leaves out the sets to skip decides which sets count;
+  without a preset it keeps every filter it names. When the kept filters number exactly the sets
+  asked for, the row's number is all their markers and its filters are only those; otherwise it
+  keeps every filter it names and has no number. A guide whose `15 of the 18 sets` row names all
+  18 card filters, with a preset holding the 15 kept sets, needs every card of those 15.
 - _Filters._ The `Map Genie filter` cell is prose. A group named with the word `filters` ("the
   nine Crew filters", "the card filters under Trading Cards") stands for every filter of the
   group; then the game's filter names are matched as exact whole phrases, longest first, each
@@ -361,7 +369,7 @@ A guide without the page or the table, or with a table that can't be read (no se
 column missing), gives its games no rows, and the log says `mapgenie needs unavailable` once per
 change. `GET /companion/api/guides/<hub>/mapgenie` lists the rows of each game as `needs`:
 `{achievement, scope, needs, need, filters: [{map, group, filter}]}`, `need` null without a
-plain count.
+plain count or a counted sets row.
 
 **State.** The session, the blocks, the request count, the page cache and the last counts live
 in `<XBOX_STATE_DIR>/mapgenie/` (directory mode `0700`, files `0600`); keep it on the persistent
@@ -381,7 +389,7 @@ table (`needs` cut to 120 characters). No label names the account.
 | `tracked`                             | `game`, `map`, `group`, `filter`                         | 1 when the filter is a tracked category                          |
 | `in_preset`                           | `game`, `map`, `group`, `filter`                         | 1 when the filter is in the chosen preset                        |
 | `withheld`                            | `game`, `map`, `group`, `filter`                         | Locations in a filter that the map does not publish              |
-| `need`                                | `game`, `guide`, `achievement`, `scope`                  | The count a row needs, for a plain-count row only                |
+| `need`                                | `game`, `guide`, `achievement`, `scope`                  | The count a row needs: a plain count, or a sets row's markers    |
 | `need_filter`                         | `game`, `achievement`, `scope`, `map`, `group`, `filter` | Always 1; a filter whose finds count toward a row                |
 | `need_info`                           | `game`, `achievement`, `scope`, `needs`                  | Always 1 per row, with its Needs text                            |
 | `last_read_timestamp_seconds`         | `game`                                                   | Unix time of the last successful read of a game                  |

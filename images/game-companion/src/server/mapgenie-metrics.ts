@@ -182,7 +182,7 @@ export function renderMapGenieMetrics(s: MapGenieSnapshot | null): string {
     family(
       "need",
       "gauge",
-      "The count an achievement needs, for a guide row that is a plain count of its markers.",
+      "The count an achievement needs, for a guide row that is a plain count of its markers or a counted sets row.",
       needs.flatMap(({ g, n }) =>
         n.need === null
           ? []

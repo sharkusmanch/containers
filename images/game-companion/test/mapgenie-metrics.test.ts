@@ -140,7 +140,7 @@ describe("renderMapGenieMetrics", () => {
         `# HELP ${P}withheld Locations in a filter that the map does not publish.`,
         `# TYPE ${P}withheld gauge`,
         `${P}withheld{${w}} 25`,
-        `# HELP ${P}need The count an achievement needs, for a guide row that is a plain count of its markers.`,
+        `# HELP ${P}need The count an achievement needs, for a guide row that is a plain count of its markers or a counted sets row.`,
         `# TYPE ${P}need gauge`,
         `# HELP ${P}need_filter Always 1; a filter on a map whose found locations count toward a guide row.`,
         `# TYPE ${P}need_filter gauge`,
