@@ -140,7 +140,7 @@ def test_malformed_upstream_response_is_unavailable(relay):
 
 
 @pytest.mark.parametrize("target", [
-    "/healthz?x=1", "/healthz/", "/", "/ui/", "/ui/data/games", "/ui/data/sources",
+    "/healthz?x=1", "/healthz/", "//healthz", "/", "/ui/", "/ui/data/games", "/ui/data/sources",
     "http://127.0.0.1:8081/ui/data/games", "http://127.0.0.1:8081/healthz",
 ])
 def test_other_targets_are_not_found_without_upstream_calls(relay, stub, target):
@@ -194,3 +194,28 @@ def test_main_starts_health_listener_before_uvicorn(monkeypatch):
     ui.main()
     assert [name for name, _ in calls] == ["serve_health", "uvicorn"]
     assert calls[1][1] == {"host": "0.0.0.0", "port": 8081}
+
+
+def raw(port, request: bytes) -> bytes:
+    """Send bytes as-is (http.client would normalise the target) and read until the server closes."""
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(request)
+        chunks = []
+        while chunk := s.recv(4096):
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@pytest.mark.parametrize("target", [b"//healthz", b"///healthz"])
+def test_leading_slashes_are_not_found_without_upstream_calls(relay, stub, target):
+    upstream = stub()
+    reply = raw(relay(upstream.port), b"GET " + target + b" HTTP/1.1\r\nHost: x\r\n\r\n")
+    assert reply.startswith(b"HTTP/1.0 404 ")
+    assert upstream.requests == []
+
+
+def test_http09_request_is_not_relayed(relay, stub):
+    upstream = stub()
+    reply = raw(relay(upstream.port), b"GET /healthz\r\n")
+    assert reply == b""  # closed without an answer: HTTP/0.9 has no status line to send
+    assert upstream.requests == []

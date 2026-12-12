@@ -129,13 +129,18 @@ class HealthHandler(BaseHTTPRequestHandler):
     def parse_request(self):
         if not super().parse_request():
             return False
+        if self.request_version == "HTTP/0.9":
+            # No status line can be sent in HTTP/0.9: close without an answer, never relay.
+            self.close_connection = True
+            return False
         if self.command != "GET":
             self._reply(405)
             return False
         return True
 
     def do_GET(self):
-        if self.path != "/healthz":
+        # The raw target: parse_request turns a leading "//" into "/" (gh-87389).
+        if self.requestline.split()[1:2] != ["/healthz"]:
             self._reply(404)
             return
         healthy = False
