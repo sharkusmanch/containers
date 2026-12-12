@@ -27,3 +27,14 @@ def test_zoneless_or_garbage_is_refused(bad):
 def test_out_of_range_is_a_value_error(bad):
     with pytest.raises(ValueError):
         parse_ts(bad)
+
+
+def test_surrounding_whitespace_is_stripped_and_lowercase_z_is_accepted():
+    a = parse_ts("2026-12-03T17:30:06Z")
+    assert parse_ts("  2026-12-03T17:30:06Z\n") == a
+    assert parse_ts("2026-12-03T17:30:06z") == a
+
+
+def test_basic_format_timestamp_is_accepted():
+    # fromisoformat takes the basic format; pinned as today's behaviour
+    assert parse_ts("20261203T173006Z") == parse_ts("2026-12-03T17:30:06Z")

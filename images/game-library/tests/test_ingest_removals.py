@@ -34,14 +34,16 @@ def test_first_ever_empty_generation_is_not_held(conn, T, snap):
     r = apply_snapshot(conn, "steam-wishlist", snap("2026-12-03T10:00:00Z", [], completeness=ids(0)), T("2026-12-03T10:00:30Z"))
     assert r.outcome == "applied" and r.complete
 
-@pytest.mark.parametrize("before, after, held", [(100, 79, True), (100, 80, False), (40, 29, True), (12, 2, False), (11, 0, True)])
+# Emptying is checked before shrinking, so 11 -> 0 is held_empty, not held_shrink.
+@pytest.mark.parametrize("before, after, held", [(100, 79, "held_shrink"), (100, 80, None), (40, 29, "held_shrink"),
+                                                 (12, 2, None), (11, 0, "held_empty")])
 def test_shrink_guard_needs_both_thresholds(conn, T, snap, before, after, held):
     apply_snapshot(conn, "steam-wishlist", snap("2026-12-03T10:00:00Z", W(before), completeness=ids(before)), T("2026-12-03T10:00:30Z"))
     nxt = snap("2026-12-03T10:15:00Z", W(after), completeness=ids(after))
     if held:
         with pytest.raises(IngestRefused) as e:
             apply_snapshot(conn, "steam-wishlist", nxt, T("2026-12-03T10:15:30Z"))
-        assert e.value.code in ("held_shrink", "held_empty") and live(conn) == before
+        assert e.value.code == held and live(conn) == before
     else:
         assert apply_snapshot(conn, "steam-wishlist", nxt, T("2026-12-03T10:15:30Z")).removed == before - after
 

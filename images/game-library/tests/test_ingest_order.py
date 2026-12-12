@@ -159,3 +159,39 @@ def test_out_of_range_timestamps_and_lone_surrogates_are_invalid(conn, T, snap, 
     with pytest.raises(IngestRefused) as e:
         apply_snapshot(conn, "xbox-ta", p, T("2026-12-03T13:01:00Z"))
     assert e.value.code == "invalid" and conn.execute("SELECT count(*) FROM entry").fetchone()[0] == 0
+
+
+# --- A snapshot's completeness block: odd shapes ------------------------------------------
+@pytest.mark.parametrize("completeness", ["count", ["count"], 3, True, [], "", 0])
+def test_a_completeness_that_is_not_an_object_or_null_is_invalid(conn, T, snap, completeness):
+    with pytest.raises(IngestRefused) as e:
+        apply_snapshot(conn, "xbox-ta", snap("2026-12-03T10:00:00Z", [A], completeness=completeness),
+                       T("2026-12-03T10:01:00Z"))
+    assert e.value.code == "invalid"
+    assert src(conn)["accepted_generation"] is None
+
+
+def test_a_non_int_expected_is_applied_as_incomplete(conn, T, snap):
+    r = apply_snapshot(conn, "xbox-ta", snap("2026-12-03T10:00:00Z", [A], completeness={"proof": "count", "expected": "1"}),
+                       T("2026-12-03T10:01:00Z"))
+    assert (r.outcome, r.complete) == ("applied", False)
+    assert (src(conn)["latest_complete"], src(conn)["last_complete_at"]) == (0, None)
+
+
+def test_a_snapshot_with_null_completeness_is_applied_as_incomplete(conn, T, snap):
+    r = apply_snapshot(conn, "xbox-ta", dict(snap("2026-12-03T10:00:00Z", [A]), completeness=None),
+                       T("2026-12-03T10:01:00Z"))
+    assert (r.outcome, r.complete) == ("applied", False)
+
+
+# --- Ordering: a newer generation under an older attempt time ----------------------------
+def test_a_newer_generation_with_an_older_attempt_at_applies_but_keeps_the_newer_attempt(conn, T, snap):
+    apply_snapshot(conn, "xbox-ta", snap("2026-12-03T10:00:00Z", [A], attempt_at="2026-12-03T10:30:00Z"),
+                   T("2026-12-03T10:31:00Z"))
+    r = apply_snapshot(conn, "xbox-ta", snap("2026-12-03T10:20:00Z", [A, B], attempt_at="2026-12-03T10:25:00Z"),
+                       T("2026-12-03T10:32:00Z"))
+    assert (r.outcome, r.added) == ("applied", 1)
+    s = src(conn)
+    assert s["accepted_generation"] == "2026-12-03T10:20:00.000000Z"
+    assert s["accepted_attempt_at"] == "2026-12-03T10:25:00.000000Z"
+    assert (s["latest_attempt_at"], s["latest_attempt_outcome"]) == ("2026-12-03T10:30:00.000000Z", "success")
