@@ -24,3 +24,14 @@ def test_ingest_token_entry_without_a_source_is_a_startup_error(raw):
     with pytest.raises(ValueError, match="GAMELIB_INGEST_TOKENS") as e:
         Settings.from_env({"GAMELIB_INGEST_TOKENS": raw})
     assert "t-secret" not in str(e.value)
+
+
+@pytest.mark.parametrize("raw, position", [
+    ("SECRETTOK", 1), ("steam SECRETTOK", 1), ("steam:SECRETTOK", 1), ("SECRETTOK=steam", 1),
+    ("steam=t1,SECRETTOK", 2), ("steam=t1,steam+SECRETTOK=t3", 2),
+])
+def test_ingest_token_errors_name_the_entry_by_position_only(raw, position):
+    with pytest.raises(ValueError, match="GAMELIB_INGEST_TOKENS") as e:
+        Settings.from_env({"GAMELIB_INGEST_TOKENS": raw})
+    assert "SECRETTOK" not in str(e.value)
+    assert f"entry {position}" in str(e.value)

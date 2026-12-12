@@ -57,17 +57,18 @@ class Settings:
             if sid not in REGISTRY:
                 raise ValueError(f"GAMELIB_SOURCES: unknown source {sid!r}")
         ingest: dict[str, set[str]] = {}
-        for item in _csv(env.get("GAMELIB_INGEST_TOKENS", "")):
+        # Any part of an entry may be a token, so errors name the entry by position, never by content.
+        for n, item in enumerate(_csv(env.get("GAMELIB_INGEST_TOKENS", "")), start=1):
             ids, sep, token = item.partition("=")
             token = token.strip()
             if not sep or not token:
-                raise ValueError(f"GAMELIB_INGEST_TOKENS: bad entry {item!r}")
+                raise ValueError(f"GAMELIB_INGEST_TOKENS: entry {n} is not 'source+source=token'")
             sids = [s.strip() for s in ids.split("+") if s.strip()]
-            if not sids:  # the entry holds a token, so it is not echoed
-                raise ValueError("GAMELIB_INGEST_TOKENS: an entry names no source before '='")
+            if not sids:
+                raise ValueError(f"GAMELIB_INGEST_TOKENS: entry {n} names no source before '='")
             for sid in sids:
                 if sid not in REGISTRY:
-                    raise ValueError(f"GAMELIB_INGEST_TOKENS: unknown source {sid!r}")
+                    raise ValueError(f"GAMELIB_INGEST_TOKENS: entry {n} names an unknown source")
                 ingest.setdefault(sid, set()).add(token)
         client_id = (env.get("GAMELIB_IGDB_CLIENT_ID") or "").strip() or None
         client_secret = (env.get("GAMELIB_IGDB_CLIENT_SECRET") or "").strip() or None
