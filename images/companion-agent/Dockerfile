@@ -8,7 +8,7 @@ ARG COMPANION_AGENT_VERSION=v0.5.1
 ARG NODE_VERSION=26.13.1
 
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_VERSION=2.1.337
+ARG CLAUDE_VERSION=2.1.346
 
 # companion-agent: answers the game companion's Ask questions with a locked-down `claude -p`.
 #
