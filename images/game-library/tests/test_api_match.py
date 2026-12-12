@@ -1131,3 +1131,39 @@ def test_resolution_by_game_index_on_fresh_and_upgraded_databases(tmp_path):
     for c in (fresh, old):
         assert [r["name"] for r in c.execute("PRAGMA index_info('resolution_by_game')")] == ["game_id"]
         c.close()
+
+
+# --- A lone surrogate in caller text is a 4xx, never a 500 -----------------------------------------------------
+
+@pytest.mark.parametrize("body", [
+    b'{"titles": ["\\ud800"]}',
+    b'{"titles": ["Candle Quest", "Quest \\udfff"]}',
+])
+def test_match_post_refuses_a_lone_surrogate_like_a_non_string_title(client, body):
+    r = client.post("/v1/match", content=body, headers=R)
+    non_string = client.post("/v1/match", json={"titles": [5]}, headers=R)
+    assert (r.status_code, r.json()["error"]) == (non_string.status_code, non_string.json()["error"]) == (422, "invalid")
+
+
+def test_match_post_lone_surrogate_in_an_alias_is_not_echoed_and_answers_200(client):
+    # Recorded, not changed: aliases are never echoed, so this was never a 500.
+    body = b'{"titles": ["Candle Quest"], "aliases": {"Candle Quest": ["\\ud800"]}}'
+    r = client.post("/v1/match", content=body, headers=R)
+    assert r.status_code == 200 and r.json()["results"][0]["query"] == "Candle Quest"
+
+
+def test_match_post_still_accepts_an_emoji_title(client):
+    r = client.post("/v1/match", json={"titles": ["Candle Quest \U0001F56F️"]}, headers=R)
+    assert r.status_code == 200
+    assert r.json()["results"][0]["query"] == "Candle Quest \U0001F56F️"
+
+
+def test_match_get_with_surrogate_bytes_in_the_title_is_not_a_500(client):
+    # A query string cannot carry a lone surrogate: its UTF-8-style bytes decode to U+FFFD.
+    r = client.get("/v1/match?title=x%ED%A0%80", headers=R)
+    assert r.status_code == 200 and r.json()["query"] == "x" + "\ufffd" * 3
+
+
+def test_games_q_with_surrogate_bytes_is_not_a_500(client):
+    r = client.get("/v1/games?q=x%ED%A0%80", headers=R)  # recorded, not changed: decodes to U+FFFD
+    assert r.status_code == 200 and r.json()["total"] == 0

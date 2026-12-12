@@ -133,3 +133,11 @@ def test_collection_tabs_link_to_the_full_collection():
     links = CollectionLinks()
     links.feed((ASSETS / "index.html").read_text())
     assert links.destinations == {"": "", "library": "list=library", "wishlist": "list=wishlist"}
+
+
+def test_browser_q_with_surrogate_bytes_is_not_a_500(browser):
+    client, hits, _ = browser
+    # Recorded, not changed: the bytes decode to U+FFFD, which is forwarded re-encoded.
+    response = client.get("/ui/data/games?q=x%ED%A0%80")
+    assert response.status_code == 200
+    assert hits[-1][0] == "/v1/games?q=x" + "%EF%BF%BD" * 3

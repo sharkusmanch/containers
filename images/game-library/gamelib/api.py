@@ -161,6 +161,8 @@ def _match_body(payload) -> tuple[list[str], dict[str, list[str]], list[str], li
     titles = _strings(payload.get("titles"), "titles", max_items=MAX_MATCH_TITLES)
     if not titles:
         raise _invalid("titles must not be empty")
+    if not all(_encodable(t) for t in titles):  # titles are echoed back; a lone surrogate cannot be encoded
+        raise _invalid("titles must be valid Unicode")
     aliases = payload.get("aliases", {})
     if not isinstance(aliases, dict):
         raise _invalid("aliases must be an object of title -> list of spellings")
