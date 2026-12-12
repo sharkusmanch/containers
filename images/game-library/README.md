@@ -9,7 +9,7 @@ when a source the caller requires is not ready. The same image also carries the 
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.9.1
+- **Version**: v0.9.2
 
 ## Usage
 
@@ -18,14 +18,14 @@ when a source the caller requires is not ready. The same image also carries the 
 docker run --rm -p 8080:8080 -v ./data:/data \
   -e GAMELIB_READ_TOKENS=... -e GAMELIB_ADMIN_TOKENS=... \
   -e GAMELIB_INGEST_TOKENS='xbox-microsoft=...,steam-wishlist+xbox-wishlist=...,steam=...' \
-  ghcr.io/sharkusmanch/containers/game-library:v0.9.1
+  ghcr.io/sharkusmanch/containers/game-library:v0.9.2
 
 # Feed collector, once
 docker run --rm --entrypoint python \
   -e GAMELIB_FEEDS_BASE=https://feeds.example.com \
   -e GAMELIB_API_URL=http://game-library:8080 \
   -e GAMELIB_COLLECT_TOKEN=... \
-  ghcr.io/sharkusmanch/containers/game-library:v0.9.1 -m gamelib.collect
+  ghcr.io/sharkusmanch/containers/game-library:v0.9.2 -m gamelib.collect
 ```
 
 The entrypoint is `python -m gamelib`. The image runs as UID/GID 10000 and works with a read-only
@@ -37,8 +37,8 @@ emptyDir at `/tmp`. The default umask is kept, so the database files are created
 
 The same image runs a separate browser process with `python -m gamelib.ui` on port 8081.
 Port 8081 is for the authenticating gateway and the kubelet only. The same process also listens on port 8082,
-which answers nothing but `GET /healthz` (any other path is 404, any other method 405): point
-uptime probes at 8082, never at 8081.
+which answers nothing but `GET /healthz` (any other path is 404, any other method 405), in HTTP/1.1
+with one request per connection: point uptime probes at 8082, never at 8081.
 Set `GAMELIB_UI_API_URL` to the internal HTTP(S) origin of the library API and
 `GAMELIB_UI_READ_TOKEN` to a dedicated read-scoped credential. The browser controller owns no
 database volume. Its ingress enforces admin sign-in on `/ui` and `/ui/`. The public favicon
@@ -297,6 +297,11 @@ dated they are.
   (a provisional game settled `keep_local`, or one another entry is pinned onto), or the unsettled
   provisional game's own resolution state: `local`, `needs_review` or `pending`. The browser marks these
   last three "Match unconfirmed": the title may be a different game.
+
+## Changes in 0.9.2
+
+- The health listener on port 8082 answers in HTTP/1.1 and closes the connection after every reply,
+  because uptime probers reject HTTP/1.0 status lines. 0.9.2 supersedes 0.9.1.
 
 ## Changes in 0.9.1
 

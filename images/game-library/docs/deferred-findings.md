@@ -1,7 +1,7 @@
 # Deferred findings
 
 What the reviews of the original builds (2026-12-03) judged safe to leave and the work since has not closed.
-The git history keeps the lines that were dealt with. Every line below is true as of v0.9.1
+The git history keeps the lines that were dealt with. Every line below is true as of v0.9.2
 (2026-12-11). Remove a line when it is dealt with.
 
 ## Left as is (decided 2026-12-11)

@@ -2,7 +2,7 @@
 
 # This directory is the source: there is no upstream. Bump on every change that should ship;
 # the build workflow tags the image with the first *_VERSION ARG in this file.
-ARG GAME_LIBRARY_VERSION=v0.9.1
+ARG GAME_LIBRARY_VERSION=v0.9.2
 
 # renovate: datasource=docker depName=python versioning=docker
 ARG PYTHON_VERSION=3.15
