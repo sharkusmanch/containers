@@ -20,7 +20,7 @@ ARG MCP_SDK_VERSION=1.30.0
 ARG PYTHON_VERSION=3.13
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Builder stage
