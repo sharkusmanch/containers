@@ -19,6 +19,8 @@ The git history keeps the lines that were dealt with. Every line below is true a
 ## Still open
 
 - The collector's urllib clients return from an `HTTPError` without closing it (`gamelib/collect/run.py`, `_urllib_fetch` and `_urllib_api`), so the full suite under `-W error` reports `ResourceWarning: Implicitly cleaning up <HTTPError ...>` for the tests that reach an error status, and nothing else. The process exits straight after, so nothing leaks in service.
+- The health listener (`gamelib/ui.py`, `HealthHandler.parse_request`) closes a three-word line that names `HTTP/0.9` (`GET /healthz HTTP/0.9`) without an answer, like the two-word form; and it relays `GET /healthz` for any parseable version below 2.0, not only 1.0 and 1.1 (`HTTP/0.10`, `HTTP/1.99`). Neither relays anything but the fixed `GET /healthz` to loopback. Tightening both to "1.0 or 1.1, else 505" is optional.
+- A client that resets the connection to the health listener mid-request makes `socketserver` print a traceback to stderr (no effect on other connections).
 
 ## Other repositories (the producers; plan 3, 2026-12-03)
 
