@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 
 from gamelib.collect.decide import Send
 from gamelib.collect.feeds import FeedProblem, _is_int, _load, _opt_str
-from gamelib.collect.run import Api, _deliver, _urllib_api, _urllib_fetch
+from gamelib.collect.run import Api, _deliver, _urllib_api, _urllib_fetch, url_setting_problem
 from gamelib.timeutil import fmt_ts
 
 STEAM_URL = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/"
@@ -84,6 +84,9 @@ def main(env: Mapping[str, str], *, now: Callable[[], datetime] = lambda: dateti
         if not env.get(name):
             print(f"{name} is not set", file=sys.stderr)
             return 2
+    if problem := url_setting_problem("GAMELIB_API_URL", env["GAMELIB_API_URL"]):
+        print(problem, file=sys.stderr)
+        return 2
     api = _urllib_api(env["GAMELIB_API_URL"].rstrip("/"), env["GAMELIB_COLLECT_TOKEN"])
     return collect(env["GAMELIB_STEAM_API_KEY"], env["GAMELIB_STEAM_ID"], api, now)
 

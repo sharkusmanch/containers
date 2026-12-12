@@ -77,8 +77,8 @@ Feed collector (`python -m gamelib.collect`):
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `GAMELIB_FEEDS_BASE` | Yes | URL the two feed folders are served under |
-| `GAMELIB_API_URL` | Yes | Base URL of the service |
+| `GAMELIB_FEEDS_BASE` | Yes | `http://` or `https://` URL the two feed folders are served under; a feed redirect is followed only to the same scheme, host and port |
+| `GAMELIB_API_URL` | Yes | `http://` or `https://` base URL of the service |
 | `GAMELIB_COLLECT_TOKEN` | Yes | Ingest token for `steam-wishlist` and `xbox-wishlist` |
 
 Steam library collector (`python -m gamelib.collect.steam`):
@@ -87,7 +87,7 @@ Steam library collector (`python -m gamelib.collect.steam`):
 |----------|-------------|
 | `GAMELIB_STEAM_API_KEY` | Steam Web API key |
 | `GAMELIB_STEAM_ID` | Steam account ID |
-| `GAMELIB_API_URL` | Base URL of Game Library |
+| `GAMELIB_API_URL` | `http://` or `https://` base URL of Game Library |
 | `GAMELIB_COLLECT_TOKEN` | Ingest token for `steam` only |
 
 The collector reads the Steam Web API once per run and uses its `game_count` as completeness proof.

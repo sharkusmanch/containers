@@ -384,3 +384,38 @@ def test_api_client_turns_http_exceptions_while_opening_into_oserror(monkeypatch
         _urllib_api("http://x", "tok")("POST", "/p", {})
     with pytest.raises(OSError):
         _urllib_fetch("http://x/y")
+
+
+# --- Redirects: followed only to the same scheme, host and port --------------------------
+@pytest.mark.parametrize("start, target, followed", [
+    ("https://feeds.example/a", "https://feeds.example/b", True),
+    ("https://feeds.example/a", "https://feeds.example:443/b", True),
+    ("http://feeds.example/a", "http://FEEDS.example:80/b", True),
+    ("https://feeds.example/a", "http://feeds.example/b", False),
+    ("http://feeds.example/a", "https://feeds.example/b", False),
+    ("https://feeds.example/a", "https://feeds.example:8443/b", False),
+    ("http://feeds.example:8080/a", "http://feeds.example/b", False),
+    ("https://feeds.example/a", "https://other.example/b", False),
+    ("https://feeds.example/a", "https://feeds.example:bad/b", False),
+])
+def test_fetch_follows_only_same_origin_redirects(start, target, followed):
+    from gamelib.collect.run import _SameHostRedirect
+    req = urllib.request.Request(start)
+    result = _SameHostRedirect().redirect_request(req, None, 302, "Found", {}, target)
+    assert (result is not None) == followed
+
+
+# --- A feeds or API URL without an http(s) scheme is a settings error -------------------
+@pytest.mark.parametrize("name, value", [
+    ("GAMELIB_FEEDS_BASE", "file-server:8080/feeds"), ("GAMELIB_FEEDS_BASE", "file-server/feeds"),
+    ("GAMELIB_FEEDS_BASE", "ftp://file-server/feeds"), ("GAMELIB_FEEDS_BASE", "http:///feeds"),
+    ("GAMELIB_API_URL", "game-library:8080"), ("GAMELIB_API_URL", "game-library"),
+])
+def test_main_refuses_a_url_without_a_scheme(name, value, capsys, monkeypatch):
+    env = {"GAMELIB_FEEDS_BASE": BASE, "GAMELIB_API_URL": "http://api.example", "GAMELIB_COLLECT_TOKEN": "s3cret"}
+    env[name] = value
+    import gamelib.collect.run as mod
+    monkeypatch.setattr(mod, "collect", lambda *a, **k: pytest.fail("collect was called"))
+    assert main(env) == 2
+    captured = capsys.readouterr()
+    assert name in captured.err and "s3cret" not in captured.err + captured.out

@@ -128,11 +128,34 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> tuple[str, str | None, int | None] | None:
+    """(scheme, host, effective port) of a URL, or None when its port is malformed."""
+    parts = urllib.parse.urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    return scheme, parts.hostname, port if port is not None else _DEFAULT_PORTS.get(scheme)
+
+
 class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+        target = _origin(newurl)
+        if target is None or target != _origin(req.full_url):  # scheme, host and port all unchanged
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def url_setting_problem(name: str, value: str) -> str | None:
+    """Why an http(s) URL setting is unusable, or None. The value is never echoed."""
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme.lower() not in _DEFAULT_PORTS or not parts.hostname:
+        return f"{name} must be an http:// or https:// URL with a host"
+    return None
 
 
 def _urllib_fetch(url: str, *, follow_same_host_redirects: bool = True) -> Fetched:
@@ -177,6 +200,10 @@ def main(env: Mapping[str, str]) -> int:
             print(f"{name} is not set", file=sys.stderr)
             return 2
         settings[name] = env[name]
+    for name in ("GAMELIB_FEEDS_BASE", "GAMELIB_API_URL"):
+        if problem := url_setting_problem(name, settings[name]):
+            print(problem, file=sys.stderr)
+            return 2
     api = _urllib_api(settings["GAMELIB_API_URL"].rstrip("/"), settings["GAMELIB_COLLECT_TOKEN"])
     return collect(_urllib_fetch, api, settings["GAMELIB_FEEDS_BASE"],
                    lambda: datetime.now().astimezone())

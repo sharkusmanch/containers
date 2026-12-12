@@ -264,3 +264,17 @@ def test_main_reports_missing_settings_without_values(missing, capsys):
     assert missing in captured.err
     for value in env.values():
         assert value not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("value", ["game-library:8080", "game-library", "ftp://game-library"])
+def test_main_refuses_an_api_url_without_a_scheme(value, capsys, monkeypatch):
+    from gamelib.collect import steam
+
+    env = {"GAMELIB_STEAM_API_KEY": STEAM_KEY, "GAMELIB_STEAM_ID": STEAM_ID,
+           "GAMELIB_API_URL": value, "GAMELIB_COLLECT_TOKEN": COLLECT_TOKEN}
+    monkeypatch.setattr(steam, "collect", lambda *a, **k: pytest.fail("collect was called"))
+    assert steam.main(env) == 2
+    captured = capsys.readouterr()
+    assert "GAMELIB_API_URL" in captured.err
+    for secret in (STEAM_KEY, COLLECT_TOKEN):
+        assert secret not in captured.out + captured.err
