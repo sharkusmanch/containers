@@ -410,6 +410,8 @@ def test_fetch_follows_only_same_origin_redirects(start, target, followed):
     ("GAMELIB_FEEDS_BASE", "file-server:8080/feeds"), ("GAMELIB_FEEDS_BASE", "file-server/feeds"),
     ("GAMELIB_FEEDS_BASE", "ftp://file-server/feeds"), ("GAMELIB_FEEDS_BASE", "http:///feeds"),
     ("GAMELIB_API_URL", "game-library:8080"), ("GAMELIB_API_URL", "game-library"),
+    ("GAMELIB_FEEDS_BASE", "http://[bad"), ("GAMELIB_FEEDS_BASE", "http://h:bad/x"),
+    ("GAMELIB_API_URL", "http://[bad"), ("GAMELIB_API_URL", "http://h:bad/x"),
 ])
 def test_main_refuses_a_url_without_a_scheme(name, value, capsys, monkeypatch):
     env = {"GAMELIB_FEEDS_BASE": BASE, "GAMELIB_API_URL": "http://api.example", "GAMELIB_COLLECT_TOKEN": "s3cret"}

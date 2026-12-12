@@ -266,7 +266,8 @@ def test_main_reports_missing_settings_without_values(missing, capsys):
         assert value not in captured.out + captured.err
 
 
-@pytest.mark.parametrize("value", ["game-library:8080", "game-library", "ftp://game-library"])
+@pytest.mark.parametrize("value", ["game-library:8080", "game-library", "ftp://game-library",
+                                   "http://[bad", "http://h:bad/x"])
 def test_main_refuses_an_api_url_without_a_scheme(value, capsys, monkeypatch):
     from gamelib.collect import steam
 

@@ -152,9 +152,14 @@ class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
 
 def url_setting_problem(name: str, value: str) -> str | None:
     """Why an http(s) URL setting is unusable, or None. The value is never echoed."""
-    parts = urllib.parse.urlsplit(value)
+    problem = f"{name} must be an http:// or https:// URL with a host"
+    try:
+        parts = urllib.parse.urlsplit(value)
+        parts.port  # raises ValueError on a malformed port
+    except ValueError:
+        return problem
     if parts.scheme.lower() not in _DEFAULT_PORTS or not parts.hostname:
-        return f"{name} must be an http:// or https:// URL with a host"
+        return problem
     return None
 
 
