@@ -133,14 +133,14 @@ class HealthHandler(BaseHTTPRequestHandler):
     def send_error(self, code, message=None, explain=None):
         """The std-lib error reply (it sends Connection: close and Content-Length), always closing.
 
-        When the request line had no readable version the std-lib would answer HTTP/0.9-style,
-        a bare body with no status line or headers: answer in HTTP/1.1 instead. A genuine
-        two-word HTTP/0.9 line gets no answer, as in parse_request.
+        Every error reply is a full HTTP/1.1 reply on every Python version. Older std-lib releases
+        leave request_version at "HTTP/0.9" when the line's version is unreadable (or the line is
+        a two-word non-GET), and would answer with a bare body: answer in HTTP/1.1 instead, as
+        newer releases do. Only a well-formed `GET <path>` HTTP/0.9 line gets no answer, in
+        parse_request.
         """
         self.close_connection = True
         if self.request_version == "HTTP/0.9":
-            if len(self.requestline.split()) == 2:
-                return
             self.request_version = self.protocol_version
         super().send_error(code, message, explain)
 

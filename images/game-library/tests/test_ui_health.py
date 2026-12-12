@@ -283,16 +283,22 @@ def test_every_reply_is_http11_with_close_and_exact_length(relay, stub, case, re
     assert int(headers["content-length"]) == len(body) == len(data.partition(b"\r\n\r\n")[2])
 
 
-@pytest.mark.parametrize("request_bytes", [
-    b"GARBAGE\r\n\r\n",                       # no version: the std-lib cannot tell which to answer in
-    b"GET /healthz HTTP/x.y\r\n\r\n",          # unreadable version
-    b"GET /healthz HTTP/2.0\r\nHost: x\r\n\r\n",  # 505
+@pytest.mark.parametrize("request_bytes, code", [
+    (b"GET /healthz HTTP/x.y\r\n\r\n", b"400"),               # unreadable version
+    (b"GARBAGE\r\n\r\n", b"400"),                              # wrong word count (one)
+    (b"GET /healthz HTTP/1.1 extra\r\n\r\n", b"400"),          # wrong word count (four), unreadable version
+    (b"POST /healthz\r\n", b"400"),                              # two words, not GET
+    (b"GET /healthz HTTP/2.0\r\nHost: x\r\n\r\n", b"505"),     # version 2.0
+    (b"GET /" + b"a" * 65536 + b" HTTP/1.1\r\n\r\n", b"414"),   # over-long request line
+    (b"GET /healthz HTTP/1.1\r\nX: " + b"a" * 65536 + b"\r\n\r\n", b"431"),  # over-long header
 ])
-def test_replies_to_lines_without_a_readable_version_are_http11_too(relay, stub, request_bytes):
+def test_stdlib_error_replies_are_full_http11_replies(relay, stub, request_bytes, code):
+    """Each std-lib send_error path, on any Python version: HTTP/1.1 status line, Connection: close,
+    an exact Content-Length, and a close. No assertion on the reason text, which differs by release."""
     upstream = stub()
-    data, _ = exchange(relay(upstream.port), request_bytes)
+    data, _ = exchange(relay(upstream.port), request_bytes)  # returns only once the server closes
     status, headers, body = one_reply(data)
-    assert status.startswith(b"HTTP/1.1 4") or status.startswith(b"HTTP/1.1 505 ")
+    assert status.startswith(b"HTTP/1.1 " + code + b" ")
     assert headers["connection"] == "close" and int(headers["content-length"]) == len(body)
     assert upstream.requests == []
 
@@ -350,17 +356,10 @@ def test_idle_connection_is_closed_by_the_socket_timeout(relay, stub, monkeypatc
     assert upstream.requests == []
 
 
-def test_http09_line_with_another_method_gets_no_answer(relay, stub):
+def test_http09_style_line_with_another_method_is_an_http11_400(relay, stub):
     upstream = stub()
-    data, _ = exchange(relay(upstream.port), b"POST /healthz\r\n")
-    assert data == b""  # as for GET: HTTP/0.9 has no status line, so no reply at all
-    assert upstream.requests == []
-
-
-def test_overlong_request_line_is_an_http11_414_and_a_close(relay, stub):
-    upstream = stub()
-    data, _ = exchange(relay(upstream.port), b"GET /" + b"a" * 65536 + b" HTTP/1.1\r\n\r\n")
+    data, _ = exchange(relay(upstream.port), b"POST /healthz\r\n")  # returns only once the server closes
     status, headers, body = one_reply(data)
-    assert status.startswith(b"HTTP/1.1 414 ")
+    assert status.startswith(b"HTTP/1.1 400 ")
     assert headers["connection"] == "close" and int(headers["content-length"]) == len(body)
     assert upstream.requests == []
