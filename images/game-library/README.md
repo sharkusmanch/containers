@@ -36,6 +36,9 @@ emptyDir at `/tmp`. The default umask is kept, so the database files are created
 ## Read-only browser
 
 The same image runs a separate browser process with `python -m gamelib.ui` on port 8081.
+Port 8081 is for the authenticating gateway only. The same process also listens on port 8082,
+which answers nothing but `GET /healthz` (any other path is 404, any other method 405): point
+uptime probes at 8082, never at 8081.
 Set `GAMELIB_UI_API_URL` to the internal HTTP(S) origin of the library API and
 `GAMELIB_UI_READ_TOKEN` to a dedicated read-scoped credential. The browser controller owns no
 database volume. Its ingress enforces admin sign-in on `/ui` and `/ui/`. The public favicon
@@ -43,7 +46,7 @@ is a static asset. Keep the existing machine API on its bearer-authenticated ser
 
 Opening the library hostname takes browsers to `/ui/`. The page reads game search results, individual game details and source states through
 three same-origin GET routes. The process adds the library credential when it calls the internal
-API. A direct `GET /healthz` on port 8081 checks the browser process. Platform badges use bundled [Simple Icons 11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0) artwork.
+API. `GET /healthz` on port 8082 asks the browser process for its own `/healthz` and answers `200` `{"status":"ok"}` or `503` `{"status":"unavailable"}`; the kubelet probes keep using `/healthz` on 8081. Platform badges use bundled [Simple Icons 11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0) artwork.
 
 ## Environment Variables
 

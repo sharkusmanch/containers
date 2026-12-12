@@ -13,8 +13,10 @@ BASE="python:${PYTHON_VERSION}-alpine${ALPINE_VERSION}"
 work=$(mktemp -d)
 image="game-library-test:${GITHUB_RUN_ID:-local}-$$"
 container=""
+browser=""
 cleanup() {
   [ -n "$container" ] && docker rm -f -v "$container" >/dev/null 2>&1 || true
+  [ -n "$browser" ] && docker rm -f -v "$browser" >/dev/null 2>&1 || true
   docker image rm "$image" >/dev/null 2>&1 || true
   rm -rf "$work"
   return 0
@@ -91,5 +93,31 @@ for filename in ("index.html", "favicon.svg", "app.js", "styles.css"):
 for brand in ("xbox", "windows", "steam", "playstation", "nintendoswitch"):
     assert (ASSETS / "icons" / f"{brand}.svg").is_file(), brand
 '
+
+# The browser's health-only listener (8082) must answer /healthz and nothing else. The API URL
+# points at a closed port: the browser's own /healthz does not call the API.
+browser=$(docker run -d --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  -e GAMELIB_UI_API_URL=http://127.0.0.1:9 -e GAMELIB_UI_READ_TOKEN=test \
+  -p 127.0.0.1::8082 --entrypoint python "$image" -m gamelib.ui)
+hport=$(docker port "$browser" 8082/tcp 2>/dev/null | head -1 | sed 's/.*://' || true)
+
+code=""
+for _ in $(seq 1 20); do
+  [ -n "$hport" ] || break
+  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${hport}/healthz" || true)
+  [ "$code" = 200 ] && break
+  sleep 1
+done
+if [ "$code" != 200 ]; then
+  echo "smoke test: browser GET /healthz on 8082 answered '${code}', expected 200"
+  docker logs "$browser" || true
+  exit 1
+fi
+code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${hport}/ui/data/sources" || true)
+if [ "$code" != 404 ]; then
+  echo "smoke test: browser GET /ui/data/sources on 8082 answered '${code}', expected 404"
+  docker logs "$browser" || true
+  exit 1
+fi
 
 echo "smoke test passed"

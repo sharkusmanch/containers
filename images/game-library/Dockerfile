@@ -77,7 +77,7 @@ ENV PYTHONPATH=/app/deps \
 VOLUME ["/data"]
 
 USER appuser
-EXPOSE 8080 8081
+EXPOSE 8080 8081 8082
 
 # Exec form: python is PID 1 and uvicorn receives SIGTERM directly for a clean shutdown.
 # The feed collector runs from the same image: `python -m gamelib.collect`.

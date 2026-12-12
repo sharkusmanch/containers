@@ -2,6 +2,8 @@
 import http.client
 import json
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
@@ -98,10 +100,75 @@ def create_app(api_url: str, read_token: str, *, assets: Path = ASSETS) -> FastA
     return app
 
 
+class HealthHandler(BaseHTTPRequestHandler):
+    """Answers GET /healthz by asking the browser process, and nothing else.
+
+    Uptime probers may reach this listener but not the browser port, so it must never relay
+    any other path, forward the upstream's body or headers, or connect anywhere but loopback.
+    """
+
+    timeout = 5  # per-connection socket timeout
+    server_version = "gamelib-health"
+    sys_version = ""
+
+    def version_string(self):
+        return self.server_version
+
+    def log_message(self, format, *args):
+        pass
+
+    def _reply(self, status, body=b""):
+        self.send_response(status)
+        if body:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body and self.command != "HEAD":
+            self.wfile.write(body)
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if self.command != "GET":
+            self._reply(405)
+            return False
+        return True
+
+    def do_GET(self):
+        if self.path != "/healthz":
+            self._reply(404)
+            return
+        healthy = False
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.upstream_port, timeout=self.server.upstream_timeout)
+        try:
+            conn.request("GET", "/healthz")
+            healthy = conn.getresponse().status == 200
+        except Exception:
+            healthy = False
+        finally:
+            conn.close()
+        if healthy:
+            self._reply(200, b'{"status":"ok"}')
+        else:
+            self._reply(503, b'{"status":"unavailable"}')
+
+
+def serve_health(*, upstream_port: int = 8081, port: int = 8082, host: str = "0.0.0.0",
+                 timeout: float = 3.0) -> ThreadingHTTPServer:
+    """Bind the health-only listener now (a bind failure raises) and serve it in a daemon thread."""
+    server = ThreadingHTTPServer((host, port), HealthHandler)
+    server.daemon_threads = True
+    server.upstream_port = upstream_port
+    server.upstream_timeout = timeout
+    threading.Thread(target=server.serve_forever, name="health-listener", daemon=True).start()
+    return server
+
+
 def main():
     import uvicorn
 
     app = create_app(os.environ.get("GAMELIB_UI_API_URL", ""), os.environ.get("GAMELIB_UI_READ_TOKEN", ""))
+    serve_health()
     uvicorn.run(app, host="0.0.0.0", port=8081)
 
 
