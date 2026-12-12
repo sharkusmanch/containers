@@ -3,7 +3,24 @@ import sqlite3
 import pytest
 
 from gamelib import db
-from gamelib.db import SchemaTooNew, connect, migrate
+from gamelib.db import SchemaTooNew, migrate
+from gamelib.db import connect as _connect
+
+_opened = []
+
+
+def connect(path):
+    """gamelib.db.connect, remembering the connection so the test's teardown closes it."""
+    conn = _connect(path)
+    _opened.append(conn)
+    return conn
+
+
+@pytest.fixture(autouse=True)
+def _close_connections():
+    yield
+    while _opened:
+        _opened.pop().close()
 
 V1_DDL = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);

@@ -30,9 +30,9 @@ def _serve(tmp_path, **extra) -> str:
             lines.append(line)
             if "Application startup complete" in line:
                 up.set()
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
     try:
-        reader = threading.Thread(target=read, daemon=True)
-        reader.start()
         up.wait(20)
         proc.terminate()
         proc.wait(10)
@@ -40,6 +40,8 @@ def _serve(tmp_path, **extra) -> str:
     finally:  # a timeout or failure above must never leave the server running
         proc.kill()
         proc.wait()
+        reader.join(5)
+        proc.stdout.close()
     return "".join(lines)
 
 

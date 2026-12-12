@@ -329,9 +329,9 @@ def test_same_feed_twice_is_a_noop(client, end_to_end, READ, set_now, capsys):
     assert run(feeds, end_to_end) == 0
     assert [r[1].get("outcome") for r in end_to_end.results] == ["applied", "applied", "noop", "noop"]
     assert gate(client, READ).status_code == 200
-    out = capsys.readouterr().out
-    assert "noop" in out
-    assert "feeds-tok" not in out + capsys.readouterr().err  # the bearer token's value, wherever it might print
+    cap = capsys.readouterr()
+    assert "noop" in cap.out
+    assert "feeds-tok" not in cap.out + cap.err  # the bearer token's value, wherever it might print
 
 
 @pytest.mark.parametrize("missing", ["GAMELIB_FEEDS_BASE", "GAMELIB_API_URL", "GAMELIB_COLLECT_TOKEN"])

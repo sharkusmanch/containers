@@ -4,7 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from gamelib.collect.run import _urllib_api, _urllib_fetch, collect
+from gamelib.collect.run import _urllib_api, _urllib_fetch, collect, main
 from test_collect_run import SW, XW, at, full_feeds
 
 
@@ -14,6 +14,7 @@ class Script:
     def __init__(self):
         self.reply = (200, {}, b"{}")
         self.seen = []
+        self.auth = []
 
 
 @pytest.fixture
@@ -24,6 +25,7 @@ def server():
         def _answer(self):
             self.seen_body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             script.seen.append((self.command, self.path))
+            script.auth.append(self.headers.get("Authorization"))
             status, headers, body = script.reply
             self.send_response(status)
             for k, v in headers.items():
@@ -113,3 +115,14 @@ def test_fetch_of_an_answer_cut_short_surfaces_as_oserror(server):
     server.reply = (200, {"Content-Length": "100"}, b"[]")
     with pytest.raises(OSError):
         _urllib_fetch(server.url + "/wishlist.json")
+
+
+def test_the_token_reaches_the_service_and_never_the_output(server, capsys):
+    """Through main(): the token goes into the Authorization header and nowhere into stdout or stderr."""
+    token = "tok-9f3a1c-do-not-print"
+    server.reply = (409, {}, b'{"error": "surprise", "message": "' + token.encode() + b'"}')
+    env = {"GAMELIB_FEEDS_BASE": server.url, "GAMELIB_API_URL": server.url, "GAMELIB_COLLECT_TOKEN": token}
+    assert main(env) == 1
+    assert f"Bearer {token}" in server.auth  # the code under test did receive and send the token
+    cap = capsys.readouterr()
+    assert cap.out.strip() and token not in cap.out + cap.err

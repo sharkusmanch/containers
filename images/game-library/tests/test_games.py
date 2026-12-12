@@ -64,12 +64,13 @@ def _relations(conn):
                       "JOIN game b ON b.id = r.other_id ORDER BY 1, 2, 3")
 
 
-def test_relations_are_order_independent(conn, tmp_path):
+def test_relations_are_order_independent(conn, tmp_path, request):
     base = rec(1, "Halo", remasters=[{"id": 2}])
     remaster = rec(2, "Halo Anniversary", game_type=9, version_parent=1)
     base_id = upsert_igdb_game(conn, base, NOW)
     upsert_igdb_game(conn, remaster, NOW)
     other = connect(str(tmp_path / "o.sqlite"))
+    request.addfinalizer(other.close)
     migrate(other)
     upsert_igdb_game(other, remaster, NOW)
     upsert_igdb_game(other, base, NOW)
