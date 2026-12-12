@@ -345,3 +345,74 @@ def test_lone_surrogate_in_title_override_is_422(client, set_now, FEEDS, ADMIN):
     put(client, "steam-wishlist", FEEDS, "2026-12-03T10:00:00Z", W(1))
     r = client.put("/v1/entries/steam-wishlist/0/title", content=b'{"title": "Named \\udc00"}', headers=ADMIN)
     assert (r.status_code, r.json()["error"]) == (422, "invalid")
+
+
+# --- Every 409 refusal code over HTTP, and the held marker it leaves ------------------------
+def _409(r, code):
+    assert (r.status_code, r.json()["error"]) == (409, code)
+    assert r.json()["message"]
+
+
+def test_generation_conflict_over_http(client, set_now, FEEDS):
+    set_now("2026-12-03T10:00:30Z")
+    assert put(client, "steam-wishlist", FEEDS, "2026-12-03T10:00:00Z", W(3)).status_code == 200
+    _409(put(client, "steam-wishlist", FEEDS, "2026-12-03T10:00:00Z", W(4)), "generation_conflict")
+
+
+def test_stale_success_over_http(client, set_now, FEEDS):
+    set_now("2026-12-03T10:20:00Z")
+    assert put(client, "steam-wishlist", FEEDS, "2026-12-03T10:00:00Z", W(3)).status_code == 200
+    _409(put(client, "steam-wishlist", FEEDS, "2026-12-03T10:00:00Z", W(3), attempt_at="2026-12-03T10:15:00Z"),
+         "stale_success")
+
+
+def test_held_empty_over_http_marks_the_source_held(client, set_now, READ, FEEDS):
+    set_now("2026-12-03T10:00:30Z")
+    assert put(client, "steam-wishlist", FEEDS, "2026-12-03T10:00:00Z", W(7)).status_code == 200
+    set_now("2026-12-03T10:15:30Z")
+    _409(put(client, "steam-wishlist", FEEDS, "2026-12-03T10:15:00Z", []), "held_empty")
+    mine = next(s for s in client.get("/v1/sources", headers=READ).json()["sources"] if s["id"] == "steam-wishlist")
+    assert (mine["state"], mine["reason"], mine["entries"]) == ("held", "held_empty", 7)
+
+
+def test_held_shrink_over_http_marks_the_source_held_until_forced(client, set_now, READ, FEEDS):
+    set_now("2026-12-03T10:00:30Z")
+    assert put(client, "steam-wishlist", FEEDS, "2026-12-03T10:00:00Z", W(40)).status_code == 200
+    set_now("2026-12-03T10:15:30Z")
+    _409(put(client, "steam-wishlist", FEEDS, "2026-12-03T10:15:00Z", W(20)), "held_shrink")
+    mine = lambda: next(s for s in client.get("/v1/sources", headers=READ).json()["sources"] if s["id"] == "steam-wishlist")
+    assert (mine()["state"], mine()["reason"], mine()["entries"]) == ("held", "held_shrink", 40)
+    r = put(client, "steam-wishlist", FEEDS, "2026-12-03T10:15:00Z", W(20), force=True)
+    assert (r.status_code, r.json()["removed"]) == (200, 20)
+    assert (mine()["state"], mine()["entries"]) == ("ok", 20)
+
+
+# --- A body over the limit with no Content-Length is refused while it streams ---------------
+def test_oversized_chunked_body_is_refused_with_413(client, FEEDS):
+    def body():
+        for _ in range(30):  # 30 x 10 000 bytes against the fixture's 100 000 byte limit
+            yield b" " * 10_000
+
+    r = client.put("/v1/sources/steam-wishlist/snapshot", content=body(), headers=FEEDS)
+    assert (r.status_code, r.json()) == (413, {"error": "too_large"})
+    assert r.request.headers.get("content-length") is None
+    assert r.request.headers["transfer-encoding"] == "chunked"
+
+
+def test_a_chunked_body_under_the_limit_is_accepted(client, set_now, FEEDS):
+    set_now("2026-12-03T10:00:30Z")
+    raw = json.dumps({"generation": "2026-12-03T10:00:00Z", "attempt_at": "2026-12-03T10:00:00Z",
+                      "completeness": {"proof": "ids", "expected": 1}, "entries": W(1)}).encode()
+    r = client.put("/v1/sources/steam-wishlist/snapshot", content=iter([raw[:20], raw[20:]]), headers=FEEDS)
+    assert (r.status_code, r.json()["added"]) == (200, 1)
+    assert r.request.headers.get("content-length") is None
+
+
+# --- The 503 body ---------------------------------------------------------------------
+def test_the_503_body_has_exactly_error_generated_at_and_not_ready(client, set_now, READ):
+    set_now("2026-12-03T10:00:30Z")
+    r = client.get("/v1/titles?require=steam-wishlist&require=xbox-wishlist", headers=READ)
+    assert r.status_code == 503
+    assert r.json() == {"error": "sources_not_ready", "generated_at": "2026-12-03T10:00:30.000000Z",
+                        "not_ready": [{"id": "steam-wishlist", "state": "never_imported", "reason": ""},
+                                      {"id": "xbox-wishlist", "state": "never_imported", "reason": ""}]}

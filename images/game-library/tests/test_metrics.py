@@ -67,3 +67,28 @@ def test_resolution_overdue_counts_only_work_the_resolver_has_let_slip(conn, T, 
     assert val(m, "game_library_resolution_overdue", source="xbox-ta") == 3  # fresh, late, missing
     assert val(m, "game_library_resolution_overdue", source="steam-wishlist") == 0
     assert "# TYPE game_library_resolution_overdue gauge" in m
+
+
+def test_a_source_left_out_of_sources_is_omitted_from_every_series(conn, T):
+    m = render(conn, T("2026-12-03T10:00:00Z"), frozenset({"steam-wishlist"}))
+    assert 'source="steam-wishlist"' in m
+    for other in ("steam", "xbox-ta", "xbox-microsoft", "xbox-wishlist", "manual"):
+        assert f'source="{other}"' not in m
+    assert val(m, "game_library_source_ready", source="steam-wishlist") == 0
+    assert "# TYPE game_library_source_ready gauge" in m  # the series headers stay
+
+
+def test_a_disabled_source_is_omitted_from_the_metrics_endpoint(tmp_path, clock_state):
+    """The source row stays in the database after the source is switched off; /metrics must not export it."""
+    from fastapi.testclient import TestClient
+    from gamelib.api import create_app
+    from gamelib.config import Settings
+    path = str(tmp_path / "m.sqlite")
+    settings = lambda sources: Settings(path, frozenset({"r"}), frozenset(), {"steam-wishlist": frozenset({"f"})},
+                                        sources, 100_000, 8080)
+    with TestClient(create_app(settings(("steam-wishlist", "xbox-wishlist")), clock=lambda: clock_state["now"])) as c:
+        assert val(c.get("/metrics").text, "game_library_source_ready", source="xbox-wishlist") == 0
+    with TestClient(create_app(settings(("steam-wishlist",)), clock=lambda: clock_state["now"])) as c:
+        text = c.get("/metrics").text
+    assert val(text, "game_library_source_ready", source="steam-wishlist") == 0
+    assert 'source="xbox-wishlist"' not in text

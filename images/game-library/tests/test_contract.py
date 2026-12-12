@@ -91,7 +91,7 @@ def test_case_6_restored_feed(client, set_now, READ, FEEDS):
 def test_case_8_delayed_success_after_newer_failure(client, set_now, READ, FEEDS):
     send(client, set_now, FEEDS, "10:00", "10:00", W(10))
     set_now(ts("10:30"))
-    fail(client, FEEDS, ts("10:30"))
+    assert fail(client, FEEDS, ts("10:30")).json() == {"applied": True}
     assert send(client, set_now, FEEDS, "10:31", "10:15", W(11)).status_code == 200
     set_now(ts("10:32"))
     assert [x["state"] for x in not_ready(gate(client, READ))] == ["failed"]
@@ -116,7 +116,7 @@ def test_case_9_producer_failure_behind_a_fresh_file(client, set_now, READ, FEED
 def test_case_10_old_body_new_success_marker(client, set_now, READ, FEEDS):
     send(client, set_now, FEEDS, "10:00", "10:00", W(10))
     set_now(ts("10:10"))
-    fail(client, FEEDS, ts("10:10"))
+    assert fail(client, FEEDS, ts("10:10")).json() == {"applied": True}
     r = send(client, set_now, FEEDS, "10:16", "10:00", W(10), attempt_at=ts("10:15"))
     assert (r.status_code, r.json()["error"]) == (409, "stale_success")
     set_now(ts("10:17"))
