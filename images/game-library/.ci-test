@@ -113,6 +113,13 @@ if [ "$code" != 200 ]; then
   docker logs "$browser" || true
   exit 1
 fi
+# Blackbox probers accept only HTTP/1.1 or 2 status lines.
+version=$(curl -s -o /dev/null -w '%{http_version}' "http://127.0.0.1:${hport}/healthz" || true)
+if [ "$version" != 1.1 ]; then
+  echo "smoke test: browser GET /healthz on 8082 answered in HTTP '${version}', expected 1.1"
+  docker logs "$browser" || true
+  exit 1
+fi
 code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${hport}/ui/data/sources" || true)
 if [ "$code" != 404 ]; then
   echo "smoke test: browser GET /ui/data/sources on 8082 answered '${code}', expected 404"

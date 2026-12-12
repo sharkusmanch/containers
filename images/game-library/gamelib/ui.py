@@ -108,6 +108,9 @@ class HealthHandler(BaseHTTPRequestHandler):
     """
 
     timeout = 5  # per-connection socket timeout
+    # Probers accept only HTTP/1.1 or 2 status lines. Every reply still closes the connection
+    # (one request per connection), so an unread body or a pipelined request is never parsed.
+    protocol_version = "HTTP/1.1"
     server_version = "gamelib-health"
     sys_version = ""
 
@@ -122,9 +125,27 @@ class HealthHandler(BaseHTTPRequestHandler):
         if body:
             self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")  # also sets close_connection
         self.end_headers()
         if body and self.command != "HEAD":
             self.wfile.write(body)
+
+    def send_error(self, code, message=None, explain=None):
+        """The std-lib error reply (it sends Connection: close and Content-Length), always closing.
+
+        When the request line had no readable version the std-lib would answer HTTP/0.9-style,
+        a bare body with no status line or headers: answer in HTTP/1.1 instead. A genuine
+        two-word HTTP/0.9 line gets no answer, as in parse_request.
+        """
+        self.close_connection = True
+        if self.request_version == "HTTP/0.9":
+            if len(self.requestline.split()) == 2:
+                return
+            self.request_version = self.protocol_version
+        super().send_error(code, message, explain)
+
+    def handle_expect_100(self):
+        return True  # no interim "100 Continue": the final status is the only response
 
     def parse_request(self):
         if not super().parse_request():
