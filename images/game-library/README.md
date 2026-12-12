@@ -36,7 +36,7 @@ emptyDir at `/tmp`. The default umask is kept, so the database files are created
 ## Read-only browser
 
 The same image runs a separate browser process with `python -m gamelib.ui` on port 8081.
-Port 8081 is for the authenticating gateway only. The same process also listens on port 8082,
+Port 8081 is for the authenticating gateway and the kubelet only. The same process also listens on port 8082,
 which answers nothing but `GET /healthz` (any other path is 404, any other method 405): point
 uptime probes at 8082, never at 8081.
 Set `GAMELIB_UI_API_URL` to the internal HTTP(S) origin of the library API and
@@ -301,7 +301,7 @@ dated they are.
 ## Changes in 0.9.1
 
 - The browser process also listens on port 8082, which answers only `GET /healthz` (relayed to the
-  browser's own `/healthz`): point uptime probes there. Port 8081 is for the authenticating gateway only.
+  browser's own `/healthz`): point uptime probes there. Port 8081 is for the authenticating gateway and the kubelet only.
 - `GAMELIB_MAX_BODY_BYTES` defaults to 2 MiB (`2097152`) instead of 16 MiB.
 - Error paths: a lone surrogate in a failure report or title override answers 422 instead of 500; a
   `GAMELIB_INGEST_TOKENS` entry naming no source stops start-up; the collectors exit 2 on a feeds or API
