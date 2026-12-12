@@ -87,11 +87,20 @@ def apply_snapshot(conn: sqlite3.Connection, source_id: str, payload: dict,
         return result
     except IngestRefused as e:
         # A held refusal's only change is the marker written by _apply: keep it.
-        conn.execute("COMMIT" if e.code in ("held_shrink", "held_empty") else "ROLLBACK")
+        if e.code in ("held_shrink", "held_empty"):
+            conn.execute("COMMIT")
+        else:
+            _rollback(conn)
         raise
     except BaseException:
-        conn.execute("ROLLBACK")
+        _rollback(conn)
         raise
+
+
+def _rollback(conn: sqlite3.Connection) -> None:
+    """Roll back unless SQLite already has, so the original error is the one raised."""
+    if conn.in_transaction:
+        conn.execute("ROLLBACK")
 
 
 def _hold(conn, source_id, generation, code, message):
@@ -209,5 +218,5 @@ def report_failed_attempt(conn: sqlite3.Connection, source_id: str, attempt_at: 
         conn.execute("COMMIT")
         return replaced
     except BaseException:
-        conn.execute("ROLLBACK")
+        _rollback(conn)
         raise
