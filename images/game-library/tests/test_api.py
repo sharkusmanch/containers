@@ -310,3 +310,17 @@ def test_routes_without_a_trailing_slash_still_answer(client, READ):
     for path in ("/metrics", "/healthz", "/v1/sources", "/v1/titles", "/v1/games"):
         assert client.get(path, follow_redirects=False, headers=READ).status_code == 200, path
     assert client.get("/", follow_redirects=False).headers["location"] == "/ui/"
+
+
+# --- More closing than opening brackets: not JSON, so the scan stops there ----------
+def test_unbalanced_close_body_keeps_its_422(client, FEEDS):
+    for body in (b"]" + b"[" * 40 + b"]" * 40, b"{}]", b'{"a": 1}}' + b"{" * 40):
+        r = client.put("/v1/sources/steam-wishlist/snapshot", content=body, headers=FEEDS)
+        assert (r.status_code, r.json()["error"]) == (422, "invalid")
+
+
+def test_json_depth_stops_once_depth_goes_negative():
+    from gamelib.api import _json_depth
+    assert _json_depth("]" + "[" * 40) == 0
+    assert _json_depth("{}]" + "[" * 40) == 1
+    assert _json_depth('["]"]') == 1  # a bracket inside a string does not count

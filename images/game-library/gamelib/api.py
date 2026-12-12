@@ -72,8 +72,8 @@ def _json_depth(text: str) -> int:
     """Deepest container nesting in JSON text, in one linear, non-recursive pass without parsing.
 
     Brackets count only outside strings; a backslash escapes the next character inside one.
-    Stops once the depth exceeds MAX_JSON_DEPTH, or at an unterminated string (the parser
-    then rejects the body). Each string is consumed by one anchored, possessive match.
+    Stops once the depth exceeds MAX_JSON_DEPTH, once it goes negative (more closing than
+    opening brackets), or at an unterminated string (the parser then rejects the body). Each string is consumed by one anchored, possessive match.
     """
     depth = deepest = pos = 0
     while (m := _JSON_OUTSIDE.search(text, pos)) is not None:
@@ -90,6 +90,8 @@ def _json_depth(text: str) -> int:
                 break
         else:
             depth -= 1
+            if depth < 0:
+                break  # unbalanced: not JSON, and the parser rejects it
     return deepest
 
 

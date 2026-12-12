@@ -60,7 +60,7 @@ Service (`python -m gamelib`):
 | `GAMELIB_READ_TOKENS` | No | Comma-separated bearer tokens that may read |
 | `GAMELIB_ADMIN_TOKENS` | No | Tokens that may list sources and set overrides (admin does not ingest) |
 | `GAMELIB_INGEST_TOKENS` | No | `source+source=token,...`: which token may ingest which source |
-| `GAMELIB_MAX_BODY_BYTES` | No | Larger request bodies are refused with 413 (default `16777216`) |
+| `GAMELIB_MAX_BODY_BYTES` | No | Larger request bodies are refused with 413 (default `2097152`, 2 MiB) |
 | `GAMELIB_IGDB_CLIENT_ID` | No | Twitch client id for IGDB. Set both IGDB variables or neither; one alone stops start-up |
 | `GAMELIB_IGDB_CLIENT_SECRET` | No | Twitch client secret for IGDB |
 | `GAMELIB_RESOLVER` | No | Run the background resolver: `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off` (any case). Default on when the IGDB credentials are set; on without them, or any other value, stops start-up |

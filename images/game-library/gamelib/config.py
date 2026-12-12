@@ -75,7 +75,7 @@ class Settings:
             admin_tokens=frozenset(_csv(env.get("GAMELIB_ADMIN_TOKENS", ""))),
             ingest_tokens={k: frozenset(v) for k, v in ingest.items()},
             sources=sources,
-            max_body_bytes=int(env.get("GAMELIB_MAX_BODY_BYTES") or 16777216),
+            max_body_bytes=int(env.get("GAMELIB_MAX_BODY_BYTES") or 2097152),
             port=int(env.get("GAMELIB_PORT") or 8080),
             igdb_client_id=client_id,
             igdb_client_secret=client_secret,
