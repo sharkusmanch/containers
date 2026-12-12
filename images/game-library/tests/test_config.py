@@ -16,3 +16,11 @@ def test_defaults_and_parsing():
 def test_startup_errors(env):
     with pytest.raises(ValueError):
         Settings.from_env(env)
+
+
+@pytest.mark.parametrize("raw", ["=t-secret", " =t-secret", ",=t-secret", "+=t-secret", " + =t-secret",
+                                 "steam-wishlist=t2,=t-secret"])
+def test_ingest_token_entry_without_a_source_is_a_startup_error(raw):
+    with pytest.raises(ValueError, match="GAMELIB_INGEST_TOKENS") as e:
+        Settings.from_env({"GAMELIB_INGEST_TOKENS": raw})
+    assert "t-secret" not in str(e.value)

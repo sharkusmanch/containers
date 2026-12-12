@@ -62,7 +62,10 @@ class Settings:
             token = token.strip()
             if not sep or not token:
                 raise ValueError(f"GAMELIB_INGEST_TOKENS: bad entry {item!r}")
-            for sid in (s.strip() for s in ids.split("+") if s.strip()):
+            sids = [s.strip() for s in ids.split("+") if s.strip()]
+            if not sids:  # the entry holds a token, so it is not echoed
+                raise ValueError("GAMELIB_INGEST_TOKENS: an entry names no source before '='")
+            for sid in sids:
                 if sid not in REGISTRY:
                     raise ValueError(f"GAMELIB_INGEST_TOKENS: unknown source {sid!r}")
                 ingest.setdefault(sid, set()).add(token)
