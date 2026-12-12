@@ -1,5 +1,5 @@
 """The service contract cases, over HTTP only: what a consumer and a producer would observe."""
-from test_api import W, put
+from helpers import W, put
 
 SW = "steam-wishlist"
 

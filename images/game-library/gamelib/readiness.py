@@ -6,6 +6,9 @@ from datetime import datetime
 from .sources import REGISTRY
 from .timeutil import parse_ts
 
+# Every state `_judge` can return, in the order metrics exports them.
+STATES = ("never_imported", "failed", "held", "partial", "titles_pending", "stale", "ok")
+
 EFFECTIVE_TITLE = "COALESCE(NULLIF(TRIM(o.title), ''), NULLIF(TRIM(e.title), ''), '')"
 
 _COUNTS = f"""

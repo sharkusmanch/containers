@@ -14,6 +14,7 @@ _TA_FORMATS = {
 }
 _MS_GENS = {"ConsoleGen8": "xbox-one", "ConsoleGen9": "xbox-series"}
 _WISHLIST_SOURCES = {"xbox-wishlist", "steam-wishlist"}
+_KNOWN_SOURCES = frozenset({"xbox-ta", "xbox-microsoft", "steam"} | _WISHLIST_SOURCES)
 
 
 class InvalidEntry(ValueError):
@@ -107,7 +108,7 @@ def _map_microsoft(fields: dict) -> tuple[Copy, ...]:
 
 
 def map_entry(source_id: str, entry: dict) -> Mapped:
-    if source_id not in {"xbox-ta", "xbox-microsoft", "steam"} | _WISHLIST_SOURCES:
+    if source_id not in _KNOWN_SOURCES:
         raise KeyError(source_id)
     title = (entry.get("title") or "").strip() and entry["title"]
     kind = entry.get("kind").lower() if (entry.get("kind") or "").strip() else None

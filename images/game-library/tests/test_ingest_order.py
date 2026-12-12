@@ -82,10 +82,12 @@ def test_two_snapshots_at_once_apply_in_turn(tmp_path, T, snap):
         c = connect(path)
         try: apply_snapshot(c, "xbox-ta", snap(gen, [A]), T("2026-12-03T14:00:00Z"))
         except IngestRefused as e: errors.append(e.code)
+        finally: c.close()
     ts = [threading.Thread(target=push, args=(g,)) for g in ("2026-12-03T13:00:00Z", "2026-12-03T13:05:00Z")]
     [t.start() for t in ts]; [t.join() for t in ts]
     assert src(c0)["accepted_generation"] == "2026-12-03T13:05:00.000000Z"
     assert errors in ([], ["older_generation"])
+    c0.close()
 
 
 # --- F1: timestamps from the future are refused -----------------------------

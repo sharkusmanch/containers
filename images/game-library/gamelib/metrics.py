@@ -5,11 +5,10 @@ import threading
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from .readiness import all_states
+from .readiness import STATES, all_states
 from .review import pending_count
 from .timeutil import fmt_ts, parse_ts
 
-STATES = ("never_imported", "failed", "held", "partial", "titles_pending", "stale", "ok")
 RESOLUTION_STATES = ("pending", "resolved", "needs_review", "local", "ignored")
 IGDB_OUTCOMES = ("ok", "cached", "error")
 OVERDUE_AFTER = timedelta(hours=1)  # a pending entry's wait may lapse this long before it counts as overdue

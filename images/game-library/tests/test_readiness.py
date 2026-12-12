@@ -68,7 +68,11 @@ def test_state_survives_reopening_the_database(tmp_path, T, snap):
     p = str(tmp_path / "r.sqlite"); c = connect(p); migrate(c); ensure_sources(c, REGISTRY)
     apply_snapshot(c, "steam-wishlist", snap("2026-12-03T10:00:00Z", W(7), completeness=ids(7)), T("2026-12-03T10:00:30Z"))
     report_failed_attempt(c, "steam-wishlist", "2026-12-03T10:15:00Z", "fetch", "x", T("2026-12-03T10:15:05Z")); c.close()
-    assert source_state(connect(p), "steam-wishlist", T("2026-12-03T10:16:00Z")).state == "failed"
+    again = connect(p)
+    try:
+        assert source_state(again, "steam-wishlist", T("2026-12-03T10:16:00Z")).state == "failed"
+    finally:
+        again.close()
 
 def test_overrides_need_an_existing_entry_and_all_states_lists_every_source(conn, T):
     with pytest.raises(UnknownEntry):

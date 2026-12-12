@@ -162,7 +162,7 @@ def _apply(conn, source_id, generation, attempt_at, complete, digest, entries,
         live_ids = [store_copy(conn, source_id, e["key"], c) for c in mapped.copies]
         marks = ",".join("?" * len(live_ids))
         conn.execute(
-            f"UPDATE copy SET gone_at=? WHERE source_id=? AND source_key=? AND gone_at IS NULL"
+            "UPDATE copy SET gone_at=? WHERE source_id=? AND source_key=? AND gone_at IS NULL"
             + (f" AND copy_id NOT IN ({marks})" if live_ids else ""),
             (ts, source_id, e["key"], *live_ids))
         mark_changed(conn, source_id, e["key"], now)  # new or re-titled: the resolver's work, in this transaction

@@ -92,3 +92,11 @@ def test_a_disabled_source_is_omitted_from_the_metrics_endpoint(tmp_path, clock_
         text = c.get("/metrics").text
     assert val(text, "game_library_source_ready", source="steam-wishlist") == 0
     assert 'source="xbox-wishlist"' not in text
+
+
+def test_state_series_lists_every_state_in_the_published_order(conn, T):
+    from gamelib.readiness import STATES
+    assert STATES == ("never_imported", "failed", "held", "partial", "titles_pending", "stale", "ok")
+    lines = [l for l in render(conn, T("2026-12-03T10:00:00Z")).splitlines()
+             if l.startswith('game_library_source_state{source="steam"')]
+    assert [l.split('state="')[1].split('"')[0] for l in lines] == list(STATES)
