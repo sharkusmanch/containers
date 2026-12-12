@@ -237,7 +237,7 @@ def test_contract_case_10_old_body_new_success_marker(client, end_to_end, READ, 
 
     feeds = serve(steam=good_steam("10:15", 3), sstatus=status("10:15"))
     assert run(feeds, end_to_end, clock="10:16") == 0
-    assert len(rows(client, READ, f"?list=wishlist")) >= 3
+    assert rows(client, READ) == ["Steam 1", "Steam 2", "Steam 3"]
     r = client.get(f"/v1/titles?require={SW}", headers=READ)
     assert r.status_code == 503 and r.json()["not_ready"][0]["state"] == "failed"
 
@@ -330,7 +330,8 @@ def test_same_feed_twice_is_a_noop(client, end_to_end, READ, set_now, capsys):
     assert [r[1].get("outcome") for r in end_to_end.results] == ["applied", "applied", "noop", "noop"]
     assert gate(client, READ).status_code == 200
     out = capsys.readouterr().out
-    assert "noop" in out and "token" not in out.lower()
+    assert "noop" in out
+    assert "feeds-tok" not in out + capsys.readouterr().err  # the bearer token's value, wherever it might print
 
 
 @pytest.mark.parametrize("missing", ["GAMELIB_FEEDS_BASE", "GAMELIB_API_URL", "GAMELIB_COLLECT_TOKEN"])

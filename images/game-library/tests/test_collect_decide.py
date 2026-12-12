@@ -46,10 +46,20 @@ def test_missing_snapshot_without_a_problem_is_feed_unavailable():
     [s] = decide(None, None, None, NOW)
     assert s.body["reason"] == "feed unavailable"
 
-def test_success_marker_without_generation_or_bad_failure_time_is_a_shape_failure():
+def test_success_marker_without_generation_is_a_shape_failure():
     [a] = decide(SNAP, Status("2026-12-03T10:00:00Z", "ok", None, None), None, NOW)
+    assert (a.kind, a.body["stage"], a.body["reason"]) == ("failure", "collector", "unexpected shape")
+
+def test_failed_status_with_an_unparsable_attempt_time_is_a_shape_failure():
     [b] = decide(SNAP, Status("later", "failed", "X", None), None, NOW)
-    assert a.body["reason"] == b.body["reason"] == "unexpected shape"
+    assert (b.kind, b.body["stage"], b.body["reason"]) == ("failure", "collector", "unexpected shape")
+
+@pytest.mark.parametrize("generation", ["2026-12-03T09:00:00Z", "2026-12-03T11:00:00Z", None])
+def test_a_failed_status_is_not_matched_against_the_snapshots_generation(generation):
+    # only a success marker must name the snapshot's generation; a failure's own generation is not compared
+    sends = decide(SNAP, Status("2026-12-03T10:15:00Z", "failed", "HTTPError", generation), None, NOW)
+    assert [s.kind for s in sends] == ["snapshot", "failure"]
+    assert sends[1].body["stage"] == "producer" and sends[1].body["attempt_at"] == "2026-12-03T10:15:00Z"
 
 def test_failed_status_without_error_says_failed():
     sends = decide(SNAP, Status("2026-12-03T10:15:00Z", "failed", None, None), None, NOW)
