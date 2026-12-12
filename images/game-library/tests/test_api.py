@@ -1,4 +1,6 @@
 # tests/test_api.py
+import json
+
 import pytest
 from gamelib.api import create_app
 W = lambda n, untitled=(): [{"key": str(i), "title": "" if i in untitled else f"Game {i}", "kind": "game", "fields": {"appid": i}} for i in range(n)]
@@ -324,3 +326,22 @@ def test_json_depth_stops_once_depth_goes_negative():
     assert _json_depth("]" + "[" * 40) == 0
     assert _json_depth("{}]" + "[" * 40) == 1
     assert _json_depth('["]"]') == 1  # a bracket inside a string does not count
+
+
+# --- A lone surrogate in a stored text field is a 422, not a 500 ----------------------
+@pytest.mark.parametrize("field", ["stage", "reason"])
+def test_lone_surrogate_in_failure_report_is_422(client, set_now, FEEDS, field):
+    set_now("2026-12-03T10:00:30Z")
+    put(client, "steam-wishlist", FEEDS, "2026-12-03T10:00:00Z", W(1))
+    set_now("2026-12-03T10:15:05Z")
+    body = {"attempt_at": "2026-12-03T10:15:00Z", "outcome": "failed", "stage": "fetch", "reason": "HTTP 503"}
+    raw = json.dumps(body).replace('"HTTP 503"' if field == "reason" else '"fetch"', '"x\\ud800"').encode()
+    r = client.post("/v1/sources/steam-wishlist/attempts", content=raw, headers=FEEDS)
+    assert (r.status_code, r.json()["error"]) == (422, "invalid")
+
+
+def test_lone_surrogate_in_title_override_is_422(client, set_now, FEEDS, ADMIN):
+    set_now("2026-12-03T10:00:30Z")
+    put(client, "steam-wishlist", FEEDS, "2026-12-03T10:00:00Z", W(1))
+    r = client.put("/v1/entries/steam-wishlist/0/title", content=b'{"title": "Named \\udc00"}', headers=ADMIN)
+    assert (r.status_code, r.json()["error"]) == (422, "invalid")

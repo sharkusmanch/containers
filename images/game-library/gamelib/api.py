@@ -103,6 +103,15 @@ def _invalid(message: str) -> HTTPException:
     return HTTPException(422, {"error": "invalid", "message": message})
 
 
+def _encodable(text: str) -> bool:
+    """False for a lone surrogate, which the JSON parser accepts but SQLite cannot store."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _no_extra_keys(request: Request, allowed: set[str]) -> None:
     extra = sorted(set(request.query_params.keys()) - allowed)
     if extra:
@@ -328,6 +337,8 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
         stage, reason = payload.get("stage", ""), payload.get("reason", "")
         if not isinstance(stage, str) or not isinstance(reason, str):
             raise _invalid("stage and reason must be strings")
+        if not _encodable(stage) or not _encodable(reason):
+            raise _invalid("stage and reason must be valid Unicode")
         with closing(connect(settings.db_path)) as conn:
             try:
                 applied = report_failed_attempt(conn, source_id, payload.get("attempt_at"),
@@ -623,6 +634,8 @@ def create_app(settings: Settings, clock: Callable[[], datetime] = utc_now,
     def put_title(source_id: str, key: str, payload=Depends(json_body)):
         if not isinstance(payload, dict) or not isinstance(payload.get("title"), str):
             raise _invalid("title must be a string")
+        if not _encodable(payload["title"]):
+            raise _invalid("title must be valid Unicode")
         return override(source_id, key, lambda c: set_title(c, source_id, key, payload["title"], clock()))
 
     @app.put("/v1/entries/{source_id}/{key}/ignore", dependencies=[Depends(admin_guard)])
