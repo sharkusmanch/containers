@@ -9,7 +9,7 @@ when a source the caller requires is not ready. The same image also carries the 
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.9.0
+- **Version**: v0.9.1
 
 ## Usage
 
@@ -18,14 +18,14 @@ when a source the caller requires is not ready. The same image also carries the 
 docker run --rm -p 8080:8080 -v ./data:/data \
   -e GAMELIB_READ_TOKENS=... -e GAMELIB_ADMIN_TOKENS=... \
   -e GAMELIB_INGEST_TOKENS='xbox-microsoft=...,steam-wishlist+xbox-wishlist=...,steam=...' \
-  ghcr.io/sharkusmanch/containers/game-library:v0.9.0
+  ghcr.io/sharkusmanch/containers/game-library:v0.9.1
 
 # Feed collector, once
 docker run --rm --entrypoint python \
   -e GAMELIB_FEEDS_BASE=https://feeds.example.com \
   -e GAMELIB_API_URL=http://game-library:8080 \
   -e GAMELIB_COLLECT_TOKEN=... \
-  ghcr.io/sharkusmanch/containers/game-library:v0.9.0 -m gamelib.collect
+  ghcr.io/sharkusmanch/containers/game-library:v0.9.1 -m gamelib.collect
 ```
 
 The entrypoint is `python -m gamelib`. The image runs as UID/GID 10000 and works with a read-only
@@ -297,6 +297,16 @@ dated they are.
   (a provisional game settled `keep_local`, or one another entry is pinned onto), or the unsettled
   provisional game's own resolution state: `local`, `needs_review` or `pending`. The browser marks these
   last three "Match unconfirmed": the title may be a different game.
+
+## Changes in 0.9.1
+
+- The browser process also listens on port 8082, which answers only `GET /healthz` (relayed to the
+  browser's own `/healthz`): point uptime probes there. Port 8081 is for the authenticating gateway only.
+- `GAMELIB_MAX_BODY_BYTES` defaults to 2 MiB (`2097152`) instead of 16 MiB.
+- Error paths: a lone surrogate in a failure report or title override answers 422 instead of 500; a
+  `GAMELIB_INGEST_TOKENS` entry naming no source stops start-up; the collectors exit 2 on a feeds or API
+  URL without an `http(s)` scheme, and follow a feed redirect only to the same scheme, host and port.
+  No answer for valid input changes.
 
 ## Changes in 0.9.0
 
