@@ -12,6 +12,7 @@ from datetime import datetime
 
 from gamelib.collect.decide import Retry, Send, decide
 from gamelib.collect.feeds import FeedProblem, parse_status, steam_snapshot, xbox_snapshot
+from gamelib.sources import REGISTRY
 
 TIMEOUT_S = 30
 ATTEMPTS = 3
@@ -105,10 +106,14 @@ def _deliver(api: Api, source: str, send: Send, *, safe_logs: bool = False) -> t
 
 
 def collect(fetch: Fetch, api: Api, feeds_base: str, now: Callable[[], datetime],
-            sleep: Callable[[float], None] = time.sleep) -> int:
+            sleep: Callable[[float], None] = time.sleep, *,
+            sources: frozenset[str] | None = None) -> int:
+    """Read and deliver each wishlist feed; ``sources`` limits them (None means every feed)."""
     base = feeds_base.rstrip("/")
     exit_code = 0
     for source, folder, with_meta in SOURCES:
+        if sources is not None and source not in sources:
+            continue
         sends = _sends_for(fetch, base, folder, with_meta, now, sleep)
         parts = []
         for send in sends:
@@ -209,6 +214,16 @@ def main(env: Mapping[str, str]) -> int:
         if problem := url_setting_problem(name, settings[name]):
             print(problem, file=sys.stderr)
             return 2
+    # GAMELIB_SOURCES, the service's own setting: a feed whose source is not listed is skipped,
+    # since the service would answer 404 for it. Unset or blank: every feed.
+    sources = None
+    if (env.get("GAMELIB_SOURCES") or "").strip():
+        listed = {s.strip() for s in env["GAMELIB_SOURCES"].split(",") if s.strip()}
+        unknown = sorted(listed - set(REGISTRY))
+        if unknown:
+            print(f"GAMELIB_SOURCES: unknown source {unknown}", file=sys.stderr)
+            return 2
+        sources = frozenset(listed & {source for source, _, _ in SOURCES})
     api = _urllib_api(settings["GAMELIB_API_URL"].rstrip("/"), settings["GAMELIB_COLLECT_TOKEN"])
     return collect(_urllib_fetch, api, settings["GAMELIB_FEEDS_BASE"],
-                   lambda: datetime.now().astimezone())
+                   lambda: datetime.now().astimezone(), sources=sources)

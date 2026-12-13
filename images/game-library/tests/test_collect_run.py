@@ -422,3 +422,39 @@ def test_main_refuses_a_url_without_a_scheme(name, value, capsys, monkeypatch):
     assert main(env) == 2
     captured = capsys.readouterr()
     assert name in captured.err and "s3cret" not in captured.err + captured.out
+
+
+# --- GAMELIB_SOURCES: the collector delivers only the wishlist feeds the service has enabled ---
+def test_a_disabled_feed_is_neither_read_nor_delivered():
+    api = RecordingApi()
+    feeds = full_feeds()
+    feeds.set(f"{XBOX}/status.json", OSError("must not be read"))
+    feeds.set(f"{XBOX}/wishlist.json", OSError("must not be read"))
+    assert collect(feeds, api, BASE, lambda: at("10:00"), lambda s: None, sources={SW}) == 0
+    assert [p for _, p, _ in api.calls] == [f"/v1/sources/{SW}/snapshot"]
+
+
+def _main_sources(env_value, monkeypatch):
+    env = {"GAMELIB_FEEDS_BASE": BASE, "GAMELIB_API_URL": "http://api.example", "GAMELIB_COLLECT_TOKEN": "s3cret"}
+    if env_value is not None:
+        env["GAMELIB_SOURCES"] = env_value
+    seen = {}
+    import gamelib.collect.run as mod
+
+    def fake_collect(*args, sources=None, **kwargs):
+        seen["sources"] = sources
+        return 0
+    monkeypatch.setattr(mod, "collect", fake_collect)
+    return main(env), seen.get("sources", "not called")
+
+
+def test_main_reads_gamelib_sources(monkeypatch):
+    assert _main_sources(None, monkeypatch) == (0, None)  # unset: every feed
+    assert _main_sources("", monkeypatch) == (0, None)
+    assert _main_sources("manual, steam, steam-wishlist", monkeypatch) == (0, frozenset({"steam-wishlist"}))
+    assert _main_sources("steam-wishlist,xbox-wishlist", monkeypatch) == (0, frozenset({SW, XW}))
+
+
+def test_main_refuses_an_unknown_source(monkeypatch, capsys):
+    assert _main_sources("steam-wishlist,bogus", monkeypatch) == (2, "not called")
+    assert "GAMELIB_SOURCES" in capsys.readouterr().err

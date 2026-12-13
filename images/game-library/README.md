@@ -9,7 +9,7 @@ when a source the caller requires is not ready. The same image also carries the 
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.9.2
+- **Version**: v0.9.3
 
 ## Usage
 
@@ -18,14 +18,14 @@ when a source the caller requires is not ready. The same image also carries the 
 docker run --rm -p 8080:8080 -v ./data:/data \
   -e GAMELIB_READ_TOKENS=... -e GAMELIB_ADMIN_TOKENS=... \
   -e GAMELIB_INGEST_TOKENS='xbox-microsoft=...,steam-wishlist+xbox-wishlist=...,steam=...' \
-  ghcr.io/sharkusmanch/containers/game-library:v0.9.2
+  ghcr.io/sharkusmanch/containers/game-library:v0.9.3
 
 # Feed collector, once
 docker run --rm --entrypoint python \
   -e GAMELIB_FEEDS_BASE=https://feeds.example.com \
   -e GAMELIB_API_URL=http://game-library:8080 \
   -e GAMELIB_COLLECT_TOKEN=... \
-  ghcr.io/sharkusmanch/containers/game-library:v0.9.2 -m gamelib.collect
+  ghcr.io/sharkusmanch/containers/game-library:v0.9.3 -m gamelib.collect
 ```
 
 The entrypoint is `python -m gamelib`. The image runs as UID/GID 10000 and works with a read-only
@@ -80,6 +80,7 @@ Feed collector (`python -m gamelib.collect`):
 | `GAMELIB_FEEDS_BASE` | Yes | `http://` or `https://` URL the two feed folders are served under; a feed redirect is followed only to the same scheme, host and port |
 | `GAMELIB_API_URL` | Yes | `http://` or `https://` base URL of the service |
 | `GAMELIB_COLLECT_TOKEN` | Yes | Ingest token for `steam-wishlist` and `xbox-wishlist` |
+| `GAMELIB_SOURCES` | No | The service's setting of the same name: a wishlist feed whose source is not listed is neither read nor delivered (default: both feeds). An unknown source name is a settings error |
 
 Steam library collector (`python -m gamelib.collect.steam`):
 
@@ -297,6 +298,12 @@ dated they are.
   (a provisional game settled `keep_local`, or one another entry is pinned onto), or the unsettled
   provisional game's own resolution state: `local`, `needs_review` or `pending`. The browser marks these
   last three "Match unconfirmed": the title may be a different game.
+
+## Changes in 0.9.3
+
+- The feed collector reads `GAMELIB_SOURCES` and skips a wishlist feed whose source is disabled, so turning a
+  source off (as `xbox-wishlist` was when the Xbox wishlist was retired) no longer makes it exit 1 on the
+  service's 404.
 
 ## Changes in 0.9.2
 
