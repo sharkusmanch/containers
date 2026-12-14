@@ -6,7 +6,7 @@
 ARG FORGEJO_RUNNER_VERSION=13.3.0
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Binary sources — pinned upstream images (Renovate bumps tag and digest)
