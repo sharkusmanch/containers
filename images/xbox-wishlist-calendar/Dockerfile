@@ -8,7 +8,7 @@ ARG XWC_COMMIT=78e3f3436f1cf942171c220c5a8d2b76f0322a24
 ARG PYTHON_VERSION=3.15
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Builder stage
