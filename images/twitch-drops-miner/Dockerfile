@@ -3,10 +3,8 @@
 # Self-maintained TwitchDropsMiner image — attested, digest-pinned, non-root and without
 # upstream's browser stack. Kept for as long as it earns its keep, not permanently: see
 # OWN IMAGE vs UPSTREAM'S below. Built from the upstream RELEASE tarball (Renovate tracks
-# github-releases and opens a bump PR on each new rangermix release) with local backport
-# patches applied on top:
-#   patches/pr62-... — PR #62: per-game GQL crash-resilience (intermittent
-#                      PersistedQueryNotFound no longer crashes the miner)
+# github-releases and opens a bump PR on each new rangermix release) with one local
+# patch applied on top:
 #   patches/gql-transient-retry-budget... — local (no upstream PR): upstream retries a
 #                      transient PersistedQueryNotFound/"service error" exactly ONCE, and
 #                      the unguarded fetch_inventory() startup path turns a second one into
@@ -18,27 +16,32 @@
 #   PR #70 (Spade-POST drop-progress fix, upstream issue #69) shipped upstream in v1.2.5 —
 #   its patch stopped applying on the v1.2.5 bump and was removed 2026-07-29, exactly as the
 #   maintenance model predicts.
+#   PR #62 (one failed game lookup crashed the miner) was closed unmerged, but upstream
+#   shipped an equivalent (_discover_game_channels, v2.8.0) — removed on the v2.9.0 bump.
+#   A patch that stops applying is NOT proof upstream fixed it: the retry-budget patch broke
+#   on the same bump only because nearby code moved, and had to be rebased. Read the code.
 #   Refs: https://github.com/rangermix/TwitchDropsMiner (issue #69, PRs #70/#62)
-# OWN IMAGE vs UPSTREAM'S — re-evaluated at v2.2.0 (2026-10-06), kept. Both patches are
+# OWN IMAGE vs UPSTREAM'S — re-evaluated at v2.9.0 (2026-12-14), kept. The retry patch is
 # still needed: GQLClient.request() still raises on a second consecutive
-# PersistedQueryNotFound, fetch_inventory() and the per-game directory call are still
-# unguarded, and PR #62 was closed unmerged. What upstream's image adds since v2.1.0 is a
-# Twitch sign-in desktop (chromium + Xvfb + openbox + x11vnc + xdotool + noVNC; ~354 MiB
-# against our ~37 MiB) that the miner starts as a second user, and therefore only when it
+# PersistedQueryNotFound/"service error" and fetch_inventory() is still unguarded. What
+# upstream's image adds since v2.1.0 is a Twitch sign-in desktop (chromium, firefox since
+# v2.7.1, Xvfb, openbox, x11vnc, xdotool, noVNC; ~354 MiB against our ~37 MiB at v2.2.0) that the miner starts as a second user, and therefore only when it
 # runs as ROOT (BrowserIsolation requires geteuid() == 0). Our consumers run non-root with
 # every capability dropped, so that stack would be dead weight: this image DELIBERATELY
 # ships no browser. Revisit when upstream makes the transient retries count-based, or if
 # Twitch revokes the Android tokens (a browser is then needed whichever image is used).
 # RUNTIME NOTE: there is no sign-in path in this image. Device-code login was retired
 # upstream in v2.0; the miner restores the ANDROID_APP auth-token already in cookies.jar
-# (still honoured at v2.2.0) over plain HTTP. Never delete cookies.jar.
+# (still honoured at v2.9.0) over plain HTTP. Never delete cookies.jar.
+# RUNTIME NOTE: since v2.4.0 an unknown Host header gets 403 invalid_host (/healthz exempt).
+# Set ALLOWED_HOSTS to the public host name and any dotted in-cluster name used by probes.
 # RUNTIME NOTE: drop crediting needs beacon.twitch.tv to resolve — blocked by default on
 # tracker-blocking DNS (NextDNS); must be allowlisted or the watch-event POST hits 0.0.0.0.
 
 # FIRST `*_VERSION` ARG → build.yml tags the image with the upstream release (e.g. v1.2.4)
 # and it drives the source tarball. Renovate bumps this on each new upstream release.
 # renovate: datasource=github-releases depName=rangermix/TwitchDropsMiner
-ARG UPSTREAM_VERSION=v2.2.1
+ARG UPSTREAM_VERSION=v2.9.0
 
 # Pin to 3.14 to MATCH UPSTREAM (python:3-alpine → 3.14). Load-bearing: the app's aiohttp
 # cookies.jar is pickled with Python 3.14's http.cookies, which added the `partitioned`
@@ -65,9 +68,9 @@ WORKDIR /build
 ADD https://github.com/rangermix/TwitchDropsMiner/archive/refs/tags/${UPSTREAM_VERSION}.tar.gz /build/src.tar.gz
 RUN tar xzf src.tar.gz --strip-components=1 && rm src.tar.gz
 
-# Apply every local backport patch (see patches/*.patch headers). A patch that fails to
-# apply fails the build — that's the intended signal that upstream has shipped the fix and
-# the patch should be removed.
+# Apply every local patch (see patches/*.patch headers). A patch that fails to
+# apply fails the build — that's the intended signal to check whether upstream
+# has shipped the fix (remove the patch) or only moved the code around it (rebase it).
 COPY patches/ /build/patches/
 RUN for p in /build/patches/*.patch; do echo "== applying $p =="; patch -p1 < "$p"; done
 
@@ -89,7 +92,7 @@ LABEL org.opencontainers.image.created="${BUILD_DATE}" \
       org.opencontainers.image.source="https://github.com/sharkusmanch/containers" \
       org.opencontainers.image.upstream="https://github.com/rangermix/TwitchDropsMiner" \
       org.opencontainers.image.title="twitch-drops-miner" \
-      org.opencontainers.image.description="Self-maintained Twitch Drops Miner (upstream release + local GQL-resilience patches)"
+      org.opencontainers.image.description="Self-maintained Twitch Drops Miner (upstream release + local GQL retry-budget patch)"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
