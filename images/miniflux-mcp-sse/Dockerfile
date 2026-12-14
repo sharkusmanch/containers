@@ -23,7 +23,7 @@ ARG GOLANG_VERSION=1.27
 ARG PYTHON_VERSION=3.15
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Go builder stage (compiles miniflux-mcp binary)
