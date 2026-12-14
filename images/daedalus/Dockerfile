@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # MAME chdman built against musl (images/chdman-alpine), for jobs that convert disc
 # images to CHD locally. Stays below ALPINE_VERSION: the build workflow tags this
