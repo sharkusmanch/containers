@@ -7,7 +7,7 @@ ARG POKEMON_RED_MASTERY_COMPANION_VERSION=v0.3.0
 ARG NODE_VERSION=26.13.1
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-alpine AS builder
 WORKDIR /build
