@@ -14,7 +14,7 @@ ARG DQ8_ALCHEMY_PLANNER_VERSION=v1.1.2
 ARG NODE_VERSION=26.13.1
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ---------- builder ----------
 # Build on the runner's native platform: the output is platform-independent static files.
