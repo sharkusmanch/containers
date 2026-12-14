@@ -10,7 +10,7 @@ ARG MCP_PROXY_VERSION=v0.15.2
 ARG PYTHON_VERSION=3.13
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Builder stage
