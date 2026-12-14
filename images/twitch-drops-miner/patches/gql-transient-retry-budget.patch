@@ -8,15 +8,19 @@ use). Two consecutive occurrences — routine when an edge node is cold — exha
 and raise GQLException.
 
 That is fatal on the startup path: `client._run()` -> `fetch_inventory()`
-(src/core/client.py:231) does not guard the call, so the exception escapes the run loop
+(src/core/client.py) does not guard the call, so the exception escapes the run loop
 and `__main__` exits 1. In Kubernetes that means CrashLoopBackOff, the Service loses its
 only endpoint, and the ingress serves 503 until Twitch's edge recovers. Observed
 2026-08-18: both miner instances crashlooped for ~8 minutes on the "Campaigns" operation.
 
-Note this is a DIFFERENT call site from pr62-gql-per-game-resilience.patch, which wraps
-the per-game `get_live_streams()` call (src/core/client.py:356). Fixing it here in the
-GQL client covers every call site — inventory, directory and drop-claim alike — rather
-than adding a try/except at each one.
+Upstream guards the per-game directory lookup itself since v2.8.0
+(`_discover_game_channels`), but not `fetch_inventory()`. Fixing it here in the GQL client
+covers every call site — inventory, directory and drop-claim alike — rather than adding a
+try/except at each one.
+
+Seen working 2026-12-10 ("service error" on ViewerDropsDashboard): one miner recovered on
+the third retry, the other used all five, restarted once and recovered on the fourth.
+Rebased for v2.9.0 (upstream reworked the surrounding logging in v2.6.0).
 
 The retry budget rides the existing ExponentialBackoff (base=2, maximum=60, floored at
 5s for these errors), so 5 retries span roughly 40s worst case. The web server binds
@@ -27,9 +31,9 @@ not the iterator — is what bounds the loop.
 Drop this patch if upstream ever makes these retries count-based.
 --- a/src/api/gql_client.py
 +++ b/src/api/gql_client.py
-@@ -91,8 +91,10 @@
-         """
-         gql_logger.debug(f"GQL Request: {ops}")
+@@ -114,8 +114,10 @@
+         if not private:
+             gql_logger.debug("GQL Request: %s", ops)
          backoff = ExponentialBackoff(maximum=60)
 -        # Flag to retry the request once for specific errors
 -        single_retry: bool = True
@@ -40,7 +44,7 @@ Drop this patch if upstream ever makes these retries count-based.
  
          for delay in backoff:
              async with self._qgl_limiter:
-@@ -117,15 +119,16 @@
+@@ -160,18 +162,19 @@
                  if "errors" in response_json:
                      for error_dict in response_json["errors"]:
                          if "message" in error_dict:
@@ -50,12 +54,15 @@ Drop this patch if upstream ever makes these retries count-based.
                                  "PersistedQueryNotFound",
                              ):
 +                                transient_retries -= 1
-                                 logger.error(
-                                     f"Retrying a {error_dict['message']} for "
--                                    f"{response_json['extensions']['operationName']}"
-+                                    f"{response_json['extensions']['operationName']} "
-+                                    f"({transient_retries} retries left)"
-                                 )
+                                 if private:
+                                     logger.debug("Retrying account-specific discovery request")
+                                 else:
+                                     logger.error(
+                                         f"Retrying a {error_dict['message']} for "
+-                                        f"{response_json['extensions']['operationName']}"
++                                        f"{response_json['extensions']['operationName']} "
++                                        f"({transient_retries} retries left)"
+                                     )
 -                                single_retry = False
                                  if delay < 5:
                                      # Overwrite delay if too short
