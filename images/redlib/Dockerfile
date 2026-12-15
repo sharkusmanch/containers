@@ -23,7 +23,7 @@ ARG REDLIB_REPO=https://github.com/fxmfxmfx/redlib.git
 ARG REDLIB_COMMIT=6cd8366ad12f8faf8a384adc63affef3ecc4e696
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Builder stage: upstream's own build (Dockerfile.alpine), amd64 musl only
