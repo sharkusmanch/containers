@@ -28,7 +28,7 @@ ARG HELM_VERSION=v4.3.3
 ARG COSIGN_VERSION=v3.1.6
 
 # renovate: datasource=github-releases depName=fluxcd/flux2
-ARG FLUX_VERSION=v2.10.1
+ARG FLUX_VERSION=v2.10.2
 
 # renovate: datasource=github-releases depName=yannh/kubeconform
 ARG KUBECONFORM_VERSION=v0.8.0
