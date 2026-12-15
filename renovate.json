@@ -77,6 +77,12 @@
       "allowedVersions": "<6.1.0"
     },
     {
+      "description": "Refresh the vendored Pokémon app and its source provenance together from upstream",
+      "matchManagers": ["npm"],
+      "matchFileNames": ["images/pokemon-red-mastery-companion/app/**"],
+      "enabled": false
+    },
+    {
       "description": "Group Dockerfile updates by image",
       "matchFileNames": [
         "images/redlib/**"
