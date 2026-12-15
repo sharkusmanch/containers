@@ -47,7 +47,7 @@ ARG VCS_REF
 # renovate: datasource=pypi depName=requests
 ARG REQUESTS_VERSION=2.34.2
 # renovate: datasource=pypi depName=prometheus-client
-ARG PROMETHEUS_CLIENT_VERSION=0.26.0
+ARG PROMETHEUS_CLIENT_VERSION=0.27.0
 # mcp 1.x only: 2.x is a breaking major the shim is not written for.
 # renovate: datasource=pypi depName=mcp
 ARG MCP_VERSION=1.30.0
