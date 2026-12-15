@@ -36,7 +36,7 @@ ARG FLUX_VERSION=v2.10.2
 ARG KUBECONFORM_VERSION=v0.8.0
 
 # renovate: datasource=pypi depName=claude-agent-sdk
-ARG CLAUDE_AGENT_SDK_VERSION=0.2.194
+ARG CLAUDE_AGENT_SDK_VERSION=0.2.195
 
 # ============================================================================
 # Builder stage — fetch pinned binaries (amd64 only; see images/daedalus/.platforms)
