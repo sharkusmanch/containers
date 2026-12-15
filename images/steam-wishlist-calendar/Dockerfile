@@ -7,7 +7,7 @@ ARG SWC_COMMIT=c3c7a753419c580c6a68aeea385c0430a9a0f4f6
 ARG PYTHON_VERSION=3.15
 
 # renovate: datasource=docker depName=alpine
-ARG ALPINE_VERSION=3.24
+ARG ALPINE_VERSION=3.25
 
 # ============================================================================
 # Builder stage
