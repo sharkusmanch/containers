@@ -68,7 +68,7 @@ FROM rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0
 FROM python:${PYTHON_VERSION}
 
 # renovate: datasource=pypi depName=prometheus-client
-ARG PROMETHEUS_CLIENT_VERSION=0.26.0
+ARG PROMETHEUS_CLIENT_VERSION=0.27.0
 # renovate: datasource=pypi depName=requests
 ARG REQUESTS_VERSION=2.34.2
 # renovate: datasource=pypi depName=pycryptodomex
