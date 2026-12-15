@@ -9,8 +9,6 @@ on:
   pull_request:
     branches:
       - main
-    paths:
-      - 'images/**'
   workflow_dispatch:
     inputs:
       image:
@@ -30,23 +28,37 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          # A push may include several commits. PRs use the merge commit's first parent.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
 
       - name: Detect changed images
         id: changes
+        env:
+          REQUESTED_IMAGE: ${{ inputs.image }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        shell: python
         run: |
-          if [ -n "${{ inputs.image }}" ]; then
-            echo "images=[\"${{ inputs.image }}\"]"
-            echo "images=[\"${{ inputs.image }}\"]" >> $GITHUB_OUTPUT
-          else
-            # Keep only images that still exist — a removed image shows up in the
-            # diff but has no build context, which would fail the matrix job.
-            CHANGED=$(git diff --name-only HEAD~1 HEAD -- images/ | cut -d/ -f2 | sort -u \
-              | while read -r i; do [ -d "images/$i" ] && echo "$i"; done \
-              | jq -R -s -c 'split("\n") | map(select(length > 0))')
-            echo "images=$CHANGED"
-            echo "images=$CHANGED" >> $GITHUB_OUTPUT
-          fi
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          if image := os.environ["REQUESTED_IMAGE"]:
+              images = [image]
+          else:
+              base = os.environ["PUSH_BEFORE"] or "HEAD^1"
+              paths = subprocess.check_output(
+                  ["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--", "images/"]
+              )
+              candidates = {os.fsdecode(p).split("/")[1] for p in paths.split(b"\0") if p}
+              images = sorted(name for name in candidates if (Path("images") / name).is_dir())
+
+          for name in images:
+              if not re.fullmatch(r"[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*", name) or not (Path("images") / name).is_dir():
+                  raise SystemExit(f"Invalid image directory: {name!r}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"images={json.dumps(images)}", file=output)
 
   build:
     needs: detect-changes
@@ -262,3 +274,24 @@ jobs:
             fi
             echo "$t -> $got"
           done
+
+  image-ci:
+    name: Image CI
+    if: ${{ always() }}
+    needs: [detect-changes, build]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check all affected image builds
+        env:
+          DETECTION: ${{ needs.detect-changes.result }}
+          IMAGES: ${{ needs.detect-changes.outputs.images }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          echo "Change detection: $DETECTION; images: $IMAGES; build: $BUILD"
+          [[ "$DETECTION" == success && -n "$IMAGES" ]] || exit 1
+          if [[ "$IMAGES" == '[]' ]]; then
+            [[ "$BUILD" == skipped ]]
+          else
+            [[ "$BUILD" == success ]]
+          fi
