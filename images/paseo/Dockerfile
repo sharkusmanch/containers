@@ -19,7 +19,7 @@ ARG CODEX_VERSION=0.178.0
 ARG MUSE_VERSION=1.5.0-R11039.1
 
 # renovate: datasource=github-releases depName=kubernetes/kubernetes
-ARG KUBECTL_VERSION=v1.37.4
+ARG KUBECTL_VERSION=v1.38.0
 
 # renovate: datasource=github-releases depName=helm/helm
 ARG HELM_VERSION=v4.3.3
