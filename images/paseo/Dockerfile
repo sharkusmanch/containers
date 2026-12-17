@@ -25,7 +25,7 @@ ARG KUBECTL_VERSION=v1.38.0
 ARG HELM_VERSION=v4.3.3
 
 # renovate: datasource=github-releases depName=sigstore/cosign
-ARG COSIGN_VERSION=v3.1.6
+ARG COSIGN_VERSION=v3.1.7
 
 # renovate: datasource=github-releases depName=fluxcd/flux2
 ARG FLUX_VERSION=v2.10.2
