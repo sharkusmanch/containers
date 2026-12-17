@@ -27,7 +27,7 @@ ARG CODEX_VERSION=0.178.0
 ARG MUSE_VERSION=1.5.0-R11039.1
 
 # renovate: datasource=github-releases depName=sigstore/cosign
-ARG COSIGN_VERSION=v3.1.6
+ARG COSIGN_VERSION=v3.1.7
 
 # renovate: datasource=github-releases depName=fluxcd/flux2
 ARG FLUX_VERSION=v2.10.2
