@@ -1,9 +1,9 @@
 module github.com/sharkusmanch/containers/images/oauth2-ext-authz
 
-go 1.26.0
+go 1.26.11
 
 require (
-	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261218192819-6a30ce59cd3e
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb
 	google.golang.org/grpc v1.86.0
 )
