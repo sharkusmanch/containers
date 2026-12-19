@@ -7,7 +7,7 @@ ARG PASEO_VERSION=0.15.4
 ARG ALPINE_VERSION=3.25
 
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_VERSION=2.1.346
+ARG CLAUDE_VERSION=2.1.353
 
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.179.0
