@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # renovate: datasource=github-commits depName=rusty4444/changedetection-mcp branch=main
-ARG CHANGEDETECTION_MCP_COMMIT=6bbbc4ecbc5f015a0ed06fe2f03b3e3be9de07cf
+ARG CHANGEDETECTION_MCP_COMMIT=a0ac72e9227f5d059bf5a4de11bab8b483749d70
 
 # renovate: datasource=github-releases depName=sparfenyuk/mcp-proxy
 ARG MCP_PROXY_VERSION=v0.15.2
