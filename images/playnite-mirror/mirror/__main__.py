@@ -3,14 +3,14 @@ import os
 
 import uvicorn
 
+from .api import create_app
 from .config import Config
 
 
 def main() -> None:
     logging.basicConfig(level=os.environ.get("MIRROR_LOG_LEVEL", "INFO"))
     config = Config.from_env(os.environ)
-    # The application factory arrives with the API task; it reads the same environment.
-    uvicorn.run("mirror.app:create_app", factory=True, host="0.0.0.0", port=config.port,
+    uvicorn.run(create_app(config), host="0.0.0.0", port=config.port,
                 access_log=False)
 
 

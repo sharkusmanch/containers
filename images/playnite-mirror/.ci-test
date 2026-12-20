@@ -39,10 +39,8 @@ docker build -t "$image" .
 # Smoke test of the built image, started as the cluster starts it: read-only root, no
 # capabilities, and tmpfs mounts for the three writable paths. The runtime tmpfs is owned by
 # root unless told otherwise, so uid/gid 10000 is set to match the app user.
-# The service answers on /healthz only once the application factory exists, so for now this
-# checks that the image's modules import (including the native pillow wheel) on a read-only root
-# and that the writable mounts accept writes. The probe of /healthz and /metrics is added with
-# the application factory.
+# First the image's modules import (including the native pillow wheel) on a read-only root and
+# the writable mounts accept writes; then the service is started and /healthz must answer 200.
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp --tmpfs /data:uid=10000,gid=10000 --tmpfs /cache:uid=10000,gid=10000 \
   -e MIRROR_TOKENS=apollo:publish+state+read=dummy-token-for-smoke-test \
@@ -58,5 +56,27 @@ for d in (c.db_path.parent, c.cache_dir, "/tmp"):
     open(p, "w").close()
     os.remove(p)
 '
+
+# Start the service the way the cluster does, with the image's own entrypoint. No --rm: a
+# container that dies at start-up must keep its logs for the failure message.
+container=$(docker run -d --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp --tmpfs /data:uid=10000,gid=10000 --tmpfs /cache:uid=10000,gid=10000 \
+  -e MIRROR_TOKENS=apollo:publish+state+read=dummy-token-for-smoke-test \
+  -p 127.0.0.1::8080 "$image")
+trap 'docker rm -f "$container" >/dev/null 2>&1 || true; cleanup' EXIT
+port=$(docker port "$container" 8080/tcp 2>/dev/null | head -1 | sed 's/.*://' || true)
+
+code=""
+for _ in $(seq 1 20); do
+  [ -n "$port" ] || break
+  code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/healthz" || true)
+  [ "$code" = 200 ] && break
+  sleep 1
+done
+if [ "$code" != 200 ]; then
+  echo "smoke test: GET /healthz answered '${code}', expected 200"
+  docker logs "$container" || true
+  exit 1
+fi
 
 echo "smoke test passed"
