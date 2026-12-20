@@ -1,0 +1,7 @@
+.ci-test
+README.md
+.venv
+**/__pycache__
+**/*.sqlite*
+.pytest_cache
+tests

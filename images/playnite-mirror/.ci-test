@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Pre-build test gate (invoked by .github/workflows/build.yml from this directory).
+# Runs the test suite on the same Python image the Dockerfile builds on, then builds the image
+# and starts it once the way the cluster runs it (read-only root filesystem, non-root, /tmp,
+# /data and /cache the only writable paths), so a broken change (including an auto-merged base
+# image bump) never produces a signed image.
+set -euo pipefail
+
+PYTHON_VERSION=$(grep -E '^ARG PYTHON_VERSION=' Dockerfile | cut -d= -f2)
+ALPINE_VERSION=$(grep -E '^ARG ALPINE_VERSION=' Dockerfile | cut -d= -f2)
+BASE="python:${PYTHON_VERSION}-alpine${ALPINE_VERSION}"
+
+work=$(mktemp -d)
+image="playnite-mirror-test:${GITHUB_RUN_ID:-local}-$$"
+cleanup() {
+  docker image rm "$image" >/dev/null 2>&1 || true
+  rm -rf "$work"
+  return 0
+}
+trap cleanup EXIT
+
+# uv from the same image the Dockerfile copies it from.
+uvbox=$(docker create ghcr.io/astral-sh/uv:latest)
+docker cp "$uvbox:/uv" "$work/uv"
+docker rm "$uvbox" >/dev/null
+
+# The suite runs on the base image's own interpreter: uv may not download another one, and
+# --locked fails if uv.lock no longer matches pyproject.toml. Work on a copy inside the
+# container so .venv and caches never land in the checkout, which is the Docker build context.
+docker run --rm -v "$PWD":/src:ro -v "$work/uv":/usr/local/bin/uv:ro -w /work \
+  -e UV_PYTHON_DOWNLOADS=never "$BASE" sh -ec '
+    cp -r /src/. /work
+    python --version
+    uv run --locked --extra test pytest -q
+  '
+
+docker build -t "$image" .
+
+# Smoke test of the built image, started as the cluster starts it: read-only root, no
+# capabilities, and tmpfs mounts for the three writable paths. The runtime tmpfs is owned by
+# root unless told otherwise, so uid/gid 10000 is set to match the app user.
+# The service answers on /healthz only once the application factory exists, so for now this
+# checks that the image's modules import (including the native pillow wheel) on a read-only root
+# and that the writable mounts accept writes. The probe of /healthz and /metrics is added with
+# the application factory.
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp --tmpfs /data:uid=10000,gid=10000 --tmpfs /cache:uid=10000,gid=10000 \
+  -e MIRROR_TOKENS=apollo:publish+state+read=dummy-token-for-smoke-test \
+  --entrypoint python "$image" -c '
+import PIL.Image, fastapi, uvicorn
+from mirror.auth import require
+from mirror.config import Config
+import os
+c = Config.from_env(os.environ)
+assert c.roles == {"apollo": "publisher"}, c.roles
+for d in (c.db_path.parent, c.cache_dir, "/tmp"):
+    p = os.path.join(d, ".probe")
+    open(p, "w").close()
+    os.remove(p)
+'
+
+echo "smoke test passed"
