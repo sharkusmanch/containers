@@ -16,6 +16,7 @@ A value that wins but equals what is stored is acknowledged as accepted and its 
 kept (so later older writes still lose), but it is not a change: no seq bump, no feed entry.
 """
 import json
+import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -29,6 +30,7 @@ from .normalize import (
     METADATA_FIELDS,
     fold,
     format_timestamp,
+    is_encodable,
     name_sort_key,
     normalize_value,
     parse_timestamp,
@@ -66,10 +68,16 @@ class Store:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 yield
+                self._db.execute("COMMIT")
             except BaseException:
-                self._db.execute("ROLLBACK")
+                # A failed COMMIT can leave the transaction open; a failed ROLLBACK must not
+                # hide the original error.
+                if self._db.in_transaction:
+                    try:
+                        self._db.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
                 raise
-            self._db.execute("COMMIT")
 
     @contextmanager
     def _read(self) -> Iterator[None]:
@@ -134,11 +142,14 @@ class Store:
         """Decide every field of one entry. Returns (result, writes, changed)."""
         key = entry.get("game_key") if isinstance(entry, dict) else None
         result = {"game_key": key, "accepted": [], "ignored": {}}
-        if not isinstance(key, str) or not 0 < len(key) <= MAX_GAME_KEY_LENGTH:
+        if (not isinstance(key, str) or not 0 < len(key) <= MAX_GAME_KEY_LENGTH
+                or not is_encodable(key)):
             result["ignored"]["game_key"] = "invalid_value"
             return result, [], False
-        fields = entry.get("fields") or {}
-        if not isinstance(fields, dict):
+        fields = entry.get("fields")
+        if fields is None:
+            fields = {}
+        elif not isinstance(fields, dict):
             result["ignored"]["fields"] = "invalid_value"
             return result, [], False
         writes, changed = [], False
@@ -219,10 +230,11 @@ class Store:
             raise _Ignored("scope")
         if not isinstance(spec, dict):
             raise _Ignored("invalid_value")
-        added, removed = spec.get("added") or [], spec.get("removed") or []
+        added = [] if spec.get("added") is None else spec["added"]
+        removed = [] if spec.get("removed") is None else spec["removed"]
         fill = spec.get("fill", False)
         if (not isinstance(added, list) or not isinstance(removed, list)
-                or not all(isinstance(n, str) for n in added + removed)
+                or not all(isinstance(n, str) and is_encodable(n) for n in added + removed)
                 or not isinstance(fill, bool)):
             raise _Ignored("invalid_value")
         ops: dict[str, tuple[str, bool]] = {}
@@ -320,10 +332,16 @@ class Store:
                              last_pull_seq=since)
 
     def save_report(self, host: str, body, now: datetime | None = None) -> None:
-        """Store a host's report verbatim: raw JSON text/bytes as given, anything else dumped."""
+        """Store a host's report verbatim: raw JSON text/bytes as given, anything else dumped.
+
+        Raises ValueError for text SQLite cannot store (invalid UTF-8, lone surrogates).
+        """
         if isinstance(body, bytes):
-            body = body.decode()
-        text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+            body = body.decode()  # UnicodeDecodeError is a ValueError
+        # A dumped body escapes non-ASCII, so a lone surrogate in it is stored as \ud800.
+        text = body if isinstance(body, str) else json.dumps(body)
+        if not is_encodable(text):
+            raise ValueError("report text is not valid UTF-8")
         with self._write():
             self._touch_host(host, report=text,
                              report_at=format_timestamp(now or datetime.now(UTC)))

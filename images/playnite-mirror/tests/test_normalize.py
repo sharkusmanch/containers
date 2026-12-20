@@ -91,3 +91,12 @@ def test_timestamps(text, expected):
 def test_bad_timestamps(text):
     with pytest.raises(ValueError):
         parse_timestamp(text)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("notes", "bad \ud800"), ("name", "\udc00"), ("genres", ["ok", "x\udfff"]),
+    ("links", [{"name": "n", "url": "https://x/\ud800"}]),
+])
+def test_lone_surrogates_invalid(field, value):
+    with pytest.raises(ValueError):
+        normalize_value(field, value)

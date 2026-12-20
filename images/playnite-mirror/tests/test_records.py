@@ -1,3 +1,4 @@
+import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 
@@ -324,3 +325,71 @@ def test_concurrent_pushes_keep_seq_consistent(store):
     feed = store.changes(0, 500)
     assert feed["head"] == 80
     assert [r["seq"] for r in feed["records"]] == list(range(1, 81))
+
+
+def test_lone_surrogate_is_invalid_not_a_poison_pill(store):
+    # Json.NET emits a .NET string with a lone surrogate as "\ud800"; SQLite cannot encode it.
+    r = store.apply_push("ally-x20", SUB, [
+        game(notes=f("bad \ud800", ts()), favorite=f(True, ts())),
+        game(key="other:2", notes=f("fine", ts())),
+        game(key="bad\udc00:3", notes=f("x", ts())),
+        game(key="cats:4", categories={"added": ["ok", "x\ud800"], "removed": [],
+                                       "changed_at": ts()}),
+    ], NOW)
+    res = r["results"]
+    assert res[0]["accepted"] == ["favorite"] and res[0]["ignored"] == {"notes": "invalid_value"}
+    assert res[1]["accepted"] == ["notes"]
+    assert res[2]["ignored"] == {"game_key": "invalid_value"}
+    assert res[3]["ignored"] == {"categories": "invalid_value"}
+    assert r["seq"] == 2
+    assert "notes" not in store.get(KEY)["fields"]
+    assert store.get("other:2")["fields"]["notes"]["value"] == "fine"
+    assert store.get("cats:4") is None
+    r = store.apply_push("apollo", PUB, [game(tags=f(["a", "\udfff"], ts())),
+                                         game(links=f([{"name": "\ud800", "url": "u"}], ts()))],
+                         NOW)
+    assert [x["ignored"] for x in r["results"]] == [{"tags": "invalid_value"},
+                                                    {"links": "invalid_value"}]
+
+
+@pytest.mark.parametrize("entry", [
+    {"game_key": KEY, "fields": []},
+    {"game_key": KEY, "fields": ""},
+    {"game_key": KEY, "fields": 0},
+])
+def test_wrong_typed_empty_fields_invalid(store, entry):
+    r = store.apply_push("apollo", PUB, [entry], NOW)
+    assert only(r)["ignored"] == {"fields": "invalid_value"}
+
+
+@pytest.mark.parametrize("cats", [
+    {"added": "", "removed": [], "changed_at": ts()},
+    {"added": ["A"], "removed": 0, "changed_at": ts()},
+    {"added": ["A"], "removed": False, "changed_at": ts()},
+    [],
+])
+def test_wrong_typed_empty_categories_invalid(store, cats):
+    r = store.apply_push("apollo", PUB, [game(categories=cats)], NOW)
+    assert only(r)["ignored"] == {"categories": "invalid_value"}
+
+
+def test_failed_commit_leaves_store_usable(store):
+    # A deferred foreign key fails at COMMIT, which leaves SQLite's transaction open.
+    with pytest.raises(sqlite3.IntegrityError), store._write():
+        store._db.execute("PRAGMA defer_foreign_keys = ON")
+        store._db.execute(
+            "INSERT INTO fields VALUES ('nogame', 'name', '\"x\"', 'a', 'b', 'c', 1)")
+    assert not store._db.in_transaction
+    r = store.apply_push("apollo", PUB, [game(name=f("A", ts()))], NOW)
+    assert r["seq"] == 1 and store.get("nogame") is None
+
+
+def test_report_with_lone_surrogate(store):
+    # A parsed body is stored with the surrogate escaped; raw text that SQLite cannot store is
+    # a ValueError (the API answers 400), never an error inside the transaction.
+    store.save_report("ally-x20", {"last_error": "x\ud800"}, now=NOW)
+    assert store.status()["hosts"]["ally-x20"]["report"] == {"last_error": "x\ud800"}
+    with pytest.raises(ValueError):
+        store.save_report("ally-x20", '{"last_error": "x\ud800"}', now=NOW)
+    with pytest.raises(ValueError):
+        store.save_report("ally-x20", b'{"x": "\xff"}', now=NOW)

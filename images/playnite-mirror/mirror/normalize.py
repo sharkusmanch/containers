@@ -59,8 +59,17 @@ def normalize_list(values: list[str]) -> list[str]:
     return sorted(seen.values(), key=name_sort_key)
 
 
+def is_encodable(s: str) -> bool:
+    """False for a string SQLite cannot store, e.g. one with a lone UTF-16 surrogate."""
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _text(value):
-    if value is None or isinstance(value, str):
+    if value is None or (isinstance(value, str) and is_encodable(value)):
         return value
     raise ValueError("expected a string or null")
 
@@ -68,7 +77,8 @@ def _text(value):
 def _list(value):
     if value is None:
         return []
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+    if not isinstance(value, list) or not all(isinstance(v, str) and is_encodable(v)
+                                              for v in value):
         raise ValueError("expected a list of strings")
     return normalize_list(value)
 
@@ -110,7 +120,8 @@ def _links(value):
     out = []
     for link in value:
         if (not isinstance(link, dict) or set(link) != {"name", "url"}
-                or not all(v is None or isinstance(v, str) for v in link.values())):
+                or not all(v is None or (isinstance(v, str) and is_encodable(v))
+                           for v in link.values())):
             raise ValueError('expected links as {"name", "url"}')
         out.append({"name": link["name"], "url": link["url"]})
     return out
