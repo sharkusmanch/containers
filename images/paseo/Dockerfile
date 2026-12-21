@@ -7,7 +7,7 @@ ARG PASEO_VERSION=0.15.4
 ARG ALPINE_VERSION=3.25
 
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_VERSION=2.1.346
+ARG CLAUDE_VERSION=2.1.354
 
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.179.0
@@ -69,6 +69,15 @@ RUN --mount=type=bind,source=muse-subsession.patch,target=/tmp/muse-subsession.p
     patch --batch --forward --fuzz=0 -p3 \
       -d "$(npm root -g)/@getpaseo/cli/node_modules/@getpaseo/server/dist/server/builtin-plugins/muse-provider" \
       -i /tmp/muse-subsession.patch
+
+# Add Opus 5.6 and Sonnet 5.6 to Paseo's hardcoded Claude model picker
+# (CLAUDE_MODEL_MANIFEST); no Paseo release has them yet (checked 0.22.2). Gated on
+# Claude Code 2.1.354, verified to know both ids (2.1.346 does not). Remove once the
+# entries ship in PASEO_VERSION: --forward then fails the build on the applied hunks.
+RUN --mount=type=bind,source=claude-5-6-models.patch,target=/tmp/claude-5-6-models.patch \
+    patch --batch --forward --fuzz=0 \
+      "$(npm root -g)/@getpaseo/cli/node_modules/@getpaseo/server/dist/server/server/agent/providers/claude/model-manifest.js" \
+      < /tmp/claude-5-6-models.patch
 
 # node-pty: the bundled prebuilds are glibc and will NOT load on musl. Delete them
 # and compile from source so build/Release/pty.node links against ld-musl. Fail the
