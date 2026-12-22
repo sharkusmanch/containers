@@ -28,7 +28,6 @@ Instead of blindly trusting Docker Hub images, this repo builds images directly 
 | [flareproxy](./images/flareproxy/) | HTTP proxy adapter for FlareSolverr | [mimnix/FlareProxy](https://github.com/mimnix/FlareProxy) |
 | [forgejo-runner](./images/forgejo-runner/) | Forgejo Actions host runner with buildctl and cosign, one job per container | [forgejo/runner](https://code.forgejo.org/forgejo/runner) |
 | [game-companion](./images/game-companion/) | Second-screen page showing the current game's guide pages and achievement progress | Original |
-| [game-library](./images/game-library/) | Game library service: per-source snapshots in SQLite, served as one title list with per-source readiness | Original |
 | [hass-mcp](./images/hass-mcp/) | Home Assistant MCP server for Claude/LLMs (stdio) | [voska/hass-mcp](https://github.com/voska/hass-mcp) |
 | [hass-mcp-sse](./images/hass-mcp-sse/) | Home Assistant MCP server with SSE transport (k8s) | [voska/hass-mcp](https://github.com/voska/hass-mcp) |
 | [kindle-ingest](./images/kindle-ingest/) | Kindle -> BookOrbit ingest: decrypt, convert, upload | [Satsuoni/DeDRM_tools](https://github.com/Satsuoni/DeDRM_tools) |
@@ -48,7 +47,6 @@ Instead of blindly trusting Docker Hub images, this repo builds images directly 
 | [tailscale-hosts-sync](./images/tailscale-hosts-sync/) | Sync Tailscale devices to hosts file for DNS | Original |
 | [twitch-drops-miner](./images/twitch-drops-miner/) | Twitch drops miner web UI (self-maintained: upstream release + a local GQL retry-budget patch; no browser stack) | [rangermix/TwitchDropsMiner](https://github.com/rangermix/TwitchDropsMiner) |
 | [xbox-wishlist-calendar](./images/xbox-wishlist-calendar/) | ICS calendar and text lists of exact unlock times from a public Xbox wishlist | [sharkusmanch/xbox-wishlist-tools](https://github.com/sharkusmanch/xbox-wishlist-tools) |
-| [xbox-wishlist-sync](./images/xbox-wishlist-sync/) | Hourly one-way mirror of an Xbox wishlist onto Deku Deals and TrueAchievements | [sharkusmanch/xbox-wishlist-sync](https://github.com/sharkusmanch/xbox-wishlist-sync) |
 | [yamtrack](./images/yamtrack/) | Media tracker, rootless overlay (drops the PUID/PGID remap that forces root) | [FuzzyGrim/Yamtrack](https://github.com/FuzzyGrim/Yamtrack) |
 
 ## Security Practices

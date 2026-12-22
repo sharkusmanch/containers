@@ -1,7 +1,0 @@
-tests
-.ci-test
-README.md
-docs
-.venv
-**/__pycache__
-**/*.sqlite*
