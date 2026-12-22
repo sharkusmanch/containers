@@ -65,6 +65,16 @@ docker run -d \
   lacks here. Contributor mode is forced off with `MUSE_CONTRIBUTOR_MODE=0` in the
   image's `ENV`, and telemetry with `telemetry.enabled: false` in the shared
   `~/.config/muse/settings.json`.
+- **Two build-time patches** — applied with `--fuzz=0`, so a Paseo bump that moves the
+  patched code fails the build instead of shipping a half-applied patch:
+  `claude-quota-fallback.patch` resumes a Claude chat through
+  `PASEO_CLAUDE_QUOTA_FALLBACK_COMMAND` when the subscription limit is reached
+  (`test/quota.test.mjs` covers it), and `muse-subsession.patch` backports
+  getpaseo/paseo#8126.
+- **`paseo.db` needs local storage** — since 0.19 the daemon keeps chat history in a SQLite
+  database (WAL mode) at `$PASEO_HOME/paseo.db`, with no setting to move it. When
+  `PASEO_HOME` is on NFS, make that path a symlink to a file on a block volume; SQLite
+  puts the `-wal` and `-shm` files beside the target.
 - **No runtime patches** — `/opt/paseo-patches` (a `NODE_OPTIONS` preload holding
   `deflate.cjs` and `lease-hook.mjs`) was removed on 2026-09-22 with paseo 0.9.1. The
   lease patch is obsolete: 0.9.x pings every 10s, so the unchanged 45s lease has a 4.5x
