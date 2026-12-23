@@ -1,6 +1,10 @@
 import hashlib
 import io
 import json
+import os
+import stat
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -220,3 +224,73 @@ def test_gif_and_bmp_never_rendered(client, fmt):
     data = image((3840, 2160), fmt)
     assert put(client, data).status_code == 200
     assert client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY).content == data
+
+
+def test_blobs_and_cache_files_are_world_readable(client, tmp_path):
+    """The backup job reads them as another uid with all capabilities dropped."""
+    data = image((3840, 2160))
+    old = os.umask(0o022)
+    try:
+        put(client, data)
+        client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY)
+    finally:
+        os.umask(old)
+    files = [p for d in ("blobs", "cache") for p in (tmp_path / d).rglob("*") if p.is_file()]
+    assert len(files) == 2
+    assert [stat.S_IMODE(p.stat().st_mode) for p in files] == [0o644, 0o644]
+
+
+def test_renderer_version_is_part_of_cache_key(client, tmp_path, monkeypatch):
+    data = image((3840, 2160))
+    put(client, data)
+    url = f"/v1/blobs/{sha(data)}?slot=background"
+    client.get(url, headers=ALLY)
+    monkeypatch.setattr(blobs_mod, "RENDER_VERSION", blobs_mod.RENDER_VERSION + 1)
+    client.get(url, headers=ALLY)
+    assert len(list((tmp_path / "cache" / sha(data)).iterdir())) == 2
+
+
+def test_render_failure_serves_master(client, tmp_path, monkeypatch, caplog):
+    data = image((3840, 2160))
+    put(client, data)
+
+    def boom(*args):
+        raise RuntimeError("renderer broke")
+
+    monkeypatch.setattr(blobs_mod, "_render", boom)
+    r = client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY)
+    assert r.status_code == 200 and r.content == data
+    assert r.headers["etag"] == f'"{sha(data)}"'
+    assert "could not render" in caplog.text and "bbb" not in caplog.text
+    assert not (tmp_path / "cache" / sha(data)).exists()
+
+
+def test_decodes_are_bounded_to_two(monkeypatch):
+    data = image((3840, 2160))
+    lock, running, peak = threading.Lock(), [0], [0]
+    real = blobs_mod.encode_image
+
+    def slow(*args):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.05)
+        with lock:
+            running[0] -= 1
+        return real(*args)
+
+    monkeypatch.setattr(blobs_mod, "encode_image", slow)
+    threads = [threading.Thread(target=blobs_mod._render, args=(data, 192, 108))
+               for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak[0] == 2
+
+
+def test_413_chunked_body_without_content_length(client):
+    chunks = (b"x" * (1024 * 1024) for _ in range(51))
+    r = client.put(f"/v1/blobs/{'a' * 64}", content=chunks, headers=APOLLO)
+    assert "content-length" not in r.request.headers
+    assert r.status_code == 413

@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +25,8 @@ RENDERABLE = frozenset({"PNG", "JPEG", "WEBP"})
 _SHA = re.compile(r"[0-9a-f]{64}")
 _FIT = re.compile(r"([1-9]\d{0,4})x([1-9]\d{0,4})")
 _EXIF_ORIENTATION = 0x0112
+RENDER_VERSION = 1  # part of the cache key: bump when a change alters rendered bytes
+_DECODES = threading.BoundedSemaphore(2)  # a full decode can take hundreds of MB
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +60,7 @@ def _sniff(data: bytes) -> str:
         with _open(data) as img:
             img.verify()
         # verify() barely checks some formats (JPEG not at all): decode once as well.
-        with _open(data) as img:
+        with _DECODES, _open(data) as img:
             img.load()
             return _format(img)
     except Exception as e:  # Pillow raises many unrelated types on hostile input
@@ -69,6 +72,8 @@ def _write_atomic(path: Path, data: bytes) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
         with os.fdopen(fd, "wb") as f:
+            # mkstemp makes 0600 files, which the backup job (another uid) could not read.
+            os.fchmod(f.fileno(), 0o644)
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
@@ -100,7 +105,7 @@ def encode_image(img: Image.Image, fmt: str, icc_profile: bytes | None) -> bytes
 
 def _render(data: bytes, width: int, height: int) -> bytes | None:
     """The downscaled cover crop, or None when the master should be served as it is."""
-    with _open(data) as img:
+    with _DECODES, _open(data) as img:
         fmt = _format(img)
         # Animations would be flattened to their first frame.
         if fmt not in RENDERABLE or (img.format != "MPO" and getattr(img, "is_animated", False)):
@@ -114,7 +119,8 @@ def _render(data: bytes, width: int, height: int) -> bytes | None:
         scale = min(1.0, w / width, h / height)
         box = max(1, round(width * scale)), max(1, round(height * scale))
         icc_profile = img.info.get("icc_profile")
-        upright = ImageOps.exif_transpose(img)
+        ImageOps.exif_transpose(img, in_place=True)  # no second full-size copy
+        upright = img
         # Palette and bilevel images only resize with NEAREST.
         if upright.mode in ("P", "1") or "transparency" in upright.info:
             upright = upright.convert("RGBA")
@@ -158,13 +164,17 @@ class BlobStore:
 
     def _rendition(self, sha: str, master: bytes, spec: dict,
                    target: tuple[int, int]) -> bytes:
-        canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+        canonical = json.dumps([RENDER_VERSION, spec], sort_keys=True, separators=(",", ":"))
         path = self.cache_dir / sha / hashlib.sha256(canonical.encode()).hexdigest()
         try:
             return path.read_bytes()
         except FileNotFoundError:
             pass
-        rendered = _render(master, *target)
+        try:
+            rendered = _render(master, *target)
+        except Exception:  # the master is still a usable answer
+            log.warning("could not render %s; serving the master", sha, exc_info=True)
+            return master
         if rendered is None:
             return master
         try:
