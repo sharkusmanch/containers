@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # renovate: datasource=github-releases depName=voska/hass-mcp
-ARG HASS_MCP_VERSION=v0.8.0
+ARG HASS_MCP_VERSION=v0.8.1
 
 # renovate: datasource=github-releases depName=sparfenyuk/mcp-proxy
 ARG MCP_PROXY_VERSION=v0.15.3
