@@ -1,8 +1,10 @@
 # playnite-mirror
 
 A small HTTP service that mirrors Playnite game metadata and state between the household's Playnite
-hosts. A publisher host pushes field changes (last write wins by `changed_at`), subscribers pull
-them as a change feed, and image blobs are stored by hash with renditions per host profile.
+hosts. Hosts push operations (one changed field of one game, idempotent by `op_id`), each field
+keeps a revision so sequential edits fast-forward and only concurrent ones are decided by time,
+subscribers pull a change feed, and image blobs are stored by hash with renditions per host
+profile.
 
 ## Upstream
 
@@ -16,6 +18,10 @@ them as a change feed, and image blobs are stored by hash with renditions per ho
 | `MIRROR_TOKENS` | required | `host:scope+scope=token,...`; scopes are `publish`, `state`, `read`. A host with `publish` has role `publisher`, otherwise `subscriber`. |
 | `MIRROR_PROFILES` | `{}` | JSON object of per-host image rendition profiles |
 | `MIRROR_LOCAL_TAGS` | built-in list | JSON list of tag globs that stay local to each host |
+| `MIRROR_LOCAL_FEATURES` | `[]` | JSON list of feature globs that stay local |
+| `MIRROR_LOCAL_CATEGORIES` | `[]` | JSON list of category globs that are never synced |
+| `MIRROR_KEYED_PLUGINS` | built-in list | JSON list of library plugin ids whose games are synced; others get `scope` |
+| `MIRROR_KEY_ALLOWLIST` | unset | JSON list of game keys; when set, only these are written and served |
 | `MIRROR_DB` | `/data/mirror.sqlite` | database path |
 | `MIRROR_BLOBS` | `/data/blobs` | blob directory |
 | `MIRROR_CACHE` | `/cache` | rendition cache |

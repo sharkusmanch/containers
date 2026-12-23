@@ -12,13 +12,14 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .auth import require
-from .blobs import SLOTS, BlobStore, is_sha256
+from .blobs import SLOTS, BlobStore, is_sha256, profile_hashes
 from .config import Config, TokenInfo
 from .normalize import METADATA_FIELDS, STATE_FIELDS
 from .records import Store
 
 MAX_PUSH_BYTES = 8 * 1024 * 1024
 MAX_PUSH_GAMES = 500
+MAX_PUSH_OPS = 5000
 MAX_REPORT_BYTES = 64 * 1024
 MAX_CHANGES_LIMIT = 500
 MAX_BLOB_BYTES = 50 * 1024 * 1024
@@ -75,11 +76,17 @@ def _check_sha(sha256: str) -> None:
         raise HTTPException(400, "sha256 must be 64 lowercase hex characters")
 
 
+def _check_slot(slot: str | None) -> None:
+    if slot is not None and slot not in SLOTS:
+        raise HTTPException(400, "slot must be cover, background or icon")
+
+
 def create_app(config: Config, store: Store | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False,
                   default_response_class=AsciiJSONResponse)
     app.state.config = config
-    app.state.store = store if store is not None else Store(config.db_path)
+    app.state.store = store if store is not None else Store(
+        config.db_path, config.keyed_plugins, config.key_allowlist)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(_: Request, exc: StarletteHTTPException):
@@ -118,10 +125,15 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
             raise HTTPException(400, "games must be a list")
         if len(games) > MAX_PUSH_GAMES:
             raise HTTPException(400, f"more than {MAX_PUSH_GAMES} games")
+        if sum(len(g["ops"]) for g in games
+               if isinstance(g, dict) and isinstance(g.get("ops"), list)) > MAX_PUSH_OPS:
+            raise HTTPException(400, f"more than {MAX_PUSH_OPS} ops")
         try:
-            return db().apply_push(info.host, frozenset(info.scopes), games, datetime.now(UTC))
+            status_code, result = await run_in_threadpool(
+                db().apply_push, info.host, info.scopes, body, datetime.now(UTC))
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
+        return AsciiJSONResponse(result, status_code=status_code)
 
     @app.post("/v1/hosts/{host}/report")
     async def report(host: str, request: Request,
@@ -130,15 +142,22 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
         raw = await read_body(request, MAX_REPORT_BYTES)
         _json_object(raw)
         try:
-            db().save_report(info.host, raw)
+            await run_in_threadpool(db().save_report, info.host, raw)
         except ValueError:
             raise HTTPException(400, "report is not storable") from None
         return {"ok": True}
 
-    @app.head("/v1/blobs/{sha256}", dependencies=[Depends(require("read"))])
-    def head_blob(sha256: str):
+    @app.head("/v1/blobs/{sha256}")
+    def head_blob(sha256: str, info: Annotated[TokenInfo, Depends(require("read"))],
+                  slot: str | None = None):
         _check_sha(sha256)
-        return Response(status_code=200 if has_blob(sha256) else 404)
+        _check_slot(slot)
+        if not has_blob(sha256):
+            return Response(status_code=404)
+        if slot is None:
+            return Response(status_code=200)
+        _, content_type, etag = blobs.get(sha256, config.profiles.get(info.host, {}), slot)
+        return Response(media_type=content_type, headers={"ETag": etag})
 
     @app.put("/v1/blobs/{sha256}", dependencies=[Depends(require("publish"))])
     async def put_blob(sha256: str, request: Request):
@@ -154,8 +173,7 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
     def get_blob(sha256: str, info: Annotated[TokenInfo, Depends(require("read"))],
                  slot: str | None = None):
         _check_sha(sha256)
-        if slot is not None and slot not in SLOTS:
-            raise HTTPException(400, "slot must be cover, background or icon")
+        _check_slot(slot)
         if not has_blob(sha256):
             raise HTTPException(404, "no such blob")
         data, content_type, etag = blobs.get(sha256, config.profiles.get(info.host, {}), slot)
@@ -164,9 +182,11 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
     @app.get("/v1/changes")
     def changes(info: Annotated[TokenInfo, Depends(require("read"))],
                 since: Annotated[int, Query(ge=0)] = 0,
-                limit: Annotated[int, Query(ge=1, le=MAX_CHANGES_LIMIT)] = MAX_CHANGES_LIMIT):
+                limit: Annotated[int, Query(ge=1, le=MAX_CHANGES_LIMIT)] = MAX_CHANGES_LIMIT,
+                dry_run: bool = False):
         result = db().changes(since, limit)
-        if "state" in info.scopes:
+        # A dry-run pull does not count, so a host stuck in dry-run still shows as stale.
+        if "state" in info.scopes and not dry_run:
             db().record_pull(info.host, since)
         return result
 
@@ -179,9 +199,16 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
 
     @app.get("/v1/config")
     def host_config(info: Annotated[TokenInfo, Depends(require("read"))]):
-        return {"host": info.host, "role": config.roles.get(info.host, "subscriber"),
-                "local_tags": config.local_tags, "profile": config.profiles.get(info.host, {}),
-                "metadata_fields": list(METADATA_FIELDS), "state_fields": list(STATE_FIELDS)}
+        profile = config.profiles.get(info.host, {})
+        return {"mirror_id": db().mirror_id(), "host": info.host,
+                "role": config.roles.get(info.host, "subscriber"),
+                "local_tags": config.local_tags, "local_features": config.local_features,
+                "local_categories": config.local_categories,
+                "keyed_plugins": config.keyed_plugins, "profile": profile,
+                "profile_hashes": profile_hashes(profile),
+                "metadata_fields": list(METADATA_FIELDS), "state_fields": list(STATE_FIELDS),
+                "brake": {"games_per_hour": config.brake_games_per_hour,
+                          "games_per_push": config.brake_games_per_push}}
 
     @app.get("/v1/status")
     def status(info: Annotated[TokenInfo, Depends(require("read"))]):

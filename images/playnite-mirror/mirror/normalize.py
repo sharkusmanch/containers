@@ -68,8 +68,15 @@ def is_encodable(s: str) -> bool:
     return True
 
 
+def _blank(value) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def _text(value):
-    if value is None or (isinstance(value, str) and is_encodable(value)):
+    """Empty and whitespace-only are null, so the two never differ."""
+    if _blank(value):
+        return None
+    if isinstance(value, str) and is_encodable(value):
         return value
     raise ValueError("expected a string or null")
 
@@ -92,7 +99,7 @@ def _score(value):
 
 
 def _image(value):
-    if value is None:
+    if _blank(value):
         return None
     if (not isinstance(value, dict) or set(value) != {"sha256"}
             or not isinstance(value["sha256"], str) or not _SHA256.fullmatch(value["sha256"])):
@@ -136,7 +143,10 @@ def _favorite(value):
 def normalize_value(field: str, value):
     """Return the stored form of `value` for `field`; raise ValueError if it is not valid."""
     if field in TEXT_FIELDS:
-        return _text(value)
+        text = _text(value)
+        if field == "name" and text is None:
+            raise ValueError("a game needs a name")
+        return text
     if field in LIST_FIELDS:
         return _list(value)
     if field in SCORE_FIELDS:

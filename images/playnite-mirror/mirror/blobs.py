@@ -127,6 +127,19 @@ def _render(data: bytes, width: int, height: int) -> bytes | None:
         return encode_image(ImageOps.fit(upright, box, Image.Resampling.LANCZOS), fmt, icc_profile)
 
 
+def profile_hashes(profile) -> dict[str, str]:
+    """Per slot, a hash that changes when that slot's renditions would: a host compares it to
+    know which images to fetch again."""
+    profile = profile if isinstance(profile, dict) else {}
+    hashes = {}
+    for slot in ("cover", "background", "icon"):
+        spec = profile.get(slot)
+        text = "none:" if spec is None else json.dumps(spec, sort_keys=True,
+                                                       separators=(",", ":"))
+        hashes[slot] = hashlib.sha256(f"{text}{RENDER_VERSION}".encode()).hexdigest()
+    return hashes
+
+
 class BlobStore:
     """All methods do blocking file and Pillow work: call them off the event loop."""
 

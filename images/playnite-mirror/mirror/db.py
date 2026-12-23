@@ -1,5 +1,6 @@
 """SQLite connection and schema. One connection per Store; the Store serialises access."""
 import sqlite3
+import uuid
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -7,41 +8,53 @@ SCHEMA_VERSION = 1
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
-    value INTEGER NOT NULL
+    value NOT NULL  -- untyped: integers stay integers, the mirror_id stays text
 ) WITHOUT ROWID;
 
--- One row per game_key. seq is the global seq of the record's latest change.
+-- One row per game key. seq is the global seq of the record's latest change.
 CREATE TABLE IF NOT EXISTS games (
-    game_key   TEXT PRIMARY KEY,
-    seq        INTEGER NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    key                 TEXT PRIMARY KEY,
+    seq                 INTEGER NOT NULL,
+    categories_complete INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS games_by_seq ON games (seq);
 
--- value is canonical JSON of the normalised value. Times are YYYY-MM-DDTHH:MM:SS.fffZ.
+-- A row exists once the field was written. value is canonical JSON of the normalised value,
+-- rev counts its accepted changes, times are YYYY-MM-DDTHH:MM:SS.fffZ in server time.
 CREATE TABLE IF NOT EXISTS fields (
-    game_key    TEXT NOT NULL REFERENCES games (game_key),
+    key         TEXT NOT NULL REFERENCES games (key),
     field       TEXT NOT NULL,
     value       TEXT NOT NULL,
+    rev         INTEGER NOT NULL,
     changed_at  TEXT NOT NULL,
     received_at TEXT NOT NULL,
     source_host TEXT NOT NULL,
-    explicit    INTEGER NOT NULL,
-    PRIMARY KEY (game_key, field)
+    bulk        INTEGER NOT NULL,
+    PRIMARY KEY (key, field)
 ) WITHOUT ROWID;
 
--- Per-element category state. name_key is the case-insensitive key, name the latest spelling.
+-- Per-element category state. name_lc is the case-insensitive key, name the latest spelling.
 CREATE TABLE IF NOT EXISTS categories (
-    game_key    TEXT NOT NULL REFERENCES games (game_key),
-    name_key    TEXT NOT NULL,
+    key         TEXT NOT NULL REFERENCES games (key),
+    name_lc     TEXT NOT NULL,
     name        TEXT NOT NULL,
     present     INTEGER NOT NULL,
+    rev         INTEGER NOT NULL,
     changed_at  TEXT NOT NULL,
     received_at TEXT NOT NULL,
     source_host TEXT NOT NULL,
-    PRIMARY KEY (game_key, name_key)
+    bulk        INTEGER NOT NULL,
+    PRIMARY KEY (key, name_lc)
 ) WITHOUT ROWID;
+
+-- Final results by op_id, so a retried op is never applied twice.
+CREATE TABLE IF NOT EXISTS ops (
+    op_id       TEXT PRIMARY KEY,
+    host        TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    result_json TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ops_by_received ON ops (received_at);
 
 CREATE TABLE IF NOT EXISTS blobs (
     sha256       TEXT PRIMARY KEY,
@@ -79,6 +92,8 @@ def connect(path: str | Path) -> sqlite3.Connection:
             if statement.strip():
                 conn.execute(statement)
         conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('seq', 0)")
+        conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('mirror_id', ?)",
+                     (str(uuid.uuid4()),))
         version = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
         if version is None:
             conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)",

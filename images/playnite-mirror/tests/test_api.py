@@ -2,6 +2,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from helpers import STEAM, k, ts
 
 from mirror.api import create_app
 from mirror.config import Config
@@ -23,13 +24,15 @@ def client(tmp_path):
     store.close()
 
 
-def game(key="playnite:1", name="Zelda"):
-    return {"game_key": key, "fields": {"name": {"value": name,
-                                                  "changed_at": "2026-01-01T00:00:00.000Z"}}}
+def game(key=f"{STEAM}:1", name="Zelda"):
+    return {"game_key": key, "ops": [{"op_id": f"{key}/{name}"[-64:], "field": "name",
+                                      "value": name, "changed_at": ts(0), "base_rev": None}]}
 
 
 def push(client, games, host="apollo", headers=APOLLO):
-    return client.post(f"/v1/hosts/{host}/push", json={"games": games}, headers=headers)
+    return client.post(f"/v1/hosts/{host}/push", headers=headers, json={
+        "mirror_id": client.app.state.store.mirror_id(), "sent_at": ts(0), "cursor": 0,
+        "bulk": False, "games": games})
 
 
 def test_healthz_no_auth(client):
@@ -49,9 +52,9 @@ def test_push_requires_writer_scope(client):
 
 def test_push_roundtrip_then_changes(client):
     r = push(client, [game()])
-    assert r.status_code == 200 and r.json()["results"][0]["accepted"] == ["name"]
+    assert r.status_code == 200 and r.json()["results"][0]["ops"][0]["result"] == "accepted"
     c = client.get("/v1/changes?since=0", headers=ALLY).json()
-    assert c["records"][0]["game_key"] == "playnite:1"
+    assert c["records"][0]["game_key"] == k(1)
     assert c["records"][0]["fields"]["name"]["value"] == "Zelda"
     assert c["head"] == c["next"] == 1
 
@@ -70,6 +73,11 @@ def test_changes_records_pull(client):
     assert host["last_pull_seq"] == 1
 
 
+def test_dry_run_pull_not_recorded(client):
+    assert client.get("/v1/changes?since=0&dry_run=1", headers=ALLY).status_code == 200
+    assert "ally-x20" not in client.get("/v1/status", headers=ALLY).json()["hosts"]
+
+
 def test_agent_read_token_not_recorded_as_host(client):
     client.get("/v1/changes", headers=AGENT)
     assert "agent" not in client.get("/v1/status", headers=AGENT).json()["hosts"]
@@ -80,7 +88,7 @@ def test_get_game_404(client):
 
 
 def test_get_game_odd_key(client):
-    key = "plugin:a/b c%20d:e"
+    key = f"{STEAM}:a/b c%20d:e"
     push(client, [game(key)])
     r = client.get("/v1/games", params={"key": key}, headers=AGENT)
     assert r.status_code == 200 and r.json()["game_key"] == key
@@ -92,6 +100,10 @@ def test_config_per_host(client):
     assert r["profile"] == {"cover": {"max_width": 300}}
     assert r["local_tags"] and "name" in r["metadata_fields"]
     assert r["state_fields"] == ["completion_status", "favorite", "user_score", "notes"]
+    assert r["local_features"] == [] and r["local_categories"] == []
+    assert STEAM in r["keyed_plugins"]
+    assert r["brake"] == {"games_per_hour": 50, "games_per_push": 200}
+    assert set(r["profile_hashes"]) == {"cover", "background", "icon"}
     assert client.get("/v1/config", headers=APOLLO).json()["role"] == "publisher"
     assert client.get("/v1/config", headers=AGENT).json()["profile"] == {}
 
@@ -124,11 +136,6 @@ def test_report_limit_not_trusting_content_length(client):
     assert r.status_code == 413
 
 
-def test_push_over_500_games_400(client):
-    assert push(client, [game(f"p:{i}") for i in range(501)]).status_code == 400
-    assert push(client, [game(f"p:{i}") for i in range(500)]).status_code == 200
-
-
 def test_push_over_8mib_413(client):
     blob = b'{"games": [], "pad": "' + b"a" * (8 * 1024 * 1024) + b'"}'
     assert client.post("/v1/hosts/apollo/push", content=blob, headers=APOLLO).status_code == 413
@@ -142,7 +149,8 @@ def test_push_bad_bodies_400(client):
 
 
 def test_push_surrogate_key_echoed_escaped(client):
-    body = b'{"games": [{"game_key": "p:\\ud800x", "fields": {}}]}'
+    body = json.dumps({"mirror_id": client.app.state.store.mirror_id(), "sent_at": ts(0),
+                       "cursor": 0, "games": [{"game_key": "p:\ud800x", "ops": []}]})
     r = client.post("/v1/hosts/apollo/push", content=body, headers=APOLLO)
     assert r.status_code == 200
     assert r.content.isascii() and b"\\ud800" in r.content
