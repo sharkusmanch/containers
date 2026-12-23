@@ -1,0 +1,174 @@
+"""Content-addressed image masters on disk, plus cached per-host renditions.
+
+Masters live at `blob_dir/<sha[:2]>/<sha>` and are never rewritten. A rendition exists only for a
+`{"fit": "WxH", "mode": "cover"}` slot spec and is cached at `cache_dir/<sha>/<spec-hash>`.
+"""
+import hashlib
+import io
+import json
+import logging
+import os
+import re
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+Image.MAX_IMAGE_PIXELS = 100_000_000
+
+SLOTS = frozenset({"cover", "background", "icon"})
+CONTENT_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp",
+                 "ICO": "image/x-icon", "BMP": "image/bmp", "GIF": "image/gif"}
+RENDERABLE = frozenset({"PNG", "JPEG", "WEBP"})
+_SHA = re.compile(r"[0-9a-f]{64}")
+_FIT = re.compile(r"([1-9]\d{0,4})x([1-9]\d{0,4})")
+_EXIF_ORIENTATION = 0x0112
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class BlobInfo:
+    sha256: str
+    size: int
+    content_type: str
+
+
+def is_sha256(value: str) -> bool:
+    return _SHA.fullmatch(value) is not None
+
+
+def _open(data: bytes) -> Image.Image:
+    """Open one of the accepted formats, refusing anything over the pixel limit."""
+    img = Image.open(io.BytesIO(data), formats=list(CONTENT_TYPES))
+    if img.width * img.height > Image.MAX_IMAGE_PIXELS:
+        raise Image.DecompressionBombError("image has too many pixels")
+    return img
+
+
+def _format(img: Image.Image) -> str:
+    # Pillow reports multi-picture JPEGs (common from phone cameras) as MPO.
+    return "JPEG" if img.format == "MPO" else img.format
+
+
+def _sniff(data: bytes) -> str:
+    try:
+        with _open(data) as img:
+            img.verify()
+        # verify() barely checks some formats (JPEG not at all): decode once as well.
+        with _open(data) as img:
+            img.load()
+            return _format(img)
+    except Exception as e:  # Pillow raises many unrelated types on hostile input
+        raise ValueError("not a decodable PNG, JPEG, WebP, ICO, BMP or GIF image") from e
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)  # only still there if something failed
+
+
+def _target(spec) -> tuple[int, int] | None:
+    if not isinstance(spec, dict) or spec.get("mode") != "cover":
+        return None
+    match = _FIT.fullmatch(str(spec.get("fit", "")))
+    if match is None:
+        log.warning("ignoring profile slot with a bad 'fit' value")
+        return None
+    return int(match[1]), int(match[2])
+
+
+def encode_image(img: Image.Image, fmt: str, icc_profile: bytes | None) -> bytes:
+    options = {"JPEG": {"quality": 92}, "PNG": {"optimize": True}, "WEBP": {"quality": 92}}[fmt]
+    if icc_profile:
+        options["icc_profile"] = icc_profile
+    if fmt == "JPEG" and img.mode == "RGBA":
+        img = img.convert("RGB")
+    out = io.BytesIO()
+    img.save(out, fmt, **options)
+    return out.getvalue()
+
+
+def _render(data: bytes, width: int, height: int) -> bytes | None:
+    """The downscaled cover crop, or None when the master should be served as it is."""
+    with _open(data) as img:
+        fmt = _format(img)
+        # Animations would be flattened to their first frame.
+        if fmt not in RENDERABLE or (img.format != "MPO" and getattr(img, "is_animated", False)):
+            return None
+        w, h = img.size
+        if img.getexif().get(_EXIF_ORIENTATION) in (5, 6, 7, 8):
+            w, h = h, w
+        if w <= width and h <= height:
+            return None
+        # A master short in one dimension gets a smaller box of the same shape: never upscale.
+        scale = min(1.0, w / width, h / height)
+        box = max(1, round(width * scale)), max(1, round(height * scale))
+        icc_profile = img.info.get("icc_profile")
+        upright = ImageOps.exif_transpose(img)
+        # Palette and bilevel images only resize with NEAREST.
+        if upright.mode in ("P", "1") or "transparency" in upright.info:
+            upright = upright.convert("RGBA")
+        return encode_image(ImageOps.fit(upright, box, Image.Resampling.LANCZOS), fmt, icc_profile)
+
+
+class BlobStore:
+    """All methods do blocking file and Pillow work: call them off the event loop."""
+
+    def __init__(self, blob_dir: Path, cache_dir: Path):
+        self.blob_dir = Path(blob_dir)
+        self.cache_dir = Path(cache_dir)
+
+    def _path(self, sha: str) -> Path:
+        if not is_sha256(sha):
+            raise ValueError("sha256 must be 64 lowercase hex characters")
+        return self.blob_dir / sha[:2] / sha
+
+    def put(self, sha: str, data: bytes) -> BlobInfo:
+        path = self._path(sha)
+        if hashlib.sha256(data).hexdigest() != sha:
+            raise ValueError("body does not match the sha256 in the path")
+        fmt = _sniff(data)
+        if not path.exists():
+            _write_atomic(path, data)
+        return BlobInfo(sha, len(data), CONTENT_TYPES[fmt])
+
+    def exists(self, sha: str) -> bool:
+        return self._path(sha).is_file()
+
+    def get(self, sha: str, profile: dict, slot: str | None) -> tuple[bytes, str, str]:
+        """(bytes, content type, etag); FileNotFoundError for an unknown blob."""
+        data = self._path(sha).read_bytes()
+        with _open(data) as img:
+            content_type = CONTENT_TYPES[_format(img)]
+        spec = profile.get(slot) if slot and isinstance(profile, dict) else None
+        target = _target(spec)
+        if target:
+            data = self._rendition(sha, data, spec, target)
+        return data, content_type, f'"{hashlib.sha256(data).hexdigest()}"'
+
+    def _rendition(self, sha: str, master: bytes, spec: dict,
+                   target: tuple[int, int]) -> bytes:
+        canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+        path = self.cache_dir / sha / hashlib.sha256(canonical.encode()).hexdigest()
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            pass
+        rendered = _render(master, *target)
+        if rendered is None:
+            return master
+        try:
+            _write_atomic(path, rendered)
+        except OSError:
+            log.warning("could not cache a rendition", exc_info=True)
+        return rendered

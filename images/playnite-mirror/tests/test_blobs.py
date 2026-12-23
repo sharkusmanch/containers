@@ -1,0 +1,222 @@
+import hashlib
+import io
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from mirror import blobs as blobs_mod
+from mirror.api import create_app
+from mirror.config import Config
+from mirror.records import Store
+
+TOKENS = "apollo:publish+state+read=aaa,ally-x20:state+read=bbb,agent:read=ccc"
+PROFILES = json.dumps({"ally-x20": {"background": {"fit": "1920x1080", "mode": "cover"},
+                                    "icon": {"fit": "64x64", "mode": "cover"}}})
+APOLLO = {"Authorization": "Bearer aaa"}
+ALLY = {"Authorization": "Bearer bbb"}
+AGENT = {"Authorization": "Bearer ccc"}
+
+
+@pytest.fixture
+def client(tmp_path):
+    config = Config.from_env({"MIRROR_TOKENS": TOKENS, "MIRROR_PROFILES": PROFILES,
+                              "MIRROR_DB": str(tmp_path / "m.sqlite"),
+                              "MIRROR_BLOBS": str(tmp_path / "blobs"),
+                              "MIRROR_CACHE": str(tmp_path / "cache")})
+    store = Store(config.db_path)
+    yield TestClient(create_app(config, store))
+    store.close()
+
+
+def image(size, fmt="JPEG", mode="RGB"):
+    buf = io.BytesIO()
+    Image.new(mode, size, "red").save(buf, fmt)
+    return buf.getvalue()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def put(client, data, headers=APOLLO, digest=None):
+    return client.put(f"/v1/blobs/{digest or sha(data)}", content=data, headers=headers)
+
+
+def test_put_hash_mismatch_400(client):
+    data = image((10, 10))
+    assert put(client, data, digest="0" * 64).status_code == 400
+
+
+def test_put_unknown_type_400(client):
+    assert put(client, b"not an image").status_code == 400
+
+
+def test_put_requires_publish(client):
+    data = image((10, 10))
+    assert put(client, data, headers=ALLY).status_code == 403
+    assert put(client, data, headers={}).status_code == 401
+
+
+def test_head_exists(client):
+    data = image((10, 10))
+    assert client.head(f"/v1/blobs/{sha(data)}", headers=ALLY).status_code == 404
+    assert put(client, data).status_code == 200
+    assert client.head(f"/v1/blobs/{sha(data)}", headers=ALLY).status_code == 200
+    assert client.app.state.store.blob_row(sha(data))["size"] == len(data)
+
+
+def test_put_idempotent_no_rewrite(client, tmp_path):
+    data = image((10, 10))
+    assert put(client, data).status_code == 200
+    path = tmp_path / "blobs" / sha(data)[:2] / sha(data)
+    mtime = path.stat().st_mtime_ns
+    assert put(client, data).status_code == 200
+    assert path.stat().st_mtime_ns == mtime
+
+
+def test_background_3840x2160_rendered_1920x1080_for_ally(client):
+    data = image((3840, 2160))
+    put(client, data)
+    r = client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert Image.open(io.BytesIO(r.content)).size == (1920, 1080)
+    master = client.get(f"/v1/blobs/{sha(data)}", headers=ALLY)
+    assert master.content == data
+    # a host without a profile gets the master even with a slot
+    assert client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=APOLLO).content == data
+
+
+def test_master_smaller_than_fit_returned_unchanged(client):
+    data = image((800, 600))
+    put(client, data)
+    r = client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY)
+    assert r.content == data
+
+
+def test_cover_unchanged_under_background_profile(client):
+    data = image((3840, 2160))
+    put(client, data)
+    assert client.get(f"/v1/blobs/{sha(data)}?slot=cover", headers=ALLY).content == data
+
+
+def test_bad_slot_400_and_unknown_404(client):
+    data = image((10, 10))
+    put(client, data)
+    assert client.get(f"/v1/blobs/{sha(data)}?slot=banner", headers=ALLY).status_code == 400
+    assert client.get(f"/v1/blobs/{'1' * 64}", headers=ALLY).status_code == 404
+
+
+def test_etag_is_sha_of_returned_bytes(client):
+    data = image((3840, 2160))
+    put(client, data)
+    r = client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY)
+    assert r.headers["etag"] == f'"{sha(r.content)}"'
+    m = client.get(f"/v1/blobs/{sha(data)}", headers=ALLY)
+    assert m.headers["etag"] == f'"{sha(data)}"'
+
+
+def test_rendition_cached_second_call_no_reencode(client, monkeypatch):
+    data = image((3840, 2160))
+    put(client, data)
+    url = f"/v1/blobs/{sha(data)}?slot=background"
+    first = client.get(url, headers=ALLY)
+    calls = []
+    real = blobs_mod.encode_image
+    monkeypatch.setattr(blobs_mod, "encode_image", lambda *a, **k: calls.append(1) or real(*a, **k))
+    second = client.get(url, headers=ALLY)
+    assert second.content == first.content and calls == []
+
+
+def test_png_rgba_and_ico_never_rendered(client):
+    png = image((200, 200), "PNG", "RGBA")
+    put(client, png)
+    r = client.get(f"/v1/blobs/{sha(png)}?slot=icon", headers=ALLY)
+    out = Image.open(io.BytesIO(r.content))
+    assert r.headers["content-type"] == "image/png" and out.size == (64, 64) and out.mode == "RGBA"
+    ico = image((256, 256), "ICO", "RGBA")
+    put(client, ico)
+    assert client.get(f"/v1/blobs/{sha(ico)}?slot=icon", headers=ALLY).content == ico
+
+
+def test_decompression_bomb_400(client, monkeypatch):
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    assert put(client, image((100, 100))).status_code == 400
+
+
+def test_413_over_50mib(client):
+    r = client.put(f"/v1/blobs/{'a' * 64}", content=b"x" * (50 * 1024 * 1024 + 1), headers=APOLLO)
+    assert r.status_code == 413
+
+
+def test_bad_sha_path_400(client):
+    for bad in ("abc", "A" * 64, "g" * 64):
+        assert client.get(f"/v1/blobs/{bad}", headers=ALLY).status_code == 400
+        assert client.head(f"/v1/blobs/{bad}", headers=ALLY).status_code == 400
+        assert client.put(f"/v1/blobs/{bad}", content=b"x", headers=APOLLO).status_code == 400
+
+
+def test_truncated_image_400_and_not_stored(client):
+    data = image((400, 400))[:300]
+    assert put(client, data).status_code == 400
+    assert client.head(f"/v1/blobs/{sha(data)}", headers=ALLY).status_code == 404
+
+
+def test_reput_restores_missing_row(client):
+    """A crash between the file write and the row must not make HEAD claim the blob."""
+    data = image((10, 10))
+    put(client, data)
+    store = client.app.state.store
+    store._db.execute("DELETE FROM blobs")
+    assert client.head(f"/v1/blobs/{sha(data)}", headers=ALLY).status_code == 404
+    assert put(client, data).status_code == 200
+    assert client.head(f"/v1/blobs/{sha(data)}", headers=ALLY).status_code == 200
+
+
+@pytest.mark.parametrize("size,expected", [((3000, 500), (889, 500)),
+                                           ((1000, 2000), (1000, 562))])
+def test_one_dimension_larger_crops_without_upscaling(client, size, expected):
+    data = image(size)
+    put(client, data)
+    r = client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY)
+    assert Image.open(io.BytesIO(r.content)).size == expected
+
+
+@pytest.mark.parametrize("fmt,mime", [("WEBP", "image/webp"), ("PNG", "image/png")])
+def test_rendition_keeps_format(client, fmt, mime):
+    data = image((3840, 2160), fmt)
+    put(client, data)
+    r = client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY)
+    out = Image.open(io.BytesIO(r.content))
+    assert r.headers["content-type"] == mime and out.format == fmt and out.size == (1920, 1080)
+
+
+def test_palette_png_keeps_transparency(client):
+    buf = io.BytesIO()
+    img = Image.new("P", (200, 200), 0)
+    img.putpalette([255, 0, 0])
+    img.save(buf, "PNG", transparency=0)
+    data = buf.getvalue()
+    put(client, data)
+    r = client.get(f"/v1/blobs/{sha(data)}?slot=icon", headers=ALLY)
+    assert Image.open(io.BytesIO(r.content)).convert("RGBA").getpixel((5, 5))[3] == 0
+
+
+def test_exif_rotation_applied_to_rendition(client):
+    buf = io.BytesIO()
+    exif = Image.Exif()
+    exif[0x0112] = 6  # stored landscape, displayed portrait
+    Image.new("RGB", (3840, 2160), "red").save(buf, "JPEG", exif=exif)
+    data = buf.getvalue()
+    put(client, data)
+    r = client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY)
+    assert Image.open(io.BytesIO(r.content)).size == (1920, 1080)
+    assert Image.open(io.BytesIO(r.content)).getexif().get(0x0112) is None
+
+
+@pytest.mark.parametrize("fmt", ["GIF", "BMP"])
+def test_gif_and_bmp_never_rendered(client, fmt):
+    data = image((3840, 2160), fmt)
+    assert put(client, data).status_code == 200
+    assert client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY).content == data

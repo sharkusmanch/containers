@@ -6,11 +6,13 @@ from typing import Annotated, Any
 
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .auth import require
+from .blobs import SLOTS, BlobStore, is_sha256
 from .config import Config, TokenInfo
 from .normalize import METADATA_FIELDS, STATE_FIELDS
 from .records import Store
@@ -19,6 +21,7 @@ MAX_PUSH_BYTES = 8 * 1024 * 1024
 MAX_PUSH_GAMES = 500
 MAX_REPORT_BYTES = 64 * 1024
 MAX_CHANGES_LIMIT = 500
+MAX_BLOB_BYTES = 50 * 1024 * 1024
 
 
 class AsciiJSONResponse(JSONResponse):
@@ -67,6 +70,11 @@ def _require_writer(request: Request) -> TokenInfo:
     raise HTTPException(403, "token lacks the 'publish' or 'state' scope")
 
 
+def _check_sha(sha256: str) -> None:
+    if not is_sha256(sha256):
+        raise HTTPException(400, "sha256 must be 64 lowercase hex characters")
+
+
 def create_app(config: Config, store: Store | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False,
                   default_response_class=AsciiJSONResponse)
@@ -85,6 +93,16 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
 
     def db() -> Store:
         return app.state.store
+
+    blobs = BlobStore(config.blob_dir, config.cache_dir)
+
+    def has_blob(sha256: str) -> bool:
+        # Both halves: a push needs the row, a download needs the file.
+        return db().blob_row(sha256) is not None and blobs.exists(sha256)
+
+    def save_blob(sha256: str, data: bytes) -> None:
+        info = blobs.put(sha256, data)
+        db().add_blob_row(info.sha256, info.size, info.content_type)
 
     @app.get("/healthz")
     def healthz():
@@ -116,6 +134,32 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
         except ValueError:
             raise HTTPException(400, "report is not storable") from None
         return {"ok": True}
+
+    @app.head("/v1/blobs/{sha256}", dependencies=[Depends(require("read"))])
+    def head_blob(sha256: str):
+        _check_sha(sha256)
+        return Response(status_code=200 if has_blob(sha256) else 404)
+
+    @app.put("/v1/blobs/{sha256}", dependencies=[Depends(require("publish"))])
+    async def put_blob(sha256: str, request: Request):
+        _check_sha(sha256)
+        data = await read_body(request, MAX_BLOB_BYTES)
+        try:
+            await run_in_threadpool(save_blob, sha256, data)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        return {"ok": True}
+
+    @app.get("/v1/blobs/{sha256}")
+    def get_blob(sha256: str, info: Annotated[TokenInfo, Depends(require("read"))],
+                 slot: str | None = None):
+        _check_sha(sha256)
+        if slot is not None and slot not in SLOTS:
+            raise HTTPException(400, "slot must be cover, background or icon")
+        if not has_blob(sha256):
+            raise HTTPException(404, "no such blob")
+        data, content_type, etag = blobs.get(sha256, config.profiles.get(info.host, {}), slot)
+        return Response(data, media_type=content_type, headers={"ETag": etag})
 
     @app.get("/v1/changes")
     def changes(info: Annotated[TokenInfo, Depends(require("read"))],
