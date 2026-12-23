@@ -1,7 +1,9 @@
 """Content-addressed image masters on disk, plus cached per-host renditions.
 
 Masters live at `blob_dir/<sha[:2]>/<sha>` and are never rewritten. A rendition exists only for a
-`{"fit": "WxH", "mode": "cover"}` slot spec and is cached at `cache_dir/<sha>/<spec-hash>`.
+`{"fit": "WxH", "mode": "contain"|"cover"}` slot spec and is cached at
+`cache_dir/<sha>/<spec-hash>`. `contain` keeps the whole picture and its aspect ratio; `cover`
+fills the box's shape and crops the rest. Neither upscales.
 """
 import hashlib
 import io
@@ -25,7 +27,7 @@ RENDERABLE = frozenset({"PNG", "JPEG", "WEBP"})
 _SHA = re.compile(r"[0-9a-f]{64}")
 _FIT = re.compile(r"([1-9]\d{0,4})x([1-9]\d{0,4})")
 _EXIF_ORIENTATION = 0x0112
-RENDER_VERSION = 1  # part of the cache key: bump when a change alters rendered bytes
+RENDER_VERSION = 2  # part of the cache key: bump when a change alters rendered bytes
 _DECODES = threading.BoundedSemaphore(2)  # a full decode can take hundreds of MB
 
 log = logging.getLogger(__name__)
@@ -82,14 +84,15 @@ def _write_atomic(path: Path, data: bytes) -> None:
         Path(tmp).unlink(missing_ok=True)  # only still there if something failed
 
 
-def _target(spec) -> tuple[int, int] | None:
-    if not isinstance(spec, dict) or spec.get("mode") != "cover":
+def _target(spec) -> tuple[int, int, str] | None:
+    """(width, height, mode) of a slot spec that asks for a rendition."""
+    if not isinstance(spec, dict) or spec.get("mode") not in ("contain", "cover"):
         return None
     match = _FIT.fullmatch(str(spec.get("fit", "")))
     if match is None:
         log.warning("ignoring profile slot with a bad 'fit' value")
         return None
-    return int(match[1]), int(match[2])
+    return int(match[1]), int(match[2]), spec["mode"]
 
 
 def encode_image(img: Image.Image, fmt: str, icc_profile: bytes | None) -> bytes:
@@ -103,8 +106,8 @@ def encode_image(img: Image.Image, fmt: str, icc_profile: bytes | None) -> bytes
     return out.getvalue()
 
 
-def _render(data: bytes, width: int, height: int) -> bytes | None:
-    """The downscaled cover crop, or None when the master should be served as it is."""
+def _render(data: bytes, width: int, height: int, mode: str) -> bytes | None:
+    """The downscaled rendition, or None when the master should be served as it is."""
     with _DECODES, _open(data) as img:
         fmt = _format(img)
         # Animations would be flattened to their first frame.
@@ -115,16 +118,21 @@ def _render(data: bytes, width: int, height: int) -> bytes | None:
             w, h = h, w
         if w <= width and h <= height:
             return None
-        # A master short in one dimension gets a smaller box of the same shape: never upscale.
-        scale = min(1.0, w / width, h / height)
-        box = max(1, round(width * scale)), max(1, round(height * scale))
+        if mode == "cover":
+            # A master short in one dimension gets a smaller box of the same shape: never
+            # upscale. `contain` needs none of this: here one side exceeds the box, so it
+            # only shrinks.
+            scale = min(1.0, w / width, h / height)
+            width, height = max(1, round(width * scale)), max(1, round(height * scale))
         icc_profile = img.info.get("icc_profile")
         ImageOps.exif_transpose(img, in_place=True)  # no second full-size copy
         upright = img
         # Palette and bilevel images only resize with NEAREST.
         if upright.mode in ("P", "1") or "transparency" in upright.info:
             upright = upright.convert("RGBA")
-        return encode_image(ImageOps.fit(upright, box, Image.Resampling.LANCZOS), fmt, icc_profile)
+        resize = ImageOps.contain if mode == "contain" else ImageOps.fit
+        resized = resize(upright, (width, height), Image.Resampling.LANCZOS)
+        return encode_image(resized, fmt, icc_profile)
 
 
 def profile_hashes(profile) -> dict[str, str]:
@@ -176,7 +184,7 @@ class BlobStore:
         return data, content_type, f'"{hashlib.sha256(data).hexdigest()}"'
 
     def _rendition(self, sha: str, master: bytes, spec: dict,
-                   target: tuple[int, int]) -> bytes:
+                   target: tuple[int, int, str]) -> bytes:
         canonical = json.dumps([RENDER_VERSION, spec], sort_keys=True, separators=(",", ":"))
         path = self.cache_dir / sha / hashlib.sha256(canonical.encode()).hexdigest()
         try:

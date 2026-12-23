@@ -147,6 +147,21 @@ class Store(PushOps):
         with self._write():
             history.prune(self._db, now)
 
+    # ---- metrics -------------------------------------------------------------------------------
+
+    def metrics(self, flapping_since: str) -> dict:
+        """Everything `/metrics` reports from the database, as of one moment."""
+        with self._read():
+            records = self._db.execute("SELECT count(*) FROM games").fetchone()[0]
+            blob_bytes = self._db.execute("SELECT coalesce(sum(size), 0) FROM blobs").fetchone()[0]
+            hosts = {r["host"]: dict(r) for r in self._db.execute(
+                "SELECT host, last_push, last_pull, report, brake_trips FROM hosts")}
+            ops = [tuple(r) for r in self._db.execute(
+                "SELECT host, result, n FROM op_counts ORDER BY host, result")]
+            flapping = history.flapping_fields(self._db, flapping_since)
+        return {"records": records, "blob_bytes": blob_bytes, "hosts": hosts, "ops": ops,
+                "flapping_fields": flapping}
+
     # ---- hosts -------------------------------------------------------------------------------
 
     def _touch_host(self, host: str, **columns) -> None:

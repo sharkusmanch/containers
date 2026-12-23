@@ -73,6 +73,14 @@ CREATE TABLE IF NOT EXISTS hosts (
     brake_trips   INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 
+-- Ops received per host and result since the database was made; never pruned (/metrics).
+CREATE TABLE IF NOT EXISTS op_counts (
+    host   TEXT NOT NULL,
+    result TEXT NOT NULL,
+    n      INTEGER NOT NULL,
+    PRIMARY KEY (host, result)
+) WITHOUT ROWID;
+
 -- Every op received, rejected ones too, and one row per game of a braked push (history.py).
 CREATE TABLE IF NOT EXISTS history (
     id          INTEGER PRIMARY KEY,

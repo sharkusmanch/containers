@@ -240,7 +240,7 @@ def test_blobs_and_cache_files_are_world_readable(client, tmp_path):
     assert [stat.S_IMODE(p.stat().st_mode) for p in files] == [0o644, 0o644]
 
 
-def test_renderer_version_is_part_of_cache_key(client, tmp_path, monkeypatch):
+def test_render_version_in_cache_key(client, tmp_path, monkeypatch):
     data = image((3840, 2160))
     put(client, data)
     url = f"/v1/blobs/{sha(data)}?slot=background"
@@ -280,7 +280,7 @@ def test_decodes_are_bounded_to_two(monkeypatch):
         return real(*args)
 
     monkeypatch.setattr(blobs_mod, "encode_image", slow)
-    threads = [threading.Thread(target=blobs_mod._render, args=(data, 192, 108))
+    threads = [threading.Thread(target=blobs_mod._render, args=(data, 192, 108, "cover"))
                for _ in range(5)]
     for t in threads:
         t.start()
@@ -294,3 +294,39 @@ def test_413_chunked_body_without_content_length(client):
     r = client.put(f"/v1/blobs/{'a' * 64}", content=chunks, headers=APOLLO)
     assert "content-length" not in r.request.headers
     assert r.status_code == 413
+
+
+@pytest.mark.parametrize("size,expected", [((3840, 1240), (1920, 620)),
+                                           ((3000, 500), (1920, 320)),
+                                           ((1000, 2000), (540, 1080)),
+                                           ((800, 600), None)])
+def test_contain_never_crops(tmp_path, size, expected):
+    """The whole picture at its own aspect ratio; a master that already fits is untouched."""
+    store = blobs_mod.BlobStore(tmp_path / "blobs", tmp_path / "cache")
+    buf = io.BytesIO()
+    master = Image.new("RGB", size, "red")
+    # A blue band along each short edge survives only if nothing is cropped.
+    band = size[0] // 20
+    master.paste((0, 0, 255), (0, 0, band, size[1]))
+    master.paste((0, 0, 255), (size[0] - band, 0, size[0], size[1]))
+    master.save(buf, "PNG")
+    data = buf.getvalue()
+    store.put(sha(data), data)
+    profile = {"background": {"fit": "1920x1080", "mode": "contain"}}
+    out, _, etag = store.get(sha(data), profile, "background")
+    assert etag == f'"{sha(out)}"'
+    if expected is None:
+        assert out == data
+        return
+    rendered = Image.open(io.BytesIO(out)).convert("RGB")
+    assert rendered.size == expected
+    for x in (2, expected[0] - 3):
+        assert rendered.getpixel((x, expected[1] // 2)) == (0, 0, 255)
+
+
+def test_contain_changes_the_profile_hashes():
+    """Bumped with `contain`, so hosts holding version 1 hashes fetch again."""
+    assert blobs_mod.RENDER_VERSION == 2
+    spec = {"background": {"fit": "1920x1080", "mode": "contain"}}
+    text = json.dumps(spec["background"], sort_keys=True, separators=(",", ":"))
+    assert blobs_mod.profile_hashes(spec)["background"] == sha(f"{text}2".encode())

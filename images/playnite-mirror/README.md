@@ -4,7 +4,7 @@ A small HTTP service that mirrors Playnite game metadata and state between the h
 hosts. Hosts push operations (one changed field of one game, idempotent by `op_id`), each field
 keeps a revision so sequential edits fast-forward and only concurrent ones are decided by time,
 subscribers pull a change feed, and image blobs are stored by hash with renditions per host
-profile.
+profile. It is reached at `https://playnite-mirror.<domain>`.
 
 ## Upstream
 
@@ -16,7 +16,7 @@ profile.
 | Variable | Default | Meaning |
 |---|---|---|
 | `MIRROR_TOKENS` | required | `host:scope+scope=token,...`; scopes are `publish`, `state`, `read`. A host with `publish` has role `publisher`, otherwise `subscriber`. |
-| `MIRROR_PROFILES` | `{}` | JSON object of per-host image rendition profiles |
+| `MIRROR_PROFILES` | `{}` | JSON object of per-host image rendition profiles (below) |
 | `MIRROR_LOCAL_TAGS` | built-in list | JSON list of tag globs that stay local to each host |
 | `MIRROR_LOCAL_FEATURES` | `[]` | JSON list of feature globs that stay local |
 | `MIRROR_LOCAL_CATEGORIES` | `[]` | JSON list of category globs that are never synced |
@@ -26,10 +26,40 @@ profile.
 | `MIRROR_BLOBS` | `/data/blobs` | blob directory |
 | `MIRROR_CACHE` | `/cache` | rendition cache |
 | `MIRROR_PORT` | `8080` | listen port |
+| `MIRROR_LOG_LEVEL` | `INFO` | log level |
+
+A profile maps a slot (`cover`, `background`, `icon`) to `{"fit": "WxH", "mode": ...}`:
+
+```json
+{"handheld": {"background": {"fit": "1920x1080", "mode": "contain"}}}
+```
+
+`contain` fits the whole picture inside the box at its own aspect ratio; `cover` fills the box's
+shape and crops the rest. Neither upscales. A slot without a spec, and any GIF, BMP, ICO or
+animation, is served as the master.
 
 Authentication is `Authorization: Bearer <token>`: 401 for a missing or unknown token, 403 when the
 token lacks the scope a route requires. Routes use `mirror.auth.require(scope)`, which reads the
 `Config` from `app.state.config`.
+
+## Endpoints without a token
+
+`GET /healthz` and `GET /metrics`. `/metrics` is for in-cluster scraping only: do not route it
+through the gateway. It carries counts, times and host ids, never game keys or values.
+
+| Metric (`playnite_mirror_...`) | Meaning |
+|---|---|
+| `records`, `blob_bytes` | game records; bytes of image masters |
+| `host_last_push_timestamp_seconds`, `host_last_pull_timestamp_seconds` | per host, absent until it first does |
+| `host_outbox`, `host_conflicts`, `host_held` | the integers `outbox`, `conflicts` and `held` of the host's latest report |
+| `host_braked` | 1 or 0 from the report's boolean `braked` |
+| `host_stalled` | 1 while the report's `stalled_reason` is a non-empty string, 0 when it is null or empty |
+| `ops_total{host,result}` | ops received by outcome |
+| `brake_trips_total` | pushes refused by the brake; 0 for every host with a `publish` or `state` token |
+| `flapping_fields` | fields changed 6 or more times in a row, each by another host than the last, in 24 h |
+| `snapshot_timestamp_seconds` | newest snapshot |
+
+A report without one of these fields has no series for it.
 
 ## History, brake and commands
 
@@ -56,12 +86,127 @@ The entrypoint is `python -m mirror`. The image runs as UID/GID 10000 and works 
 root filesystem (`HOME=/tmp`, no bytecode writes): mount writable volumes at `/data` and `/cache`
 and an emptyDir at `/tmp`.
 
-`.ci-test` runs the suite, builds the image and starts it read-only with tmpfs mounts. Until the
-application factory lands, the smoke run checks imports, token parsing and writable mounts; it
-gains the `/healthz` probe with the API.
+`.ci-test` runs the suite, builds the image, starts it read-only with tmpfs mounts and expects
+200 from `/healthz`.
 
 ## Development
 
 ```bash
 uv run --extra test pytest -q
 ```
+
+## Maintenance pod
+
+For `rotate-id`, `wipe` and restores, with the service scaled to 0. It runs as the image's user on
+the service's two volumes and meets the restricted Pod Security Standard. Set the image to the
+deployed tag and digest, and check the claim names with `kubectl get pvc -n games`.
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+  name: playnite-mirror-maintenance
+  namespace: games
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  nodeSelector:
+    role: worker
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10000
+    runAsGroup: 10000
+    fsGroup: 10000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: maintenance
+      image: ghcr.io/sharkusmanch/containers/playnite-mirror:v0.1.0@sha256:<digest>
+      command: ["sleep", "86400"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests: {cpu: 10m, memory: 128Mi}
+        limits: {cpu: "1", memory: 512Mi}
+      volumeMounts:
+        - {name: data, mountPath: /data}
+        - {name: cache, mountPath: /cache}
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: playnite-mirror-data
+    - name: cache
+      persistentVolumeClaim:
+        claimName: playnite-mirror-cache
+    - name: tmp
+      emptyDir: {}
+```
+
+Every runbook below that uses it starts and ends the same way:
+
+```bash
+# stop: suspend first, so that Flux cannot scale the service back up half way through
+flux suspend helmrelease playnite-mirror -n games
+kubectl scale deployment playnite-mirror -n games --replicas=0
+kubectl wait pod -n games -l app.kubernetes.io/name=playnite-mirror --for=delete --timeout=120s
+kubectl apply -f maintenance-pod.yaml
+kubectl wait pod playnite-mirror-maintenance -n games --for=condition=Ready --timeout=120s
+
+# start again
+kubectl delete pod playnite-mirror-maintenance -n games
+kubectl scale deployment playnite-mirror -n games --replicas=1
+flux resume helmrelease playnite-mirror -n games
+```
+
+## Runbook: restore
+
+A restored database must get a new `mirror_id` before it serves, or hosts cannot tell that it went
+back in time.
+
+1. Suspend the HelmRelease and scale to 0, then restore the `data` volume from backup.
+2. Start the maintenance pod and open a shell (`kubectl exec -it -n games
+   playnite-mirror-maintenance -- sh`).
+3. Check the restored snapshots, newest first. A backup can hold a snapshot that refers to an
+   image uploaded after the images were copied, so do not trust the newest one blindly:
+
+   ```sh
+   ls -r /data/snapshots/mirror-*.sqlite
+   python -m mirror verify-snapshot /data/snapshots/mirror-<time>.sqlite
+   ```
+
+4. Copy the newest one that passes (exit 0) over the database, drop the old write-ahead log and
+   give the mirror a new id:
+
+   ```sh
+   cp /data/snapshots/mirror-<time>.sqlite /data/mirror.sqlite.new
+   rm -f /data/mirror.sqlite-wal /data/mirror.sqlite-shm
+   mv /data/mirror.sqlite.new /data/mirror.sqlite
+   python -m mirror rotate-id
+   ```
+
+5. Delete the maintenance pod, scale to 1 and resume the HelmRelease.
+6. On the hosts, switch the **publisher** live first and let its reconcile finish before any
+   subscriber goes live.
+
+## Runbook: metadata repair
+
+`revert` undoes state and category changes only. Repair metadata on the publisher:
+
+1. Read the earlier values from `GET /v1/history?game_key=<key>` (newest first; `old` and `new`).
+2. Edit the games in Playnite on Apollo, through MCP, to those values.
+3. The publisher sends them as ordinary edits and subscribers follow.
+
+Never `revert` metadata.
+
+## Runbook: wipe
+
+This deletes the database, snapshots, images and cache. Nothing is kept.
+
+1. Suspend the HelmRelease, scale to 0 and start the maintenance pod.
+2. `kubectl exec -n games playnite-mirror-maintenance -- python -m mirror wipe --yes`
+3. Delete the maintenance pod, scale to 1 and resume the HelmRelease.
+4. Verify that `GET /v1/config` reports a new `mirror_id` and `GET /v1/status` reports 0 records.

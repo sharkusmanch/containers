@@ -12,6 +12,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from . import metrics
 from .auth import require
 from .blobs import SLOTS, BlobStore, is_sha256, profile_hashes
 from .config import Config, TokenInfo
@@ -127,6 +128,15 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
     @app.get("/healthz")
     def healthz():
         return {"status": "ok"}
+
+    writers = sorted({info.host for info in config.tokens.values()
+                      if info.scopes & {"publish", "state"}})
+
+    # No token: the gateway does not route it, and the output holds no keys or values.
+    @app.get("/metrics")
+    def prometheus():
+        return Response(metrics.render(db(), config.db_path, writers),
+                        media_type=metrics.CONTENT_TYPE)
 
     # Parsing a body of several MiB and writing it both block, so each runs off the event loop.
     def apply_push(info: TokenInfo, raw: bytes) -> tuple[int, dict]:
