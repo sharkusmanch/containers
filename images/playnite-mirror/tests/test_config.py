@@ -45,8 +45,9 @@ def test_profiles_json():
 
 def test_local_tags_default():
     assert Config.from_env({"MIRROR_TOKENS": SPEC}).local_tags == [
-        "[EMT] *", "[UPS] *", "[PA] *", "[DH] *", "[Ludusavi] *", "[GGDeals] *",
-        "Undesired *", "Aspect ratio: *", "Missing Trailer", "Missing Game Music", "Audit: *"]
+        "[EMT] *", "[UPS] *", "[PA] *", "[DH] *", "[Ludusavi] *", "[GGDeals] *", "[HLTB] *",
+        "[SS] *", "[SSV] *", "Undesired *", "Aspect ratio: *", "No Media: *", "Missing Trailer",
+        "Missing Microtrailer", "Missing Game Music", "Audit: *"]
 
 
 def test_local_tags_override_and_paths():

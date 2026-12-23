@@ -9,7 +9,7 @@ profile. It is reached at `https://playnite-mirror.<domain>`.
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.1.0
+- **Version**: v0.1.1
 
 ## Configuration
 
@@ -121,7 +121,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: maintenance
-      image: ghcr.io/sharkusmanch/containers/playnite-mirror:v0.1.0@sha256:<digest>
+      image: ghcr.io/sharkusmanch/containers/playnite-mirror:v0.1.1@sha256:<digest>
       command: ["sleep", "86400"]
       securityContext:
         allowPrivilegeEscalation: false

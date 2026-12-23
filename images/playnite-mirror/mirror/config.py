@@ -7,8 +7,9 @@ from pathlib import Path
 SCOPES = frozenset({"publish", "state", "read"})
 
 DEFAULT_LOCAL_TAGS = [
-    "[EMT] *", "[UPS] *", "[PA] *", "[DH] *", "[Ludusavi] *", "[GGDeals] *",
-    "Undesired *", "Aspect ratio: *", "Missing Trailer", "Missing Game Music", "Audit: *",
+    "[EMT] *", "[UPS] *", "[PA] *", "[DH] *", "[Ludusavi] *", "[GGDeals] *", "[HLTB] *",
+    "[SS] *", "[SSV] *", "Undesired *", "Aspect ratio: *", "No Media: *", "Missing Trailer",
+    "Missing Microtrailer", "Missing Game Music", "Audit: *",
 ]
 # Distinct games a host may change before the brake refuses a push (ops.py).
 DEFAULT_BRAKE_PER_HOUR = 50
