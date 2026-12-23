@@ -10,6 +10,9 @@ DEFAULT_LOCAL_TAGS = [
     "[EMT] *", "[UPS] *", "[PA] *", "[DH] *", "[Ludusavi] *", "[GGDeals] *",
     "Undesired *", "Aspect ratio: *", "Missing Trailer", "Missing Game Music", "Audit: *",
 ]
+# Distinct games a host may change before the brake refuses a push (ops.py).
+DEFAULT_BRAKE_PER_HOUR = 50
+DEFAULT_BRAKE_PER_PUSH = 200
 ROMM_PLUGIN = "9700aa21-447d-41b4-a989-acd38f407d9f"
 # Library plugins whose GameId names the same game on every host.
 DEFAULT_KEYED_PLUGINS = [
@@ -81,16 +84,22 @@ class Config:
     local_categories: list[str] = field(default_factory=list)
     keyed_plugins: list[str] = field(default_factory=lambda: list(DEFAULT_KEYED_PLUGINS))
     key_allowlist: list[str] | None = None  # None: every keyed game
-    brake_games_per_hour: int = 50
-    brake_games_per_push: int = 200
+    brake_games_per_hour: int = DEFAULT_BRAKE_PER_HOUR
+    brake_games_per_push: int = DEFAULT_BRAKE_PER_PUSH
     db_path: Path = Path("/data/mirror.sqlite")
     blob_dir: Path = Path("/data/blobs")
     cache_dir: Path = Path("/cache")
     port: int = 8080
 
+    @property
+    def data_dir(self) -> Path:
+        """Where the database, its snapshots and the server lock live."""
+        return self.db_path.parent
+
     @classmethod
-    def from_env(cls, env: Mapping[str, str]) -> "Config":
-        tokens = parse_tokens(env.get("MIRROR_TOKENS", ""))
+    def from_env(cls, env: Mapping[str, str], serving: bool = True) -> "Config":
+        """`serving=False` (pod-side commands) reads no tokens: a maintenance pod has none."""
+        tokens = parse_tokens(env.get("MIRROR_TOKENS", "")) if serving else {}
         roles: dict[str, str] = {}
         for info in tokens.values():
             if "publish" in info.scopes:

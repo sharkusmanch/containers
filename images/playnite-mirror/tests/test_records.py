@@ -68,7 +68,8 @@ def test_status_hosts_and_reports(store):
     s = store.status()
     assert s["records"] == 1 and s["categories_complete_records"] == 0
     assert s["hosts"]["apollo"] == {"last_push": ts(0), "last_pull": None,
-                                    "last_pull_seq": None, "report": None, "report_at": None}
+                                    "last_pull_seq": None, "report": None, "report_at": None,
+                                    "brake_trips": 0}
     ally = s["hosts"]["ally-x20"]
     assert ally["last_pull"] == "2026-12-20T12:00:01.000Z" and ally["last_pull_seq"] == 1
     assert ally["report"] == {"version": "0.1.0", "pending": 0}

@@ -79,7 +79,7 @@ def test_op_idempotent_replay(store):
         "op_id": edit["op_id"], "result": "accepted", "rev": 1, "changed_at": ts(0)}
     assert two["seq"] == one["seq"] == 1
     assert field(store, "favorite")["rev"] == 1
-    # A6: assert one history entry
+    assert [e["op_id"] for e in store.history(KEY, 10)] == [edit["op_id"]]
 
 
 def test_replayed_refusal_stays_final(store):
@@ -666,7 +666,7 @@ def test_push_does_not_block_healthz(client, monkeypatch, method, path):
 
     monkeypatch.setattr(store, method, slow)
     payload = {"version": "0.1.0"} if path == "report" else body(
-        store, [game(op("favorite", True), key=k(i)) for i in range(500)])
+        store, [game(op("favorite", True), key=k(i)) for i in range(500)], bulk=True)
 
     async def run():
         transport = httpx.ASGITransport(app=client.app)

@@ -1,5 +1,5 @@
-"""The record store: the change feed, records, blobs and host bookkeeping. The push path and its
-merge rules are in ops.py."""
+"""The record store: the change feed, records, history reads, blobs and host bookkeeping. The
+write path (push, brake, revert) and the merge rules are in ops.py."""
 import json
 import sqlite3
 import threading
@@ -8,21 +8,29 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import db
-from .config import DEFAULT_KEYED_PLUGINS
+from . import db, history
+from .config import (
+    DEFAULT_BRAKE_PER_HOUR,
+    DEFAULT_BRAKE_PER_PUSH,
+    DEFAULT_KEYED_PLUGINS,
+)
 from .normalize import format_timestamp, is_encodable, name_sort_key
 from .ops import PushOps
 
 
 class Store(PushOps):
     def __init__(self, path: str | Path, keyed_plugins: Iterable[str] = DEFAULT_KEYED_PLUGINS,
-                 key_allowlist: Iterable[str] | None = None):
+                 key_allowlist: Iterable[str] | None = None,
+                 brake_games_per_hour: int = DEFAULT_BRAKE_PER_HOUR,
+                 brake_games_per_push: int = DEFAULT_BRAKE_PER_PUSH):
         self._db = db.connect(path)
         # One connection, so every use of it (reads included) goes through this lock: a read
         # can never see another thread's half-applied push.
         self._lock = threading.Lock()
         self._keyed_plugins = frozenset(keyed_plugins)
         self._allowlist = None if key_allowlist is None else frozenset(key_allowlist)
+        self._brake_games_per_hour = brake_games_per_hour
+        self._brake_games_per_push = brake_games_per_push
 
     def close(self) -> None:
         with self._lock:
@@ -127,6 +135,18 @@ class Store(PushOps):
             following = max(since, head)
         return {"mirror_id": mirror_id, "records": records, "next": following, "head": head}
 
+    # ---- history -------------------------------------------------------------------------------
+
+    def history(self, key: str, limit: int) -> list[dict]:
+        if not self._allowed(key):
+            return []
+        with self._read():
+            return history.entries(self._db, key, limit)
+
+    def prune_history(self, now: datetime) -> None:
+        with self._write():
+            history.prune(self._db, now)
+
     # ---- hosts -------------------------------------------------------------------------------
 
     def _touch_host(self, host: str, **columns) -> None:
@@ -163,8 +183,8 @@ class Store(PushOps):
             records, complete = self._db.execute(
                 "SELECT count(*), coalesce(sum(categories_complete), 0) FROM games").fetchone()
             rows = self._db.execute(
-                "SELECT host, last_push, last_pull, last_pull_seq, report, report_at FROM hosts"
-                " ORDER BY host").fetchall()
+                "SELECT host, last_push, last_pull, last_pull_seq, report, report_at, brake_trips"
+                " FROM hosts ORDER BY host").fetchall()
         hosts = {}
         for r in rows:
             report = r["report"]
@@ -175,5 +195,5 @@ class Store(PushOps):
                     pass  # stored verbatim; hand back the text
             hosts[r["host"]] = {"last_push": r["last_push"], "last_pull": r["last_pull"],
                                 "last_pull_seq": r["last_pull_seq"], "report": report,
-                                "report_at": r["report_at"]}
+                                "report_at": r["report_at"], "brake_trips": r["brake_trips"]}
         return {"records": records, "categories_complete_records": complete, "hosts": hosts}

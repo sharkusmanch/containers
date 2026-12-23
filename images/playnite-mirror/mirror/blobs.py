@@ -147,13 +147,13 @@ class BlobStore:
         self.blob_dir = Path(blob_dir)
         self.cache_dir = Path(cache_dir)
 
-    def _path(self, sha: str) -> Path:
+    def path(self, sha: str) -> Path:
         if not is_sha256(sha):
             raise ValueError("sha256 must be 64 lowercase hex characters")
         return self.blob_dir / sha[:2] / sha
 
     def put(self, sha: str, data: bytes) -> BlobInfo:
-        path = self._path(sha)
+        path = self.path(sha)
         if hashlib.sha256(data).hexdigest() != sha:
             raise ValueError("body does not match the sha256 in the path")
         fmt = _sniff(data)
@@ -162,11 +162,11 @@ class BlobStore:
         return BlobInfo(sha, len(data), CONTENT_TYPES[fmt])
 
     def exists(self, sha: str) -> bool:
-        return self._path(sha).is_file()
+        return self.path(sha).is_file()
 
     def get(self, sha: str, profile: dict, slot: str | None) -> tuple[bytes, str, str]:
         """(bytes, content type, etag); FileNotFoundError for an unknown blob."""
-        data = self._path(sha).read_bytes()
+        data = self.path(sha).read_bytes()
         with _open(data) as img:
             content_type = CONTENT_TYPES[_format(img)]
         spec = profile.get(slot) if slot and isinstance(profile, dict) else None

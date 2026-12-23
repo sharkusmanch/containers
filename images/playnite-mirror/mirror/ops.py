@@ -1,4 +1,5 @@
-"""The push path: parse a push and merge its ops, one transaction per push.
+"""The write path: parse a push and merge its ops, one transaction per push, and `revert`,
+which writes through the same merge.
 
 Merge rules (spec "Merge rules"):
 - only keyed games are stored (keyed-plugin allowlist, optional key allowlist), else `scope`.
@@ -15,22 +16,31 @@ Merge rules (spec "Merge rules"):
 - an image value must name a blob the store already has (`missing_blob`, retried).
 - a result is kept by `op_id` for 30 days and returned again; `missing_blob` is not final.
 - a game gets one new global `seq` per push that changes a rev or its `categories_complete`.
+- every op received is appended to the history table (history.py), a replayed one excepted.
 
+The brake, for a push not marked `bulk`: counting games with an accepted non-fill state or
+category op in this push or in the host's non-bulk history, more than `brake_games_per_hour`
+edited within the last hour, or more than `brake_games_per_push` received within it, refuses
+the push. It only refuses a push that itself adds to the count.
 
-One push is one transaction, refused whole if it names another mirror or a cursor past `head`.
+One push is one transaction, refused whole if it names another mirror, a cursor past `head` or
+trips the brake; a braked push leaves only its `brake` history rows and the host's trip count.
 """
 import json
 import re
+import uuid
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta
 
+from . import history
 from .config import ROMM_PLUGIN
 from .normalize import (
     ALL_FIELDS,
     IMAGE_FIELDS,
     LIST_FIELDS,
     METADATA_FIELDS,
+    STATE_FIELDS,
     fold,
     format_timestamp,
     is_encodable,
@@ -42,8 +52,11 @@ from .normalize import (
 MAX_GAME_KEY_LENGTH = 512
 MAX_OP_ID_LENGTH = 64
 OP_RETENTION = timedelta(days=30)
-CATEGORY = "category"
+BRAKE_WINDOW = timedelta(hours=1)
+REVERT_HOST = "revert"
+CATEGORY = history.CATEGORY
 _METADATA = frozenset(METADATA_FIELDS)
+_STATE = frozenset({*STATE_FIELDS, CATEGORY})
 _ROMM_GAME_ID = re.compile(r"[0-9]+:[0-9a-f]{40}")
 
 
@@ -94,6 +107,17 @@ class _Refused(Exception):
         self.result = result
 
 
+class _Braked(Exception):
+    """Rolls the push back."""
+
+    def __init__(self, games: int):
+        self.games = games
+
+
+class _DryRun(Exception):
+    """Rolls a revert back once it has been counted."""
+
+
 def _event_time(op: dict, sent_at: datetime, now: datetime) -> str:
     """When the edit happened, in server time and never in the future."""
     if ("changed_at" in op) == ("at_server" in op):
@@ -120,11 +144,14 @@ class _Push:
     bulk: bool
     seq: int
     bumped: set[str] = dataclass_field(default_factory=set)
+    # Games this push counts for the brake, and those of them edited within its window.
+    counted: set[str] = dataclass_field(default_factory=set)
+    recent: set[str] = dataclass_field(default_factory=set)
 
 
 class PushOps:
     """The write side of the Store, which provides `_db`, `_write`, `_meta`, `_allowed`,
-    `_touch_host` and `_keyed_plugins`."""
+    `_touch_host`, `_keyed_plugins` and the two brake limits."""
 
     # ---- push --------------------------------------------------------------------------------
 
@@ -134,17 +161,78 @@ class PushOps:
         mirror_id, sent_at, cursor, bulk, games = _parse_push(body)
         now = to_utc_ms(now)
         received = format_timestamp(now)
-        with self._write():
-            own_id, head = self._meta("mirror_id"), self._meta("seq")
-            if mirror_id != own_id or cursor > head:
-                return 409, {"error": "mirror_mismatch", "mirror_id": own_id}
-            self._db.execute("DELETE FROM ops WHERE received_at < ?",
-                             (format_timestamp(now - OP_RETENTION),))
-            push = _Push(host, scopes, now, received, sent_at, bulk, head)
-            results = [self._apply_game(push, entry) for entry in games]
-            self._db.execute("UPDATE meta SET value = ? WHERE key = 'seq'", (push.seq,))
-            self._touch_host(host, last_push=received)
+        try:
+            with self._write():
+                own_id, head = self._meta("mirror_id"), self._meta("seq")
+                if mirror_id != own_id or cursor > head:
+                    return 409, {"error": "mirror_mismatch", "mirror_id": own_id}
+                self._db.execute("DELETE FROM ops WHERE received_at < ?",
+                                 (format_timestamp(now - OP_RETENTION),))
+                push = _Push(host, scopes, now, received, sent_at, bulk, head)
+                results = [self._apply_game(push, entry) for entry in games]
+                if not bulk:
+                    self._check_brake(push)
+                self._db.execute("UPDATE meta SET value = ? WHERE key = 'seq'", (push.seq,))
+                self._touch_host(host, last_push=received)
+        except _Braked as braked:
+            self._record_brake(host, sorted(push.counted), received)
+            return 409, {"error": "brake", "games": braked.games}
         return 200, {"mirror_id": own_id, "seq": push.seq, "results": results}
+
+    def _check_brake(self, push: _Push) -> None:
+        """Run after the ops, so "would be accepted" is exactly what the merge did."""
+        since = format_timestamp(push.now - BRAKE_WINDOW)
+        for pushed, column, limit in (
+                (push.recent, "changed_at", self._brake_games_per_hour),
+                (push.counted, "received_at", self._brake_games_per_push)):
+            if pushed:
+                games = history.brake_games(self._db, push.host, column, since)
+                if games > limit:
+                    raise _Braked(games)
+
+    def _record_brake(self, host: str, keys: list[str], received: str) -> None:
+        with self._write():
+            for key in keys:
+                history.record(self._db, host=host, key=key, received_at=received,
+                               result="brake")
+            self._db.execute(
+                "INSERT INTO hosts (host, brake_trips) VALUES (?, 1)"
+                " ON CONFLICT (host) DO UPDATE SET brake_trips = brake_trips + 1", (host,))
+
+    def revert(self, host: str, since: datetime, until: datetime, now: datetime,
+               dry_run: bool) -> dict[str, int]:
+        """Write back, as `revert`, what each state field and category held before the host's
+        first change in the window, unless anything changed it after the host's last one."""
+        now = to_utc_ms(now)
+        received = format_timestamp(now)
+        counts = dict.fromkeys(("reverted", "changed_later", "no_earlier_value", "refused"), 0)
+        try:
+            with self._write():
+                push = _Push(REVERT_HOST, frozenset({"state"}), now, received, now, True,
+                             self._meta("seq"))
+                for change in history.window_changes(
+                        self._db, host, format_timestamp(since), format_timestamp(until)):
+                    op = {"op_id": str(uuid.uuid4()), "field": change["field"],
+                          "base_rev": change["rev"], "require_base": True, "at_server": received}
+                    old = None if change["old"] is None else json.loads(change["old"])
+                    if change["field"] == CATEGORY:
+                        # A name the host was first to write goes back to not in the game.
+                        op.update(name=change["name"], present=bool(old))
+                    elif change["old"] is None:
+                        counts["no_earlier_value"] += 1
+                        continue
+                    else:
+                        op["value"] = old
+                    key = change["key"]
+                    result = self._apply_op(push, key, self._key_refusal(key), op)["result"]
+                    counts[{"accepted": "reverted", "older": "changed_later"}.get(
+                        result, "refused")] += 1
+                self._db.execute("UPDATE meta SET value = ? WHERE key = 'seq'", (push.seq,))
+                if dry_run:
+                    raise _DryRun
+        except _DryRun:
+            pass
+        return counts
 
     def _apply_game(self, push: _Push, entry: dict) -> dict:
         key = entry.get("game_key")
@@ -169,34 +257,85 @@ class PushOps:
         op_id = op.get("op_id")
         if (not isinstance(op_id, str) or not 0 < len(op_id) <= MAX_OP_ID_LENGTH
                 or not is_encodable(op_id)):
+            op_id = None
+        else:
+            done = self._db.execute("SELECT result_json FROM ops WHERE op_id = ?",
+                                    (op_id,)).fetchone()
+            if done:
+                return json.loads(done["result_json"])
+        target = self._find(key, op)
+        row = None
+        if target and isinstance(key, str) and is_encodable(key):
+            table, ident = target
+            row = self._db.execute(
+                f"SELECT * FROM {table} WHERE " + " AND ".join(f"{c} = ?" for c in ident),
+                tuple(ident.values())).fetchone()
+        if op_id is None:
             # Nothing to acknowledge it by, so nothing is applied or stored.
-            return _outcome(None, "invalid_value")
-        done = self._db.execute("SELECT result_json FROM ops WHERE op_id = ?",
-                                (op_id,)).fetchone()
-        if done:
-            return json.loads(done["result_json"])
-        result = _outcome(op_id, refusal) if refusal else self._merge(push, key, op_id, op)
-        if result["result"] != "missing_blob":
+            result = _outcome(None, "invalid_value")
+        elif refusal or target is None:
+            unnamed = "invalid_value" if op.get("field") == CATEGORY else "unknown_field"
+            result = _outcome(op_id, refusal or unnamed)
+        else:
+            result = self._merge(push, key, op_id, op, *target, row)
+        if op_id is not None and result["result"] != "missing_blob":
             self._db.execute(
                 "INSERT INTO ops (op_id, host, received_at, result_json) VALUES (?, ?, ?, ?)",
                 (op_id, push.host, push.received, json.dumps(result)))
+        self._log_op(push, key, op, row, result)
         return result
 
-    def _merge(self, push: _Push, key: str, op_id: str, op: dict) -> dict:
+    def _find(self, key, op: dict) -> tuple[str, dict] | None:
+        """(table, identifying columns) of what the op names, or None if it names nothing."""
         name = op.get("field")
         if name == CATEGORY:
             label = op.get("name")
             if not isinstance(label, str) or not is_encodable(label) or not label.strip():
-                return _outcome(op_id, "invalid_value")
-            label = label.strip()
-            table, ident = "categories", {"key": key, "name_lc": fold(label)}
-        elif isinstance(name, str) and name in ALL_FIELDS:
-            table, ident = "fields", {"key": key, "field": name}
+                return None
+            return "categories", {"key": key, "name_lc": fold(label.strip())}
+        if isinstance(name, str) and name in ALL_FIELDS:
+            return "fields", {"key": key, "field": name}
+        return None
+
+    def _log_op(self, push: _Push, key, op: dict, row, result: dict) -> None:
+        """Append the op to history and, if it was accepted state, count it for the brake."""
+        name, label = op.get("field"), None
+        old = new = history.ABSENT
+        if name == CATEGORY:
+            label = op.get("name")
+            if isinstance(label, str):
+                label = label.strip()
+            new = op.get("present", history.ABSENT)
+            if row is not None:
+                old = bool(row["present"])
         else:
-            return _outcome(op_id, "unknown_field")
-        row = self._db.execute(
-            f"SELECT * FROM {table} WHERE " + " AND ".join(f"{c} = ?" for c in ident),
-            tuple(ident.values())).fetchone()
+            if "value" in op:
+                new = op["value"]
+                if isinstance(name, str) and name in ALL_FIELDS:
+                    try:
+                        new = normalize_value(name, new)
+                    except ValueError:
+                        pass  # keep what was sent
+            if row is not None:
+                old = json.loads(row["value"])
+        try:
+            changed_at = _event_time(op, push.sent_at, push.now)
+        except _Refused:
+            changed_at = None
+        accepted = result["result"] == "accepted"
+        fill = op.get("fill") is True
+        history.record(self._db, host=push.host, received_at=push.received, key=key,
+                       op_id=result["op_id"], field=name, name=label, old=old, new=new,
+                       changed_at=changed_at, result=result["result"],
+                       rev=result["rev"] if accepted else None, fill=fill, bulk=push.bulk)
+        if accepted and not fill and name in _STATE:
+            push.counted.add(key)
+            if changed_at >= format_timestamp(push.now - BRAKE_WINDOW):
+                push.recent.add(key)
+
+    def _merge(self, push: _Push, key: str, op_id: str, op: dict, table: str, ident: dict,
+               row) -> dict:
+        name = op["field"]
         metadata = name in _METADATA
         try:
             if ("publish" if metadata else "state") not in push.scopes:
@@ -205,7 +344,7 @@ class PushOps:
                 value = op.get("present")
                 if not isinstance(value, bool):
                     raise _Refused("invalid_value")
-                columns = {"name": label, "present": int(value)}
+                columns = {"name": op["name"].strip(), "present": int(value)}
             else:
                 if "value" not in op:
                     raise _Refused("invalid_value")

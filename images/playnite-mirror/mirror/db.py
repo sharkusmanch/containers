@@ -1,6 +1,6 @@
 """SQLite connection and schema. One connection per Store; the Store serialises access."""
+import secrets
 import sqlite3
-import uuid
 from pathlib import Path
 
 SCHEMA_VERSION = 2
@@ -69,9 +69,45 @@ CREATE TABLE IF NOT EXISTS hosts (
     last_pull     TEXT,
     last_pull_seq INTEGER,
     report        TEXT,
-    report_at     TEXT
+    report_at     TEXT,
+    brake_trips   INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
+
+-- Every op received, rejected ones too, and one row per game of a braked push (history.py).
+CREATE TABLE IF NOT EXISTS history (
+    id          INTEGER PRIMARY KEY,
+    op_id       TEXT,
+    key         TEXT,
+    field       TEXT,
+    name        TEXT,
+    old         TEXT,
+    new         TEXT,
+    host        TEXT NOT NULL,
+    changed_at  TEXT,
+    received_at TEXT NOT NULL,
+    result      TEXT NOT NULL,
+    rev         INTEGER,
+    fill        INTEGER NOT NULL,
+    bulk        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history_by_key ON history (key, id);
+CREATE INDEX IF NOT EXISTS history_by_changed ON history (host, changed_at);
+CREATE INDEX IF NOT EXISTS history_by_host ON history (host, received_at);
+CREATE INDEX IF NOT EXISTS history_by_received ON history (received_at);
 """
+
+
+def new_mirror_id() -> str:
+    """128 random bits: hosts compare it to notice that the mirror was restored or wiped."""
+    return secrets.token_hex(16)
+
+
+def rotate_mirror_id(path: str | Path) -> None:
+    conn = connect(path)
+    try:
+        conn.execute("UPDATE meta SET value = ? WHERE key = 'mirror_id'", (new_mirror_id(),))
+    finally:
+        conn.close()
 
 
 def _check_version(conn: sqlite3.Connection) -> None:
@@ -105,7 +141,7 @@ def connect(path: str | Path) -> sqlite3.Connection:
                 conn.execute(statement)
         conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('seq', 0)")
         conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('mirror_id', ?)",
-                     (str(uuid.uuid4()),))
+                     (new_mirror_id(),))
         conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
                      (SCHEMA_VERSION,))
         conn.execute("COMMIT")

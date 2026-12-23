@@ -1,6 +1,7 @@
 """HTTP API. Every JSON body is ASCII-escaped: pushed keys may hold lone surrogates, which
 the default (UTF-8) encoding cannot represent."""
 import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -16,12 +17,14 @@ from .blobs import SLOTS, BlobStore, is_sha256, profile_hashes
 from .config import Config, TokenInfo
 from .normalize import METADATA_FIELDS, STATE_FIELDS
 from .records import Store
+from .snapshot import Maintenance
 
 MAX_PUSH_BYTES = 8 * 1024 * 1024
 MAX_PUSH_GAMES = 500
 MAX_PUSH_OPS = 5000
 MAX_REPORT_BYTES = 64 * 1024
 MAX_CHANGES_LIMIT = 500
+MAX_HISTORY_LIMIT = 1000
 MAX_BLOB_BYTES = 50 * 1024 * 1024
 
 
@@ -82,11 +85,21 @@ def _check_slot(slot: str | None) -> None:
 
 
 def create_app(config: Config, store: Store | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        maintenance = Maintenance(app.state.store, config.db_path)
+        maintenance.start()
+        try:
+            yield
+        finally:
+            await run_in_threadpool(maintenance.stop)
+
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False,
-                  default_response_class=AsciiJSONResponse)
+                  default_response_class=AsciiJSONResponse, lifespan=lifespan)
     app.state.config = config
     app.state.store = store if store is not None else Store(
-        config.db_path, config.keyed_plugins, config.key_allowlist)
+        config.db_path, config.keyed_plugins, config.key_allowlist,
+        config.brake_games_per_hour, config.brake_games_per_push)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(_: Request, exc: StarletteHTTPException):
@@ -203,6 +216,12 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
         if record is None:
             raise HTTPException(404, "no such game")
         return record
+
+    @app.get("/v1/history", dependencies=[Depends(require("read"))])
+    def game_history(
+            game_key: str,
+            limit: Annotated[int, Query(ge=1, le=MAX_HISTORY_LIMIT)] = MAX_HISTORY_LIMIT):
+        return {"entries": db().history(game_key, limit)}
 
     @app.get("/v1/config")
     def host_config(info: Annotated[TokenInfo, Depends(require("read"))]):

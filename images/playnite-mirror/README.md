@@ -31,6 +31,25 @@ Authentication is `Authorization: Bearer <token>`: 401 for a missing or unknown 
 token lacks the scope a route requires. Routes use `mirror.auth.require(scope)`, which reads the
 `Config` from `app.state.config`.
 
+## History, brake and commands
+
+Every op received is kept for 180 days and read at `GET /v1/history?game_key=`. A push not marked
+`bulk` is refused (409 `brake`, nothing applied) when its state or category changes would take the
+host past 50 games edited, or 200 games pushed, within an hour.
+
+The database's directory also holds `snapshots/` (a consistent copy at start-up and every 6 h, the
+newest two; this is what to back up and restore from) and `server.lock`.
+
+| Command (`python -m mirror ...`) | When | Does |
+|---|---|---|
+| `revert --host H --since T [--until T] [--dry-run]` | service running | writes back the state and categories the host changed in that window (by receipt time); prints counts |
+| `snapshot` | service running | takes a snapshot now |
+| `verify-snapshot FILE` | any | exit 0 if every blob it references is present and intact |
+| `rotate-id` | service stopped | new `mirror_id`, after restoring a database |
+| `wipe --yes` | service stopped | deletes the database, snapshots, blobs and cache |
+
+`rotate-id` and `wipe` exit non-zero while the service holds the lock.
+
 ## Container
 
 The entrypoint is `python -m mirror`. The image runs as UID/GID 10000 and works with a read-only
