@@ -115,11 +115,9 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
     def healthz():
         return {"status": "ok"}
 
-    @app.post("/v1/hosts/{host}/push")
-    async def push(host: str, request: Request,
-                   info: Annotated[TokenInfo, Depends(_require_writer)]):
-        _own_host(host, info)
-        body = _json_object(await read_body(request, MAX_PUSH_BYTES))
+    # Parsing a body of several MiB and writing it both block, so each runs off the event loop.
+    def apply_push(info: TokenInfo, raw: bytes) -> tuple[int, dict]:
+        body = _json_object(raw)
         games = body.get("games")
         if not isinstance(games, list):
             raise HTTPException(400, "games must be a list")
@@ -129,10 +127,23 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
                if isinstance(g, dict) and isinstance(g.get("ops"), list)) > MAX_PUSH_OPS:
             raise HTTPException(400, f"more than {MAX_PUSH_OPS} ops")
         try:
-            status_code, result = await run_in_threadpool(
-                db().apply_push, info.host, info.scopes, body, datetime.now(UTC))
+            return db().apply_push(info.host, info.scopes, body, datetime.now(UTC))
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
+
+    def store_report(info: TokenInfo, raw: bytes) -> None:
+        _json_object(raw)
+        try:
+            db().save_report(info.host, raw)
+        except ValueError:
+            raise HTTPException(400, "report is not storable") from None
+
+    @app.post("/v1/hosts/{host}/push")
+    async def push(host: str, request: Request,
+                   info: Annotated[TokenInfo, Depends(_require_writer)]):
+        _own_host(host, info)
+        raw = await read_body(request, MAX_PUSH_BYTES)
+        status_code, result = await run_in_threadpool(apply_push, info, raw)
         return AsciiJSONResponse(result, status_code=status_code)
 
     @app.post("/v1/hosts/{host}/report")
@@ -140,11 +151,7 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
                      info: Annotated[TokenInfo, Depends(_require_writer)]):
         _own_host(host, info)
         raw = await read_body(request, MAX_REPORT_BYTES)
-        _json_object(raw)
-        try:
-            await run_in_threadpool(db().save_report, info.host, raw)
-        except ValueError:
-            raise HTTPException(400, "report is not storable") from None
+        await run_in_threadpool(store_report, info, raw)
         return {"ok": True}
 
     @app.head("/v1/blobs/{sha256}")

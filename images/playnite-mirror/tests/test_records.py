@@ -158,3 +158,26 @@ def test_report_with_lone_surrogate(store):
         store.save_report("ally-x20", '{"last_error": "x\ud800"}', now=NOW)
     with pytest.raises(ValueError):
         store.save_report("ally-x20", b'{"x": "\xff"}', now=NOW)
+
+
+def test_older_schema_version_is_refused(tmp_path):
+    Store(tmp_path / "m.sqlite").close()
+    conn = sqlite3.connect(tmp_path / "m.sqlite")
+    with conn:
+        conn.execute("UPDATE meta SET value = 1 WHERE key = 'schema_version'")
+    conn.close()
+    with pytest.raises(RuntimeError, match="schema 1"):
+        Store(tmp_path / "m.sqlite")
+
+
+def test_a2_database_is_refused_clearly(tmp_path):
+    # The A2/A3 layout had the same table names with other columns.
+    conn = sqlite3.connect(tmp_path / "m.sqlite")
+    with conn:
+        conn.executescript(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;"
+            "CREATE TABLE games (game_key TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;"
+            "INSERT INTO meta VALUES ('schema_version', 1);")
+    conn.close()
+    with pytest.raises(RuntimeError, match="schema 1"):
+        Store(tmp_path / "m.sqlite")

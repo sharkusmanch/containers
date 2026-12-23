@@ -29,6 +29,7 @@ from helpers import (
 )
 from PIL import Image
 
+from mirror import api as api_mod
 from mirror import blobs as blobs_mod
 from mirror.api import create_app
 from mirror.config import Config
@@ -243,6 +244,15 @@ def test_require_base_refused_when_moved(store):
     assert field(store, "notes")["value"] == "v4" and r["seq"] == 4
 
 
+def test_require_base_category_refused_when_moved(store):
+    push(store, game(cat("Couch", True, at=-40)))
+    push(store, game(cat("Couch", False, at=-30, base=1)))
+    keep = cat("Couch", True, at=-1, base=1, require_base=True)
+    r = push(store, game(keep), host="ally-x20")
+    assert first(r)["result"] == "older" and first(r)["value"] is False and first(r)["rev"] == 2
+    assert category(store, "Couch")["present"] is False and r["seq"] == 2
+
+
 def test_require_base_accepted_when_unchanged(store):
     push(store, game(op("notes", "v1", at=-1)))
     r = first(push(store, game(op("notes", "kept", at=-60, base=1, require_base=True)),
@@ -316,8 +326,26 @@ def test_publisher_metadata_replaces(store):
 
 def test_delayed_older_metadata_same_host_older(store):
     push(store, game(op("name", "new", at=-1)))
-    r = first(push(store, game(op("name", "old", at=-30, base=1))))
+    r = first(push(store, game(op("name", "old", at=-30, base=None))))  # a real delayed retry
     assert r["result"] == "older" and r["value"] == "new" and r["rev"] == 1
+
+
+def test_same_host_fast_forward_metadata_replaces_despite_earlier_time(store):
+    push(store, game(op("name", "first", at=-1)))
+    r = first(push(store, game(op("name", "second", at=-30, base=1))))
+    assert r["result"] == "accepted" and r["rev"] == 2 and r["changed_at"] == ts(-1)
+    assert field(store, "name")["value"] == "second"
+
+
+def test_equal_value_metadata_keeps_provenance(store):
+    push(store, game(op("name", "Hades", at=-60)), bulk=True)
+    before = field(store, "name")
+    r = push(store, game(op("name", "Hades", at=-10, base=1)), host="other-pc", scopes=PUB)
+    assert first(r)["result"] == "accepted" and first(r)["rev"] == 1 and r["seq"] == 1
+    assert first(r)["changed_at"] == ts(-60)
+    assert field(store, "name") == before
+    assert before == {"value": "Hades", "rev": 1, "changed_at": ts(-60),
+                      "source_host": "apollo", "bulk": True}
 
 
 def test_equal_value_metadata_no_rev_bump(store):
@@ -326,8 +354,6 @@ def test_equal_value_metadata_no_rev_bump(store):
     assert results(r) == ["accepted", "accepted"] and r["seq"] == 1
     assert [o["rev"] for o in r["results"][0]["ops"]] == [1, 1]
     assert field(store, "genres")["value"] == ["Action", "RPG"]
-    # The republished value's time still protects it from an older delayed edit.
-    assert results(push(store, game(op("name", "old", at=-30, base=1)))) == ["older"]
 
 
 def test_delayed_equal_metadata_accepted(store):
@@ -659,3 +685,23 @@ def test_push_does_not_block_healthz(client, monkeypatch, method, path):
             assert (await pending).status_code == 200
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("path", ["push", "report"])
+def test_body_is_parsed_off_the_event_loop(client, monkeypatch, path):
+    on_loop = []
+    real = api_mod._json_object
+
+    def spy(raw):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        return real(raw)
+
+    monkeypatch.setattr(api_mod, "_json_object", spy)
+    payload = {"version": "0.1.0"} if path == "report" else body(
+        client.app.state.store, [game(op("favorite", True))])
+    assert client.post(f"/v1/hosts/apollo/{path}", json=payload, headers=APOLLO).status_code == 200
+    assert on_loop == [False]

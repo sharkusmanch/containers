@@ -3,7 +3,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -74,6 +74,15 @@ CREATE TABLE IF NOT EXISTS hosts (
 """
 
 
+def _check_version(conn: sqlite3.Connection) -> None:
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'meta'").fetchone():
+        return
+    version = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    if version is not None and version[0] != SCHEMA_VERSION:
+        raise RuntimeError(f"database schema {version[0]} does not match this build "
+                           f"({SCHEMA_VERSION}); there is no migration")
+
+
 def connect(path: str | Path) -> sqlite3.Connection:
     """Open (creating if needed) the database in WAL mode with the schema in place.
 
@@ -87,6 +96,9 @@ def connect(path: str | Path) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("BEGIN IMMEDIATE")
     try:
+        # Before the schema statements: there is no migration, and on another version's tables
+        # they would fail with an error that does not say why.
+        _check_version(conn)
         # Statement by statement: executescript() would COMMIT the open transaction first.
         for statement in SCHEMA.split(";\n"):
             if statement.strip():
@@ -94,13 +106,8 @@ def connect(path: str | Path) -> sqlite3.Connection:
         conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('seq', 0)")
         conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('mirror_id', ?)",
                      (str(uuid.uuid4()),))
-        version = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
-        if version is None:
-            conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
-                         (SCHEMA_VERSION,))
-        elif version[0] > SCHEMA_VERSION:
-            raise RuntimeError(f"database schema {version[0]} is newer than this build "
-                               f"({SCHEMA_VERSION})")
+        conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
+                     (SCHEMA_VERSION,))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
