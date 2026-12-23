@@ -21,6 +21,12 @@ def test_bad_token_spec_rejected(spec):
         Config.from_env({"MIRROR_TOKENS": spec})
 
 
+def test_revert_is_a_reserved_host():
+    # `revert` writes as this host: a token for it would blur who changed what.
+    with pytest.raises(ValueError, match="reserved"):
+        Config.from_env({"MIRROR_TOKENS": "apollo:read=aaa,revert:state+read=bbb"})
+
+
 def test_missing_tokens_rejected():
     with pytest.raises(ValueError):
         Config.from_env({})

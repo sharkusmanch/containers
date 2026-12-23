@@ -1,6 +1,7 @@
 """History, the brake, revert, and the offline commands (rotate-id, wipe)."""
 import fcntl
 import os
+import sqlite3
 from datetime import timedelta
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from helpers import KEY, NOW, PUB, SHA_A, cat, game, k, op, push, results, ts
 
 from mirror import __main__ as entry
 from mirror import cli
+from mirror import history as history_module
 from mirror.api import create_app
 from mirror.config import Config
 from mirror.records import Store
@@ -59,9 +61,9 @@ def revert(store, since=0, until=60, host=HOST, dry_run=False):
     return store.revert(host, at(since), at(until), now=at(120), dry_run=dry_run)
 
 
-def counts(reverted=0, changed_later=0, no_earlier_value=0, refused=0):
-    return {"reverted": reverted, "changed_later": changed_later,
-            "no_earlier_value": no_earlier_value, "refused": refused}
+def counts(reverted=0, reverted_to_default=0, changed_later=0, refused=0):
+    return {"reverted": reverted, "reverted_to_default": reverted_to_default,
+            "changed_later": changed_later, "refused": refused}
 
 
 # ---- history -----------------------------------------------------------------------------------
@@ -157,6 +159,10 @@ def test_brake_blocks_51st_game_in_hour(store):
     assert status == 200 and results(response) == ["accepted"]
 
 
+def store_path(store):
+    return Path(store._db.execute("PRAGMA database_list").fetchone()["file"])
+
+
 def test_brake_200_games_any_age(store):
     week = -7 * 24 * 60
     assert try_push(store, *toggles(range(201), at=week)) == (
@@ -166,10 +172,6 @@ def test_brake_200_games_any_age(store):
     other = Store(store_path(store).with_name("other.sqlite"))
     assert try_push(other, *toggles(range(201), at=week), bulk=True)[0] == 200
     other.close()
-
-
-def store_path(store):
-    return Path(store._db.execute("PRAGMA database_list").fetchone()["file"])
 
 
 def test_brake_200_budget_across_requests(store):
@@ -222,6 +224,21 @@ def test_brake_rows_recorded_though_push_refused(store):
     assert store._db.execute("SELECT count(*) FROM ops").fetchone()[0] == 0
 
 
+def test_brake_still_refuses_when_recording_it_fails(store, monkeypatch, caplog):
+    def boom(*args, **kwargs):
+        if kwargs["result"] == "brake":
+            raise sqlite3.OperationalError("database or disk is full")
+        record(*args, **kwargs)
+
+    record = history_module.record
+    monkeypatch.setattr(history_module, "record", boom)
+    assert try_push(store, *toggles(range(51))) == (409, {"error": "brake", "games": 51})
+    assert "could not record a brake trip" in caplog.text
+    assert not store._db.in_transaction and store.status()["records"] == 0
+    monkeypatch.undo()
+    assert try_push(store, *toggles(range(50)))[0] == 200
+
+
 def test_brake_ignores_prior_bulk(store):
     push(store, *toggles(range(300)), host=HOST, bulk=True)
     assert try_push(store, *toggles(range(300, 350)))[0] == 200
@@ -256,7 +273,7 @@ def test_revert_restores_pre_window_values(store):
     edit(store, op("notes", "junk 2", at=2, base=2), op("user_score", 10, at=2, base=1),
          minutes=2)
     seq = store.changes(0, 1)["head"]
-    assert revert(store) == counts(reverted=5)
+    assert revert(store) == counts(reverted=4, reverted_to_default=1)  # Spam was not there
     record = store.get(KEY)
     assert {n: f["value"] for n, f in record["fields"].items()} == {
         "favorite": False, "notes": "mine", "user_score": None, "completion_status": "Beaten"}
@@ -270,10 +287,28 @@ def test_revert_restores_pre_window_values(store):
     assert len(newest) == 5 and {r["result"] for r in newest} == {"accepted"}
 
 
-def test_revert_counts_fields_with_no_earlier_value(store):
-    edit(store, op("favorite", True, at=1), minutes=1)
-    assert revert(store) == counts(no_earlier_value=1)
+def test_revert_absent_before_window_writes_default(store):
+    edit(store, op("favorite", True, at=1), op("completion_status", "Beaten", at=1),
+         op("notes", "junk", at=1), op("user_score", 10, at=1), cat("Spam", True, at=1),
+         minutes=1)
+    # The default replaces what the last change in the window left, not only the first.
+    edit(store, op("notes", "more junk", at=2, base=1), minutes=2)
+    assert revert(store) == counts(reverted_to_default=5)
+    record = store.get(KEY)
+    assert {n: f["value"] for n, f in record["fields"].items()} == {
+        "favorite": False, "completion_status": None, "notes": None, "user_score": None}
+    assert [(c["name"], c["present"]) for c in record["categories"]] == [("Spam", False)]
+    assert record["fields"]["notes"]["rev"] == 3
+    assert {f["source_host"] for f in record["fields"].values()} == {"revert"}
+
+
+def test_revert_absent_before_window_keeps_a_later_change(store):
+    edit(store, op("favorite", True, at=1), cat("Spam", True, at=1), minutes=1)
+    edit(store, op("favorite", True, at=90, base=1), cat("Spam", True, at=90, base=1),
+         minutes=90, host="apollo")
+    assert revert(store) == counts(changed_later=2)
     assert value(store, "favorite") is True
+    assert store.get(KEY)["categories"][0]["present"] is True
 
 
 def test_revert_skips_metadata(store):
@@ -345,8 +380,8 @@ def test_revert_command_prints_counts_only(env, capsys):
     assert cli.main(argv, env) == 0
     out = capsys.readouterr().out
     assert out.splitlines() == [
-        "dry run: reverted=1 changed_later=0 no_earlier_value=0 refused=0",
-        "reverted=1 changed_later=0 no_earlier_value=0 refused=0"]
+        "dry run: reverted=1 reverted_to_default=0 changed_later=0 refused=0",
+        "reverted=1 reverted_to_default=0 changed_later=0 refused=0"]
     store = Store(env["MIRROR_DB"])
     assert value(store, "notes") == "secret-old"
     store.close()
@@ -490,7 +525,6 @@ def test_revert_of_a_key_no_longer_allowed_is_counted(tmp_path):
     store.close()
 
 
-
 def test_brake_counts_category_ops(store):
     assert try_push(store, *[game(cat("A"), key=k(i)) for i in range(51)])[0] == 409
 
@@ -498,7 +532,7 @@ def test_brake_counts_category_ops(store):
 def test_revert_of_a_very_long_category_name(store):
     name = "n" * 600
     edit(store, cat(name, at=1), minutes=1)
-    assert revert(store) == counts(reverted=1)
+    assert revert(store) == counts(reverted_to_default=1)
     assert [(c["name"], c["present"]) for c in store.get(KEY)["categories"]] == [(name, False)]
 
 

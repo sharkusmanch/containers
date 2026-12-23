@@ -6,6 +6,7 @@ database, written with `VACUUM INTO` on a connection of its own.
 import hashlib
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -20,6 +21,7 @@ PRUNE_INTERVAL = 24 * 3600.0
 KEEP = 2
 _PARTIAL_AGE = timedelta(hours=1)  # older than any VACUUM still running
 _NAME = "mirror-%Y%m%dT%H%M%S%fZ.sqlite"
+_NAME_PATTERN = re.compile(r"mirror-\d{8}T\d{12}Z\.sqlite")
 
 log = logging.getLogger(__name__)
 
@@ -29,8 +31,10 @@ def snapshot_dir(db_path: Path) -> Path:
 
 
 def _snapshots(db_path: Path) -> list[Path]:
-    """Oldest first: the names sort by time."""
-    return sorted(snapshot_dir(db_path).glob("mirror-*.sqlite"))
+    """Those `take_snapshot` wrote, oldest first (the names sort by time). Anything else put
+    there, a restored copy say, is never rotated or parsed."""
+    return sorted(p for p in snapshot_dir(db_path).glob("mirror-*.sqlite")
+                  if _NAME_PATTERN.fullmatch(p.name))
 
 
 def take_snapshot(db_path: Path, now: datetime | None = None) -> Path:

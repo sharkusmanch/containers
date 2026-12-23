@@ -1,5 +1,6 @@
 """Snapshots, their verification, and the thread that takes them."""
 import hashlib
+import os
 import sqlite3
 import stat
 import threading
@@ -56,8 +57,20 @@ def test_snapshot_consistent_and_rotated(store, tmp_path):
     assert snapshot.latest_snapshot_time(db) == NOW + timedelta(hours=12)
 
 
-def test_snapshot_file_mode_0644(store, tmp_path, monkeypatch):
-    import os
+@pytest.mark.parametrize("name", [
+    "mirror-restored.sqlite", "mirror-20261220T120000000000Z.sqlite.bak",
+    "mirror-20261220T120000000000Z-copy.sqlite"])
+def test_other_files_are_not_snapshots(store, tmp_path, name):
+    db = tmp_path / "mirror.sqlite"
+    (tmp_path / "snapshots").mkdir()
+    (tmp_path / "snapshots" / name).write_bytes(b"x")
+    assert snapshot.latest_snapshot_time(db) is None
+    taken = [snapshot.take_snapshot(db, NOW + timedelta(hours=h)).name for h in (0, 6, 12)]
+    assert snapshots(tmp_path) == sorted([name, *taken[1:]])
+    assert snapshot.latest_snapshot_time(db) == NOW + timedelta(hours=12)
+
+
+def test_snapshot_file_mode_0644(store, tmp_path):
     old = os.umask(0o077)
     try:
         path = snapshot.take_snapshot(tmp_path / "mirror.sqlite")
@@ -78,7 +91,6 @@ def test_failed_snapshot_leaves_no_file(store, tmp_path, monkeypatch):
 
 
 def test_stale_partial_snapshot_is_removed(store, tmp_path):
-    import os
     folder = tmp_path / "snapshots"
     folder.mkdir()
     old, new = folder / "mirror-a.sqlite.tmp", folder / "mirror-b.sqlite.tmp"

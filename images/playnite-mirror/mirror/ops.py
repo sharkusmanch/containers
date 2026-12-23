@@ -27,6 +27,7 @@ One push is one transaction, refused whole if it names another mirror, a cursor 
 trips the brake; a braked push leaves only its `brake` history rows and the host's trip count.
 """
 import json
+import logging
 import re
 import uuid
 from dataclasses import dataclass
@@ -34,11 +35,12 @@ from dataclasses import field as dataclass_field
 from datetime import datetime, timedelta
 
 from . import history
-from .config import ROMM_PLUGIN
+from .config import REVERT_HOST, ROMM_PLUGIN
 from .normalize import (
     ALL_FIELDS,
     IMAGE_FIELDS,
     LIST_FIELDS,
+    MAX_GAME_KEY_LENGTH,
     METADATA_FIELDS,
     STATE_FIELDS,
     fold,
@@ -49,15 +51,17 @@ from .normalize import (
     to_utc_ms,
 )
 
-MAX_GAME_KEY_LENGTH = 512
 MAX_OP_ID_LENGTH = 64
 OP_RETENTION = timedelta(days=30)
 BRAKE_WINDOW = timedelta(hours=1)
-REVERT_HOST = "revert"
 CATEGORY = history.CATEGORY
 _METADATA = frozenset(METADATA_FIELDS)
 _STATE = frozenset({*STATE_FIELDS, CATEGORY})
+# What `revert` writes where there was no value before; every other state field gets null. A
+# category's is "not in the game".
+_STATE_DEFAULTS = {"favorite": False}
 _ROMM_GAME_ID = re.compile(r"[0-9]+:[0-9a-f]{40}")
+log = logging.getLogger(__name__)
 
 
 def _canonical(value) -> str:
@@ -175,7 +179,10 @@ class PushOps:
                 self._db.execute("UPDATE meta SET value = ? WHERE key = 'seq'", (push.seq,))
                 self._touch_host(host, last_push=received)
         except _Braked as braked:
-            self._record_brake(host, sorted(push.counted), received)
+            try:
+                self._record_brake(host, sorted(push.counted), received)
+            except Exception:  # the host must still hear `brake`, not a 500 it would retry
+                log.exception("could not record a brake trip for %s", host)
             return 409, {"error": "brake", "games": braked.games}
         return 200, {"mirror_id": own_id, "seq": push.seq, "results": results}
 
@@ -202,10 +209,12 @@ class PushOps:
     def revert(self, host: str, since: datetime, until: datetime, now: datetime,
                dry_run: bool) -> dict[str, int]:
         """Write back, as `revert`, what each state field and category held before the host's
-        first change in the window, unless anything changed it after the host's last one."""
+        first change in the window (its default if it held nothing), unless anything changed it
+        after the host's last one."""
         now = to_utc_ms(now)
         received = format_timestamp(now)
-        counts = dict.fromkeys(("reverted", "changed_later", "no_earlier_value", "refused"), 0)
+        counts = dict.fromkeys(
+            ("reverted", "reverted_to_default", "changed_later", "refused"), 0)
         try:
             with self._write():
                 push = _Push(REVERT_HOST, frozenset({"state"}), now, received, now, True,
@@ -214,18 +223,16 @@ class PushOps:
                         self._db, host, format_timestamp(since), format_timestamp(until)):
                     op = {"op_id": str(uuid.uuid4()), "field": change["field"],
                           "base_rev": change["rev"], "require_base": True, "at_server": received}
-                    old = None if change["old"] is None else json.loads(change["old"])
+                    absent = change["old"] is None
+                    old = None if absent else json.loads(change["old"])
                     if change["field"] == CATEGORY:
-                        # A name the host was first to write goes back to not in the game.
                         op.update(name=change["name"], present=bool(old))
-                    elif change["old"] is None:
-                        counts["no_earlier_value"] += 1
-                        continue
                     else:
-                        op["value"] = old
+                        op["value"] = _STATE_DEFAULTS.get(change["field"]) if absent else old
                     key = change["key"]
                     result = self._apply_op(push, key, self._key_refusal(key), op)["result"]
-                    counts[{"accepted": "reverted", "older": "changed_later"}.get(
+                    accepted = "reverted_to_default" if absent else "reverted"
+                    counts[{"accepted": accepted, "older": "changed_later"}.get(
                         result, "refused")] += 1
                 self._db.execute("UPDATE meta SET value = ? WHERE key = 'seq'", (push.seq,))
                 if dry_run:

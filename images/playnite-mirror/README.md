@@ -42,7 +42,7 @@ newest two; this is what to back up and restore from) and `server.lock`.
 
 | Command (`python -m mirror ...`) | When | Does |
 |---|---|---|
-| `revert --host H --since T [--until T] [--dry-run]` | service running | writes back the state and categories the host changed in that window (by receipt time); prints counts |
+| `revert --host H --since T [--until T] [--dry-run]` | service running | writes back the state and categories the host changed in that window (by receipt time), the default where there was no earlier value; prints counts |
 | `snapshot` | service running | takes a snapshot now |
 | `verify-snapshot FILE` | any | exit 0 if every blob it references is present and intact |
 | `rotate-id` | service stopped | new `mirror_id`, after restoring a database |

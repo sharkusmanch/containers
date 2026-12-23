@@ -13,6 +13,8 @@ DEFAULT_LOCAL_TAGS = [
 # Distinct games a host may change before the brake refuses a push (ops.py).
 DEFAULT_BRAKE_PER_HOUR = 50
 DEFAULT_BRAKE_PER_PUSH = 200
+# The host `revert` writes as (ops.py), so no token may claim it.
+REVERT_HOST = "revert"
 ROMM_PLUGIN = "9700aa21-447d-41b4-a989-acd38f407d9f"
 # Library plugins whose GameId names the same game on every host.
 DEFAULT_KEYED_PLUGINS = [
@@ -44,6 +46,8 @@ def parse_tokens(spec: str) -> dict[str, TokenInfo]:
         host, colon, scope_text = left.partition(":")
         if not sep or not colon or not token or not host:
             raise ValueError("MIRROR_TOKENS entries must look like host:scope+scope=token")
+        if host == REVERT_HOST:
+            raise ValueError(f"MIRROR_TOKENS: host {REVERT_HOST!r} is reserved")
         scopes = frozenset(s for s in scope_text.split("+"))
         if not scopes or not scopes <= SCOPES:
             raise ValueError(f"MIRROR_TOKENS: unknown scope for host {host!r} "

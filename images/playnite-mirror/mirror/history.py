@@ -8,12 +8,10 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 
-from .normalize import STATE_FIELDS, fold, format_timestamp
+from .normalize import MAX_GAME_KEY_LENGTH, STATE_FIELDS, fold, format_timestamp
 
 RETENTION = timedelta(days=180)
 CATEGORY = "category"
-# A game key repeats on every op of its game, so an oversized one is cut to the longest valid one.
-_MAX_KEY = 512
 _STATE = (*STATE_FIELDS, CATEGORY)
 _STATE_SQL = f"field IN ({', '.join('?' for _ in _STATE)})"
 ABSENT = object()
@@ -43,8 +41,9 @@ def record(db: sqlite3.Connection, *, host: str, received_at: str, result: str, 
     db.execute(
         "INSERT INTO history (op_id, key, field, name, old, new, host, changed_at, received_at,"
         " result, rev, fill, bulk) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (op_id, _text(key, _MAX_KEY), _text(field), _text(name), _json(old), _json(new), host, changed_at,
-         received_at, result, rev, int(fill), int(bulk)))
+        # The key repeats on every op of its game: cut an oversized one to the longest valid.
+        (op_id, _text(key, MAX_GAME_KEY_LENGTH), _text(field), _text(name), _json(old), _json(new),
+         host, changed_at, received_at, result, rev, int(fill), int(bulk)))
 
 
 def entries(db: sqlite3.Connection, key: str, limit: int) -> list[dict]:

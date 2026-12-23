@@ -162,6 +162,7 @@ def normalize_value(field: str, value):
     raise ValueError(f"unknown field {field!r}")
 
 
+MAX_GAME_KEY_LENGTH = 512
 MAX_TIMESTAMP_LENGTH = 64
 
 
