@@ -52,7 +52,8 @@ async def read_body(request: Request, limit: int) -> bytes:
 def _json_object(raw: bytes) -> dict:
     try:
         body = json.loads(raw)
-    except ValueError:  # includes UnicodeDecodeError
+    # ValueError includes UnicodeDecodeError; a deeply nested body is a RecursionError.
+    except (ValueError, RecursionError, MemoryError):
         raise HTTPException(400, "body is not valid JSON") from None
     if not isinstance(body, dict):
         raise HTTPException(400, "body must be a JSON object")

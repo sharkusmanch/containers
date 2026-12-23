@@ -122,7 +122,8 @@ def test_report_fields_absent_or_unusable_are_omitted(client):
     for name in ("host_outbox", "host_conflicts", "host_held", "host_braked", "host_stalled"):
         for host in ("apollo", "ally-x20"):
             assert host_series(samples, name, host) is None
-    assert "playnite_mirror_snapshot_timestamp_seconds" not in samples
+    # 0, not absent: an age alert then fires for a mirror whose snapshots never succeed
+    assert samples["playnite_mirror_snapshot_timestamp_seconds"] == 0
 
 
 def test_only_the_latest_report_counts(client):

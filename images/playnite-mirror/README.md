@@ -55,9 +55,9 @@ through the gateway. It carries counts, times and host ids, never game keys or v
 | `host_braked` | 1 or 0 from the report's boolean `braked` |
 | `host_stalled` | 1 while the report's `stalled_reason` is a non-empty string, 0 when it is null or empty |
 | `ops_total{host,result}` | ops received by outcome |
-| `brake_trips_total` | pushes refused by the brake; 0 for every host with a `publish` or `state` token |
+| `brake_trips_total` | pushes refused by the brake; emitted for every host with a `publish` or `state` token and any host that has contacted the mirror, 0 until its first trip |
 | `flapping_fields` | fields changed 6 or more times in a row, each by another host than the last, in 24 h |
-| `snapshot_timestamp_seconds` | newest snapshot |
+| `snapshot_timestamp_seconds` | newest snapshot, 0 if there is none |
 
 A report without one of these fields has no series for it.
 

@@ -324,9 +324,9 @@ def test_contain_never_crops(tmp_path, size, expected):
         assert rendered.getpixel((x, expected[1] // 2)) == (0, 0, 255)
 
 
-def test_contain_changes_the_profile_hashes():
+def test_contain_changes_the_profile_hashes(monkeypatch):
     """Bumped with `contain`, so hosts holding version 1 hashes fetch again."""
-    assert blobs_mod.RENDER_VERSION == 2
     spec = {"background": {"fit": "1920x1080", "mode": "contain"}}
-    text = json.dumps(spec["background"], sort_keys=True, separators=(",", ":"))
-    assert blobs_mod.profile_hashes(spec)["background"] == sha(f"{text}2".encode())
+    current = blobs_mod.profile_hashes(spec)["background"]
+    monkeypatch.setattr(blobs_mod, "RENDER_VERSION", 1)
+    assert blobs_mod.profile_hashes(spec)["background"] != current

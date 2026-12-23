@@ -98,6 +98,8 @@ def render(store: Store, db_path: Path, writers: Iterable[str],
             "Fields changed by alternating hosts at least 6 times in 24 h.",
             [({}, data["flapping_fields"])])
     taken = snapshot.latest_snapshot_time(db_path)
-    _family(lines, "snapshot_timestamp_seconds", "gauge", "Time of the newest snapshot.",
-            [({}, taken.timestamp())] if taken else [])
+    # 0 rather than no series, so that an age alert fires when snapshots never succeed.
+    _family(lines, "snapshot_timestamp_seconds", "gauge",
+            "Time of the newest snapshot, 0 if there is none.",
+            [({}, taken.timestamp() if taken else 0)])
     return "\n".join(lines) + "\n"

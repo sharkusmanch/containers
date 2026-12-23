@@ -1,4 +1,5 @@
 import json
+import threading
 
 import pytest
 from fastapi.testclient import TestClient
@@ -154,3 +155,20 @@ def test_push_surrogate_key_echoed_escaped(client):
     r = client.post("/v1/hosts/apollo/push", content=body, headers=APOLLO)
     assert r.status_code == 200
     assert r.content.isascii() and b"\\ud800" in r.content
+
+
+@pytest.fixture
+def roomy_threads():
+    """uv's static musl CPython gives new threads a stack too small for its own recursion check,
+    so a deep body segfaults it instead of raising. The image's CPython needs no such help."""
+    previous = threading.stack_size(8 * 1024 * 1024)
+    yield
+    threading.stack_size(previous)
+
+
+# A report is capped at 64 KiB, so a deeper one is refused before it is parsed.
+@pytest.mark.parametrize("route,depth", [("push", 200_000), ("report", 60_000)])
+def test_deeply_nested_body_400(roomy_threads, client, route, depth):
+    r = client.post(f"/v1/hosts/apollo/{route}", content=b"[" * depth, headers=APOLLO)
+    assert r.status_code == 400 and r.json() == {"detail": "body is not valid JSON"}
+    assert client.get("/healthz").status_code == 200

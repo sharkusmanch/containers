@@ -79,4 +79,17 @@ if [ "$code" != 200 ]; then
   exit 1
 fi
 
+# A deeply nested body must be refused, not crash the server: how deep the JSON parser can go
+# depends on the image's own CPython and thread stack size. 60000 fits the report's 64 KiB cap.
+code=$(head -c 60000 /dev/zero | tr '\0' '[' | curl -s -o /dev/null -w '%{http_code}' \
+  -H 'Authorization: Bearer dummy-token-for-smoke-test' --data-binary @- \
+  "http://127.0.0.1:${port}/v1/hosts/apollo/report" || true)
+health=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/healthz" || true)
+if [[ "$code" != 4?? || "$health" != 200 ]]; then
+  echo "smoke test: a deeply nested report answered '${code}' (expected 4xx)," \
+    "then GET /healthz '${health}' (expected 200)"
+  docker logs "$container" || true
+  exit 1
+fi
+
 echo "smoke test passed"
