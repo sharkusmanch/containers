@@ -5,8 +5,8 @@
 
 # The release tarball and its checksum are bumped together by Renovate.
 # renovate: datasource=github-release-attachments depName=mtkennerly/ludusavi
-ARG LUDUSAVI_VERSION=v0.31.0
-ARG LUDUSAVI_SHA256=7322ff45d41eae7ae064a80d8c9ecccc5b8fb6fc090a603a66369cd4b054068d
+ARG LUDUSAVI_VERSION=v0.32.1
+ARG LUDUSAVI_SHA256=a7ede76ef4d475805e59c0641b5ee6009c0d26f26226b02b146371dd02a585f3
 
 # renovate: datasource=docker depName=debian
 ARG DEBIAN_VERSION=13.8-slim
