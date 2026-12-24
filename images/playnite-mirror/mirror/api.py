@@ -187,6 +187,11 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
             return Response(status_code=404)
         # The body GET would send, without it: a dry run projects download bytes from this length.
         # Starlette keeps an explicit Content-Length when the body is empty.
+        if slot is None:
+            # The master: its row has the length and type, so the file is neither read nor decoded.
+            row = db().blob_row(sha256)
+            return Response(media_type=row["content_type"],
+                            headers={"ETag": f'"{row["sha256"]}"', "Content-Length": str(row["size"])})
         data, content_type, etag = blobs.get(sha256, config.profiles.get(info.host, {}), slot)
         return Response(media_type=content_type,
                         headers={"ETag": etag, "Content-Length": str(len(data))})

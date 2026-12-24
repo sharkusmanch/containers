@@ -87,6 +87,33 @@ def test_head_content_length_is_blob_size(client):
     assert int(master.headers["content-length"]) == len(data)
 
 
+def test_head_master_reads_only_the_row(client, monkeypatch):
+    # HEAD for the master (no slot) answers from the blob's row: no file read, no image decode.
+    data = image((3840, 2160))
+    put(client, data)
+    got = client.get(f"/v1/blobs/{sha(data)}", headers=ALLY)
+    calls = []
+    real_open = blobs_mod._open
+    real_read = blobs_mod.BlobStore.get
+
+    def counting_open(raw):
+        calls.append("open")
+        return real_open(raw)
+
+    def counting_get(self, *args, **kwargs):
+        calls.append("get")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(blobs_mod, "_open", counting_open)
+    monkeypatch.setattr(blobs_mod.BlobStore, "get", counting_get)
+    r = client.head(f"/v1/blobs/{sha(data)}", headers=ALLY)
+    assert calls == []
+    assert r.status_code == 200 and r.content == b""
+    assert int(r.headers["content-length"]) == len(data)
+    assert r.headers["etag"] == got.headers["etag"]
+    assert r.headers["content-type"] == got.headers["content-type"]
+
+
 def test_put_idempotent_no_rewrite(client, tmp_path):
     data = image((10, 10))
     assert put(client, data).status_code == 200
