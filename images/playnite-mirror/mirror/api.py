@@ -185,10 +185,11 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
         _check_slot(slot)
         if not has_blob(sha256):
             return Response(status_code=404)
-        if slot is None:
-            return Response(status_code=200)
-        _, content_type, etag = blobs.get(sha256, config.profiles.get(info.host, {}), slot)
-        return Response(media_type=content_type, headers={"ETag": etag})
+        # The body GET would send, without it: a dry run projects download bytes from this length.
+        # Starlette keeps an explicit Content-Length when the body is empty.
+        data, content_type, etag = blobs.get(sha256, config.profiles.get(info.host, {}), slot)
+        return Response(media_type=content_type,
+                        headers={"ETag": etag, "Content-Length": str(len(data))})
 
     @app.put("/v1/blobs/{sha256}", dependencies=[Depends(require("publish"))])
     async def put_blob(sha256: str, request: Request):

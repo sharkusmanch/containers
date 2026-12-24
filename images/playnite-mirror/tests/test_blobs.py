@@ -71,6 +71,22 @@ def test_head_exists(client):
     assert client.app.state.store.blob_row(sha(data))["size"] == len(data)
 
 
+def test_head_content_length_is_blob_size(client):
+    # A dry run projects download bytes from HEAD: the length is the body GET would send.
+    data = image((3840, 2160))
+    put(client, data)
+    rendition = client.get(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY).content
+    assert len(rendition) != len(data)
+    r = client.head(f"/v1/blobs/{sha(data)}?slot=background", headers=ALLY)
+    assert r.status_code == 200 and r.content == b""
+    assert int(r.headers["content-length"]) == len(rendition)
+    assert r.headers["etag"] == f'"{sha(rendition)}"'
+    cover = client.head(f"/v1/blobs/{sha(data)}?slot=cover", headers=ALLY)
+    assert int(cover.headers["content-length"]) == len(data)
+    master = client.head(f"/v1/blobs/{sha(data)}", headers=ALLY)
+    assert int(master.headers["content-length"]) == len(data)
+
+
 def test_put_idempotent_no_rewrite(client, tmp_path):
     data = image((10, 10))
     assert put(client, data).status_code == 200
