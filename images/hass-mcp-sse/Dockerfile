@@ -4,7 +4,7 @@
 ARG HASS_MCP_VERSION=v0.8.1
 
 # renovate: datasource=github-releases depName=sparfenyuk/mcp-proxy
-ARG MCP_PROXY_VERSION=v0.15.3
+ARG MCP_PROXY_VERSION=v0.15.4
 
 # renovate: datasource=docker depName=python versioning=docker
 ARG PYTHON_VERSION=3.13
