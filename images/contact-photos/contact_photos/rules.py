@@ -4,6 +4,7 @@ import math
 from dataclasses import dataclass
 
 FLOOR = 0.75            # below this a photo is never used
+COVER_FLOOR = 0.65      # ... except as a cover, when there is nothing better
 MARGIN = 0.08           # a photo must be this much better to replace a current one
 GAP_DAYS = 30           # ... and the last change must be at least this long ago
 AGE_COST = 0.15         # what a photo loses by the time it reaches the age limit
@@ -96,15 +97,15 @@ def value(taken, score, today, limit):
     return score - AGE_COST * (today - taken).days / limit
 
 
-def ranked(candidates, today, limit):
+def ranked(candidates, today, limit, floor=FLOOR):
     """Usable candidates, best first."""
-    usable = [c for c in candidates if 0 <= (today - c.taken).days <= limit and c.quality >= FLOOR]
+    usable = [c for c in candidates if 0 <= (today - c.taken).days <= limit and c.quality >= floor]
     return sorted(usable, key=lambda c: (value(c.taken, c.quality, today, limit), c.taken, c.face_id), reverse=True)
 
 
-def decide(current, candidates, today, limit):
+def decide(current, candidates, today, limit, floor=FLOOR):
     """The photo to change to, or None to leave the contact alone."""
-    best = next(iter(ranked(candidates, today, limit)), None)
+    best = next(iter(ranked(candidates, today, limit, floor)), None)
     if best is None or current is None:
         return best
     since_change = (today - current.changed).days

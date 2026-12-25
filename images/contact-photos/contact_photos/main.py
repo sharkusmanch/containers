@@ -17,6 +17,8 @@ from . import clients, crop, rules, vcard
 MEASURE_PER_RUN = 250       # per person; the rest follows in later runs
 IDENTITY_BATCH = 40
 SAME_PERSON = 0.6
+ANY_TIME = 36500            # days
+SLOW_BATCH = 10             # faces to compare with all others at once: takes seconds in the photo library's database
 MAX_RENDERS = 10
 PAUSE = 3                   # seconds before reading a card again after a failure
 LONG_AGO = dt.date(1900, 1, 1)
@@ -151,8 +153,12 @@ def render(face, immich, measurer):
     raise Unusable(why)
 
 
-def choose(record, photo, faces, measured, limit, person_id, person, everyone, db, make, today, log):
-    """(candidate, make(its face), reason), or (None, None, why it stays as it is). photo is the present one."""
+def choose(record, photo, faces, measured, limit, person_id, person, everyone, db, make, today, log, lenient=False):
+    """(candidate, make(its face), reason), or (None, None, why it stays as it is). photo is the present one.
+
+    lenient takes a lower quality, and compares a face with all others when there is too little around its date.
+    """
+    floor, batch_size = (rules.COVER_FLOOR, SLOW_BATCH) if lenient else (rules.FLOOR, IDENTITY_BATCH)
     measured = {k: m for k, m in measured.items() if m["status"] == "ok"}
     ref = rules.reference(list(measured.values()), everyone)
     by_id = {f["id"]: f for f in faces}
@@ -170,13 +176,16 @@ def choose(record, photo, faces, measured, limit, person_id, person, everyone, d
                                     changed, valid=db.is_valid(photo["asset"], person_id, person["owner"]))
     checked, renders = set(), 0
     while renders < MAX_RENDERS:
-        pick = rules.decide(current, candidates, today, limit)
+        pick = rules.decide(current, candidates, today, limit, floor)
         if pick is None:
             break
         if pick.face_id not in checked:                 # is it this person? Ask only for photos that could be used
-            batch = [c.face_id for c in rules.ranked(candidates, today, limit) if c.face_id not in checked][:IDENTITY_BATCH]
+            batch = [c.face_id for c in rules.ranked(candidates, today, limit, floor) if c.face_id not in checked][:batch_size]
             checked |= set(batch)
             shares = db.identity(person_id, person["owner"], batch)
+            unknown = [face_id for face_id in batch if face_id not in shares]
+            if lenient and unknown:
+                shares.update(db.identity(person_id, person["owner"], unknown, ANY_TIME))
             candidates = [c for c in candidates if c.face_id not in batch or shares.get(c.face_id, 0) >= SAME_PERSON]
             continue
         renders += 1
@@ -196,7 +205,7 @@ def choose(record, photo, faces, measured, limit, person_id, person, everyone, d
         candidates = [c for c in candidates if c.asset_id != pick.asset_id]
     if renders == MAX_RENDERS:
         return None, None, f"{renders} photos could not be used; the next run tries others"
-    usable = len(rules.ranked(candidates, today, limit))
+    usable = len(rules.ranked(candidates, today, limit, floor))
     if current and current.manual:
         return None, None, f"photo set by hand on {current.changed}, kept for {limit} days"
     kept = f"photo from {current.taken}" if current else "no change"
@@ -235,7 +244,7 @@ def choose_cover(record, faces, person_id, person, everyone, db, immich, measure
         faces = db.faces(person_id, person["owner"], LONG_AGO, today)
         measure_new(record, faces, immich, measurer, person["name"], log, "older")
         limit = max([limit, *((today - f["taken"]).days for f in faces)])
-        pick, _, reason = choose(record, photo, faces, record["older"], limit, person_id, person, everyone, db, lambda face: None, today, log)
+        pick, _, reason = choose(record, photo, faces, record["older"], limit, person_id, person, everyone, db, lambda face: None, today, log, lenient=True)
     if pick is None:
         log(f"{person['name']}: cover: {reason}")
         return

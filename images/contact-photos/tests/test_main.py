@@ -39,7 +39,7 @@ class World:
         self.cards = {uid: f"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nTEL:1\r\nEND:VCARD\r\n" for uid, name in (("u1", "Ann"), ("u2", "Bob"))}
         self.writes, self.pushes, self.measured, self.events = [], [], [], []
         self.corrupt, self.conflict = None, False
-        self.gone = set()
+        self.gone, self.ever, self.looks = set(), {}, {}
         self.covers, self.cover_error = [], None
         self.args = dict(links=[{"person": "p1", "contact": "u1"}, {"person": "p2", "contact": "u2"}], data=tmp_path,
                          photo_url="https://photos.test/photos/", push=lambda lines: self.pushes.append(lines), log=self.events.append)
@@ -59,8 +59,9 @@ class World:
     def is_valid(self, asset, person, owner):
         return asset not in self.gone
 
-    def identity(self, person, owner, face_ids):
-        return {f: self.shares.get(f, 1.0) for f in face_ids if self.shares.get(f, 1.0) is not None}
+    def identity(self, person, owner, face_ids, days=30):
+        shares = self.shares if days == 30 else {**self.shares, **self.ever}
+        return {f: shares.get(f, 1.0) for f in face_ids if shares.get(f, 1.0) is not None}
 
     # photos
     def preview(self, asset):
@@ -80,7 +81,7 @@ class World:
             self.measured.append(data)
         asset = next((a for a, d in self.pictures.items() if d == data), None)
         crowd = {"blink": 0.9, "lap": 5.0 * int(asset[5:] or 0) + 5} if asset and asset.startswith("crowd") else {}
-        return {"status": "ok", **GOOD, **crowd, **({"blink": self.blink[asset]} if asset in self.blink else {})}
+        return {"status": "ok", **GOOD, **crowd, **({"blink": self.blink[asset]} if asset in self.blink else {}), **self.looks.get(asset, {})}
 
     # address book
     def list(self):
@@ -231,6 +232,28 @@ def test_a_new_way_of_measuring_keeps_the_covers(world):
     world.run()
     assert world.run(version=2) == 0
     assert len(world.covers) == 3 and world.record("p3")["cover_photo"]["asset"] == "c1"
+
+
+def test_an_old_photo_with_little_around_it_is_compared_with_all_photos(world):
+    without_contact(world, face("c1", days=2000), face("c2", days=2100), face("c3", days=2200))
+    world.shares = {"f-c1": None, "f-c2": None, "f-c3": 0.5}
+    world.ever = {"f-c1": 0.4, "f-c2": 0.9, "f-c3": 0.9}
+    world.run()
+    assert world.covers[-1] == ("p3", "c2")
+
+
+def test_a_contact_photo_needs_similar_ones_from_the_same_time(world):
+    world.shares, world.ever = {"f-a1": None}, {"f-a1": 0.9}
+    world.run()
+    assert vcard.photo(world.cards["u1"]) is None and ("p1", "a1") in world.covers
+
+
+def test_a_cover_may_be_less_good_than_a_contact_photo(world):
+    world.looks["a1"] = {"smile": 0, "light": 0}        # quality 0.72
+    without_contact(world, face("c1"))
+    world.looks["c1"] = {"smile": 0, "light": 0, "yaw": 20}     # quality 0.64
+    world.run()
+    assert vcard.photo(world.cards["u1"]) is None and world.covers == [("p1", "a1"), ("p2", "b1")]
 
 
 def test_someone_else_is_no_cover(world):

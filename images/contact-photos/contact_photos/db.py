@@ -35,7 +35,7 @@ VALID = """select exists (select from asset_face f join asset a on a.id = f."ass
   where a.id = %s and f."personGroupId" = %s and f."deletedAt" is null and f."isVisible"
     and a."ownerId" = %s and a."deletedAt" is null and a.visibility = 'timeline')"""
 
-# For each face: whose are the most similar faces within 30 days, leaving out the same day? Compared at most with as many faces
+# For each face: whose are the most similar faces within some days, leaving out the same day? Compared at most with as many faces
 # as this person has there, so a person with few photos is not outvoted. Fewer than 3 say nothing. The casts to text and the
 # "+ 0" keep Postgres from using the approximate vector index.
 IDENTITY = """with q as materialized (
@@ -43,7 +43,7 @@ IDENTITY = """with q as materialized (
   from asset_face f join asset a on a.id = f."assetId" join face_search s on s."faceId" = f.id where f.id = any(%(faces)s::uuid[])),
 d as materialized (
   select q.id, f."personGroupId" = %(person)s own, s.embedding <=> q.e dist
-  from q join asset a on a."localDateTime" between q.ts - interval '30 days' and q.ts + interval '30 days'
+  from q join asset a on a."localDateTime" between q.ts - make_interval(days => %(days)s) and q.ts + make_interval(days => %(days)s)
       and a."localDateTime"::date <> q.ts::date and a."deletedAt" is null and a."ownerId" = %(owner)s
     join asset_face f on f."assetId" = a.id and f."deletedAt" is null
     join person p on p."personGroupId" = f."personGroupId" and p."ownerId" = a."ownerId" and p.name <> ''
@@ -85,7 +85,7 @@ class Library:
         """Is the photo still in the library, with this person in it?"""
         return self._db.execute(VALID, [asset, person, owner]).fetchone()["exists"]
 
-    def identity(self, person, owner, face_ids):
+    def identity(self, person, owner, face_ids, days=30):
         """{face: share of its most similar faces that are this person}; faces with too little to compare are left out."""
-        rows = self._db.execute(IDENTITY, {"faces": list(face_ids), "person": person, "owner": owner})
+        rows = self._db.execute(IDENTITY, {"faces": list(face_ids), "person": person, "owner": owner, "days": days})
         return {r["id"]: r["share"] for r in rows}
