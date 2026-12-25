@@ -58,6 +58,11 @@ class Immich:
     def original(self, asset):
         return _request("GET", f"{self._api}/assets/{asset}/original", self._headers)[1]
 
+    def set_cover(self, person, asset):
+        """Show this photo for the person in Immich, cut to their face."""
+        body = json.dumps({"featureFaceAssetId": asset}).encode()
+        _request("PATCH", f"{self._api}/people/{person}", {**self._headers, "Content-Type": "application/json"}, body)
+
 
 @dataclass(frozen=True)
 class Card:

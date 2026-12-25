@@ -39,6 +39,7 @@ class World:
         self.writes, self.pushes, self.measured, self.events = [], [], [], []
         self.corrupt, self.conflict = None, False
         self.gone = set()
+        self.covers, self.cover_error = [], None
         self.args = dict(links=[{"person": "p1", "contact": "u1"}, {"person": "p2", "contact": "u2"}], data=tmp_path,
                          photo_url="https://photos.test/photos/", push=lambda lines: self.pushes.append(lines), log=self.events.append)
 
@@ -64,6 +65,11 @@ class World:
         return self.pictures.setdefault(asset, jpeg(len(self.pictures) + 1))
 
     original = preview
+
+    def set_cover(self, person, asset):
+        if self.cover_error:
+            raise self.cover_error
+        self.covers.append((person, asset))
 
     def measure(self, data, box):
         if box.width != 720:
@@ -112,6 +118,65 @@ def test_second_run_changes_and_measures_nothing(world):
     world.writes.clear(), world.pushes.clear(), world.measured.clear()
     assert world.run() == 0
     assert (world.writes, world.pushes, world.measured) == ([], [], [])
+
+
+def test_the_contact_photo_becomes_the_cover_once(world):
+    world.run()
+    assert world.covers == [("p1", "a1"), ("p2", "b1")]
+    world.run()                                         # a cover picked by hand since then stays
+    assert len(world.covers) == 2
+    world.gone.add("a1")
+    world.face_rows["p1"] = [face("a2", days=60)]
+    world.run()
+    assert world.covers[2:] == [("p1", "a2")]
+
+
+def test_photos_from_before_covers_were_set_become_covers_too(world):
+    world.run()
+    path = world.args["data"] / "state.json"
+    state = json.loads(path.read_text())
+    for record in state["people"].values():
+        del record["cover"]
+    path.write_text(json.dumps(state))
+    world.covers.clear(), world.writes.clear()
+    assert world.run() == 0
+    assert world.covers == [("p1", "a1"), ("p2", "b1")] and world.writes == []
+
+
+def test_a_photo_set_by_hand_is_no_cover(world):
+    world.cards["u1"] = vcard.set_photo(world.cards["u1"], HAND_SET)
+    world.run()
+    assert world.covers == [("p2", "b1")]
+
+
+def test_preview_sets_no_cover(world):
+    world.run(write=False)
+    assert world.covers == []
+
+
+@pytest.mark.parametrize("status", [None, 403, 500])
+def test_a_failed_cover_is_reported_and_tried_again(world, status):
+    world.cover_error = clients.HttpError("PATCH /people/p1", status)
+    assert world.run() == 1
+    assert world.writes == ["u1", "u2"] and len(world.pushes[0]) == 2 and world.covers == []
+    world.cover_error = None
+    assert world.run() == 0
+    assert world.covers == [("p1", "a1"), ("p2", "b1")] and len(world.writes) == 2
+
+
+def test_a_photo_immich_refuses_as_cover_is_not_offered_again(world):
+    world.cover_error = clients.HttpError("PATCH /people/p1", 400)
+    assert world.run() == 0
+    assert any("Ann" in line and "cover" in line for line in world.events)
+    world.cover_error = None
+    assert world.run() == 0
+    assert world.covers == []
+
+
+def test_no_cover_when_the_card_was_not_written(world):
+    world.conflict = True
+    world.run()
+    assert world.covers == []
 
 
 def test_preview_writes_no_card_and_remembers_no_choice(world):

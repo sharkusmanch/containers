@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Image tag. Raise it with every change to the code here.
-ARG CONTACT_PHOTOS_VERSION=1.0.0
+ARG CONTACT_PHOTOS_VERSION=1.1.0
 
 # renovate: datasource=docker depName=python versioning=docker
 ARG PYTHON_VERSION=3.14-slim

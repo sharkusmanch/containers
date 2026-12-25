@@ -24,7 +24,7 @@ def server():
                 self.send_header(key, value)
             self.end_headers()
             self.wfile.write(reply)
-        do_GET = do_PUT = do_POST = do_REPORT = handle_any
+        do_GET = do_PUT = do_POST = do_PATCH = do_REPORT = handle_any
 
         def log_message(self, *args):
             pass
@@ -47,6 +47,13 @@ def test_immich_downloads(server):
     immich = clients.Immich(server.url + "/api", SECRET)
     assert (immich.preview("a-1"), immich.original("a-1")) == (b"small", b"big")
     assert all(headers["X-Api-Key"] == SECRET for _, _, headers, _ in server.seen)
+
+
+def test_the_cover_is_set_by_photo(server):
+    server.replies["PATCH", "/api/people/p-1"] = (200, {}, b"{}")
+    clients.Immich(server.url + "/api", SECRET).set_cover("p-1", "a-1")
+    (_, _, headers, body), = server.seen
+    assert (headers["X-Api-Key"], headers["Content-Type"], json.loads(body)) == (SECRET, "application/json", {"featureFaceAssetId": "a-1"})
 
 
 def test_listing_reads_the_etag_with_the_card(server):
