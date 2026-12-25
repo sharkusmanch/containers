@@ -16,7 +16,7 @@ ARG KUBECTL_VERSION=v1.38.0
 ARG HELM_VERSION=v4.3.3
 
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_VERSION=2.1.346
+ARG CLAUDE_VERSION=2.1.358
 
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.180.0
