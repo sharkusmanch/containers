@@ -56,7 +56,7 @@ class State:
 
     def person(self, person_id):
         return self.data["people"].setdefault(person_id, {
-            "contact": None, "faces": {}, "photo": None, "pending": None, "rejected": [], "unusable": []})
+            "contact": None, "faces": {}, "photo": None, "pending": None, "rejected": [], "unusable": [], "cover": None})
 
     def save(self):
         fresh = self._path.with_suffix(".new")
@@ -224,6 +224,20 @@ def _again(step, *args):
     return step(*args)
 
 
+def set_cover(record, person_id, name, immich, log):
+    """Make the contact's photo the cover in Immich too. Once per photo: a cover picked by hand after that stays."""
+    photo = record["photo"]
+    if not photo or photo["manual"] or record.get("cover") == photo["asset"]:
+        return
+    try:
+        immich.set_cover(person_id, photo["asset"])
+    except clients.HttpError as error:
+        if error.status != 400:
+            raise
+        log(f"{name}: Immich does not take {photo['asset']} as the cover")     # gone or relabelled since; asking again will not help
+    record["cover"] = photo["asset"]
+
+
 def save_card(card, folder, today):
     folder.mkdir(parents=True, exist_ok=True)
     backup = folder / f"{today}-{time.time_ns()}.vcf"
@@ -335,6 +349,8 @@ def _run(db, immich, dav, measurer, links, data, photo_url, push, today, log, wr
             replace_photo(dav, card, jpeg, backup)
             record["photo"], record["pending"] = record["pending"], None
             news.append(f"**{person['name']}**: [photo from {pick.taken:%-d %b %Y}]({photo_url}{pick.asset_id}), {reason}")
+        state.save()
+        set_cover(record, link["person"], person["name"], immich, log)
         state.save()
 
     for link in links:
