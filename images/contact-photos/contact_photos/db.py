@@ -10,6 +10,9 @@ from .crop import Box
 PEOPLE = """select "personGroupId"::text id, "ownerId"::text owner, name, "birthDate" birth
 from person where "personGroupId" = any(%s::uuid[])"""
 
+NAMED = """select "personGroupId"::text id, "ownerId"::text owner, name, "birthDate" birth
+from person where "ownerId" = any(%s::uuid[]) and name <> '' order by name, id"""
+
 LARGE = 400             # pixels in the original; from 250 on for people with fewer than ENOUGH large faces
 ENOUGH = 20
 
@@ -68,6 +71,10 @@ class Library:
             person = row.pop("id")
             out[person] = None if person in out else row
         return out
+
+    def named(self, owners):
+        """{id: owner, name, birth} of everyone these accounts have named."""
+        return {row.pop("id"): row for row in self._db.execute(NAMED, [list(owners)])}
 
     def faces(self, person, owner, since, until):
         rows = large_enough(self._db.execute(FACES, {"person": person, "owner": owner, "since": since, "until": until}).fetchall())

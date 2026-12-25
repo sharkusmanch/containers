@@ -3,7 +3,7 @@
 Keeps the photos of CardDAV contacts good and current. For each linked person it picks a recent photo from
 [Immich](https://immich.app) in which the face is sharp, turned to the camera, with open eyes, a smile and good light, crops it
 to a 720 px square, and replaces the photo on the contact. Phones that sync the address book then show it. The same photo becomes
-the person's cover in Immich.
+the person's cover in Immich. Named people without a contact get a cover too.
 
 Made to run as a weekly job. Everything stays on your own servers: the face model
 ([MediaPipe Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker)) runs inside the image.
@@ -14,9 +14,15 @@ Made to run as a weekly job. Everything stays on your own servers: the face mode
 - another photo is clearly better (0.08 of 1) and the last change was at least 30 days ago.
 - A photo needs a quality of 0.75. Without one, the contact stays as it is.
 - A photo set by hand on a phone is kept for the whole age limit, and the one it replaced is not used again.
-- The cover in Immich is set once per contact photo. One picked by hand after that stays until the contact gets another photo. A
-  photo set by hand on the contact does not change the cover.
-- To leave someone out, remove them from `LINKS`.
+- To leave a contact out, remove it from `LINKS`.
+
+## Covers in Immich
+
+- Everyone named in the Immich account of the linked people gets a cover. It is the photo this job put on the contact. For people
+  without a contact, or with a contact photo set by hand, it is picked by the same rules.
+- When no recent photo is good enough, the cover comes from all their photos. A good recent one takes over later. Contacts never get
+  photos past the age limit.
+- Each cover is sent once. One picked by hand in Immich stays until these rules lead to another photo.
 
 ## Safety
 
@@ -31,7 +37,7 @@ Made to run as a weekly job. Everything stays on your own servers: the face mode
 ## Usage
 
 ```bash
-docker run --rm --env-file settings.env -v contact-photos:/data ghcr.io/sharkusmanch/containers/contact-photos:1.1.0 preview
+docker run --rm --env-file settings.env -v contact-photos:/data ghcr.io/sharkusmanch/containers/contact-photos:1.2.0 preview
 ```
 
 | Command | What it does |
@@ -39,7 +45,7 @@ docker run --rm --env-file settings.env -v contact-photos:/data ghcr.io/sharkusm
 | `preview` | Prints the photo a first run would pick for everyone. Writes nothing to contacts or Immich. |
 | `run` | Updates contacts. A photo it did not set counts as set by hand. |
 | `run --adopt` | Also replaces photos it did not set. Meant for the first run. |
-| `--only PERSON_ID` | Limits either command to one person; may be repeated. Run `preview` for everyone first: it shows what sharp and smiling mean for people with few photos. |
+| `--only PERSON_ID` | Limits either command to one person, for `run` also one without a contact; may be repeated. Run `preview` for everyone first: it shows what sharp and smiling mean for people with few photos. |
 
 Exits with 1 when anything needs attention; the other contacts are still handled.
 
