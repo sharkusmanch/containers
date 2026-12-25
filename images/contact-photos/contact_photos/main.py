@@ -19,6 +19,7 @@ IDENTITY_BATCH = 40
 SAME_PERSON = 0.6
 MAX_RENDERS = 10
 PAUSE = 3                   # seconds before reading a card again after a failure
+LONG_AGO = dt.date(1900, 1, 1)
 NO_ACCESS = (None, 401, 403)    # no answer, or refused: no other photo will do better
 
 
@@ -49,14 +50,18 @@ class State:
         self.data = json.loads(self._path.read_text()) if self._path.exists() else {"measure": version, "people": {}}
         if self.data["measure"] != version:
             for record in self.data["people"].values():
-                record["faces"], record["unusable"] = {}, []
-                if record["photo"] and not record["photo"]["manual"]:
-                    record["photo"]["measure"] = None
+                record["faces"], record["older"], record["unusable"] = {}, {}, []
+                for photo in (record["photo"], record.get("cover_photo")):
+                    if photo and not photo["manual"]:
+                        photo["measure"] = None
             self.data["measure"] = version
 
     def person(self, person_id):
-        return self.data["people"].setdefault(person_id, {
-            "contact": None, "faces": {}, "photo": None, "pending": None, "rejected": [], "unusable": [], "cover": None})
+        record = self.data["people"].setdefault(person_id, {})
+        for key, empty in {"contact": None, "faces": {}, "photo": None, "pending": None, "rejected": [], "unusable": [],
+                           "cover": None, "cover_photo": None, "older": {}}.items():        # an older version knew fewer of these
+            record.setdefault(key, empty)
+        return record
 
     def save(self):
         fresh = self._path.with_suffix(".new")
@@ -110,10 +115,10 @@ def recognise(record, contact, on_card, today, adopt):
     return unchecked
 
 
-def measure_new(record, faces, immich, measurer, name, log):
+def measure_new(record, faces, immich, measurer, name, log, key="faces"):
     """Measure faces not seen before, and forget those that are gone or too old."""
-    known = record["faces"]
-    record["faces"] = {f["id"]: known[f["id"]] for f in faces if f["id"] in known}
+    known = {**record["faces"], **record[key]}
+    record[key] = {f["id"]: known[f["id"]] for f in faces if f["id"] in known}
     failed = in_a_row = 0
     for face in [f for f in faces if f["id"] not in known][:MEASURE_PER_RUN]:
         try:
@@ -125,9 +130,9 @@ def measure_new(record, faces, immich, measurer, name, log):
             continue
         in_a_row = 0
         try:
-            record["faces"][face["id"]] = measurer.measure(data, face["box"])
+            record[key][face["id"]] = measurer.measure(data, face["box"])
         except Exception as error:                      # one odd file must not hide the rest
-            record["faces"][face["id"]] = {"status": type(error).__name__}
+            record[key][face["id"]] = {"status": type(error).__name__}
     if failed:
         log(f"{name}: {failed} photos could not be downloaded; last: {last}")
 
@@ -146,17 +151,15 @@ def render(face, immich, measurer):
     raise Unusable(why)
 
 
-def choose(record, faces, person_id, person, everyone, db, immich, measurer, today, log):
-    """(candidate, jpeg, reason), or (None, None, why the contact stays as it is)."""
-    limit = rules.age_limit(person["birth"], today)
-    measured = {k: m for k, m in record["faces"].items() if m["status"] == "ok"}
+def choose(record, photo, faces, measured, limit, person_id, person, everyone, db, make, today, log):
+    """(candidate, make(its face), reason), or (None, None, why it stays as it is). photo is the present one."""
+    measured = {k: m for k, m in measured.items() if m["status"] == "ok"}
     ref = rules.reference(list(measured.values()), everyone)
     by_id = {f["id"]: f for f in faces}
-    record["unusable"] = sorted(set(record["unusable"]) & {f["asset"] for f in faces})
     refused = {r["asset"] for r in record["rejected"]} | set(record["unusable"])
     candidates = [rules.Candidate(k, by_id[k]["asset"], by_id[k]["taken"], rules.quality(m, ref))
                   for k, m in measured.items() if rules.passes(m, ref) and by_id[k]["asset"] not in refused]
-    photo, current = record["photo"], None
+    current = None
     if photo:
         changed = dt.date.fromisoformat(photo["changed"])
         if photo["manual"]:
@@ -178,8 +181,8 @@ def choose(record, faces, person_id, person, everyone, db, immich, measurer, tod
             continue
         renders += 1
         try:
-            jpeg = render(by_id[pick.face_id], immich, measurer)
-            if any(_same(r["print"], _print(jpeg)) for r in record["rejected"]):
+            jpeg = make(by_id[pick.face_id])
+            if jpeg and any(_same(r["print"], _print(jpeg)) for r in record["rejected"]):
                 raise Unusable("looks like a photo that was replaced by hand")
             return pick, jpeg, _reason(current, limit, today)
         except Unusable as error:
@@ -224,10 +227,29 @@ def _again(step, *args):
     return step(*args)
 
 
+def choose_cover(record, faces, person_id, person, everyone, db, immich, measurer, today, log):
+    """Pick a cover by the rules for contacts. Without a good recent photo any older one will do, until there is a recent one."""
+    limit, photo = rules.age_limit(person["birth"], today), record["cover_photo"]
+    pick, _, reason = choose(record, photo, faces, record["faces"], limit, person_id, person, everyone, db, lambda face: None, today, log)
+    if pick is None and not (photo and db.is_valid(photo["asset"], person_id, person["owner"])):
+        faces = db.faces(person_id, person["owner"], LONG_AGO, today)
+        measure_new(record, faces, immich, measurer, person["name"], log, "older")
+        limit = max([limit, *((today - f["taken"]).days for f in faces)])
+        pick, _, reason = choose(record, photo, faces, record["older"], limit, person_id, person, everyone, db, lambda face: None, today, log)
+    if pick is None:
+        log(f"{person['name']}: cover: {reason}")
+        return
+    measure = (record["faces"].get(pick.face_id) or record["older"][pick.face_id])
+    record["cover_photo"] = {"manual": False, "asset": pick.asset_id, "face": pick.face_id, "taken": pick.taken.isoformat(),
+                             "changed": today.isoformat(), "measure": measure}
+    record["older"] = {}
+    log(f"{person['name']}: cover: {pick.asset_id} taken {pick.taken}, quality {pick.quality:.2f}: {reason}")
+
+
 def set_cover(record, person_id, name, immich, log):
-    """Make the contact's photo the cover in Immich too. Once per photo: a cover picked by hand after that stays."""
-    photo = record["photo"]
-    if not photo or photo["manual"] or record.get("cover") == photo["asset"]:
+    """Tell Immich, once per photo: a cover picked by hand after that stays."""
+    photo = record["cover_photo"] or record["photo"]
+    if not photo or photo["manual"] or record["cover"] == photo["asset"]:
         return
     try:
         immich.set_cover(person_id, photo["asset"])
@@ -275,23 +297,28 @@ def _differences(before, after, photo):
     return vcard.other_changes(before, after) + ([] if vcard.photo(after) == photo else ["PHOTO"])
 
 
-def _check_links(links, only):
+def _check_links(links):
     good = isinstance(links, list) and links and all(isinstance(link, dict) and link.get("person") and link.get("contact") for link in links)
     if not good or any(len({link[key] for link in links}) != len(links) for key in ("person", "contact")):
         sys.exit("LINKS must be a list of {person, contact}, each used once")
-    if set(only or ()) - {link["person"] for link in links}:
-        sys.exit("--only names a person who is not in LINKS")
-    return [link for link in links if not only or link["person"] in only]
+    return links
 
 
 def run(*, db, immich, dav, measurer, links, data, photo_url, push, today, log=print, write=True, adopt=False, only=None, version=1):
-    links = _check_links(links, only)
+    links = _check_links(links)
     with only_run(data):
-        return _run(db, immich, dav, measurer, links, Path(data), photo_url, push, today, log, write, adopt, State(data, version))
+        return _run(db, immich, dav, measurer, links, Path(data), photo_url, push, today, log, write, adopt, only, State(data, version))
 
 
-def _run(db, immich, dav, measurer, links, data, photo_url, push, today, log, write, adopt, state):
-    people, cards = db.people([link["person"] for link in links]), dav.list()
+def _run(db, immich, dav, measurer, links, data, photo_url, push, today, log, write, adopt, only, state):
+    linked = [link["person"] for link in links]
+    people = db.people(linked)
+    others = {k: p for k, p in db.named({p["owner"] for p in people.values() if p}).items() if k not in linked}
+    if only:
+        if set(only) - set(linked) - set(others):
+            sys.exit("--only names a person who is neither in LINKS nor named in Immich")
+        links, others = [link for link in links if link["person"] in only], {k: p for k, p in others.items() if k in only}
+    cards = dav.list()
     problems, news, ready = 0, [], []
 
     def guarded(name, step, *args):
@@ -315,11 +342,26 @@ def _run(db, immich, dav, measurer, links, data, photo_url, push, today, log, wr
                           else "this person is no longer in Immich (merged or deleted?): update LINKS")
         if href is None:
             raise Problem(f"{'several contacts have' if link['contact'] in cards else 'no contact has'} the UID in LINKS")
+        ready.append((link, person, href, recent(link["person"], person)))
+
+    def recent(person_id, person):
         since = today - dt.timedelta(rules.age_limit(person["birth"], today))
-        faces = db.faces(link["person"], person["owner"], since, today)
-        measure_new(state.person(link["person"]), faces, immich, measurer, person["name"], log)
+        faces = db.faces(person_id, person["owner"], since, today)
+        measure_new(state.person(person_id), faces, immich, measurer, person["name"], log)
         state.save()
-        ready.append((link, person, href, faces))
+        return faces
+
+    def measured():                                     # by people with a contact, so that others do not move their scale
+        return [m for k in linked if k in state.data["people"] for m in state.person(k)["faces"].values() if m["status"] == "ok"]
+
+    def cover(record, faces, person_id, person):
+        if record["photo"] and not record["photo"]["manual"]:
+            record["cover_photo"], record["older"] = None, {}       # the photo on the contact is the cover
+        else:
+            choose_cover(record, faces, person_id, person, measured(), db, immich, measurer, today, log)
+        state.save()
+        set_cover(record, person_id, person["name"], immich, log)
+        state.save()
 
     def refresh(link, person, href, faces):
         record = state.person(link["person"])
@@ -332,8 +374,9 @@ def _run(db, immich, dav, measurer, links, data, photo_url, push, today, log, wr
             moved = vcard.other_changes(Path(unchecked).read_bytes().decode(), card.text)
             if moved:
                 raise Problem(f"an earlier write was interrupted, and {', '.join(moved)} differs since: compare with {unchecked}")
-        everyone = [m for other in state.data["people"].values() for m in other["faces"].values() if m["status"] == "ok"]
-        pick, jpeg, reason = choose(record, faces, link["person"], person, everyone, db, immich, measurer, today, log)
+        record["unusable"] = sorted(set(record["unusable"]) & {f["asset"] for f in faces})
+        pick, jpeg, reason = choose(record, record["photo"], faces, record["faces"], rules.age_limit(person["birth"], today), link["person"], person,
+                                    measured(), db, lambda face: render(face, immich, measurer), today, log)
         if pick is None:
             log(f"{person['name']}: {reason}")
         else:
@@ -350,13 +393,14 @@ def _run(db, immich, dav, measurer, links, data, photo_url, push, today, log, wr
             record["photo"], record["pending"] = record["pending"], None
             news.append(f"**{person['name']}**: [photo from {pick.taken:%-d %b %Y}]({photo_url}{pick.asset_id}), {reason}")
         state.save()
-        set_cover(record, link["person"], person["name"], immich, log)
-        state.save()
+        cover(record, faces, link["person"], person)
 
     for link in links:
         guarded((people.get(link["person"]) or {}).get("name") or link["person"], prepare, link)
     for item in ready:
         guarded(item[1]["name"], refresh, *item)
+    for person_id, person in others.items() if write else ():
+        guarded(person["name"], lambda: cover(state.person(person_id), recent(person_id, person), person_id, person))
     if news:
         guarded("notification", push, news)
     log(f"{len(news)} changed, {problems} problems")
@@ -366,7 +410,7 @@ def _run(db, immich, dav, measurer, links, data, photo_url, push, today, log, wr
 def main():
     parser = argparse.ArgumentParser(prog="contact_photos", description=__doc__)
     parser.add_argument("command", choices=["preview", "run"], help="preview: show what a first run would pick, write nothing to contacts")
-    parser.add_argument("--only", action="append", metavar="PERSON_ID", help="limit to this person; may be repeated")
+    parser.add_argument("--only", action="append", metavar="PERSON_ID", help="limit to this person, with or without a contact; may be repeated")
     parser.add_argument("--adopt", action="store_true", help="also replace photos this job did not set")
     args = parser.parse_args()
     from . import db, measure                           # need the database driver and the face model's libraries
