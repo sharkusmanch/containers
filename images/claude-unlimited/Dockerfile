@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # renovate: datasource=github-commits depName=DevDock-AI/claude-unlimited branch=main
-ARG CLAUDE_UNLIMITED_COMMIT=010dc3f18f2f7c98d032e7e1f4d5a8edadcab1fb
+ARG CLAUDE_UNLIMITED_COMMIT=a928b656b54655db6dd3270490be8d42a342bd81
 
 FROM python:3.14.10-alpine3.24@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS base
 
