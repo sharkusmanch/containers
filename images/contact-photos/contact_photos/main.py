@@ -1,6 +1,8 @@
 """Keep contacts' photos good and current, picked from Immich."""
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -16,10 +18,27 @@ MEASURE_PER_RUN = 250       # per person; the rest follows in later runs
 IDENTITY_BATCH = 40
 SAME_PERSON = 0.6
 MAX_RENDERS = 10
+PAUSE = 3                   # seconds before reading a card again after a failure
+NO_ACCESS = (None, 401, 403)    # no answer, or refused: no other photo will do better
 
 
 class Problem(Exception):
     """Something the owner should hear about. The text is safe to log."""
+
+
+class Unusable(Exception):
+    """This photo will not do, now or later."""
+
+
+@contextlib.contextmanager
+def only_run(folder):
+    """A second run, such as a preview by hand during the weekly one, would save an older state over the first."""
+    with open(Path(folder) / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("another run is active")
+        yield
 
 
 class State:
@@ -30,11 +49,14 @@ class State:
         self.data = json.loads(self._path.read_text()) if self._path.exists() else {"measure": version, "people": {}}
         if self.data["measure"] != version:
             for record in self.data["people"].values():
-                record["faces"] = {}
+                record["faces"], record["unusable"] = {}, []
+                if record["photo"] and not record["photo"]["manual"]:
+                    record["photo"]["measure"] = None
             self.data["measure"] = version
 
     def person(self, person_id):
-        return self.data["people"].setdefault(person_id, {"faces": {}, "photo": None, "pending": None, "rejected": []})
+        return self.data["people"].setdefault(person_id, {
+            "contact": None, "faces": {}, "photo": None, "pending": None, "rejected": [], "unusable": []})
 
     def save(self):
         fresh = self._path.with_suffix(".new")
@@ -48,26 +70,35 @@ class State:
 def _print(data):
     """How a photo is recognised later: exactly, or by its looks once a phone has recompressed it."""
     looks = crop.fingerprint(data)
-    return {"sha": hashlib.sha256(data).hexdigest(), "looks": None if looks is None else f"{looks:x}"}
+    return {"sha": hashlib.sha256(data).hexdigest(), "looks": looks and looks.hex()}
 
 
 def _same(a, b):
-    looks = [None if p["looks"] is None else int(p["looks"], 16) for p in (a, b)]
-    return a["sha"] == b["sha"] or crop.same_picture(*looks)
+    if a is None or b is None:                          # no photo at all
+        return a is b
+    return a["sha"] == b["sha"] or crop.same_picture(*(p["looks"] and bytes.fromhex(p["looks"]) for p in (a, b)))
 
 
 def _by_hand(mark, today):
     return {"manual": True, "changed": today.isoformat(), "print": mark}
 
 
-def recognise(record, on_card, today, adopt):
-    """Bring the record in line with the photo now on the contact, which a person may have changed."""
-    mark = None if on_card is None else _print(on_card)
+def recognise(record, contact, on_card, today, adopt):
+    """Bring the record in line with the photo now on the contact, which a person may have changed.
+
+    Returns the backup of a write that was cut off before it could be checked, or None.
+    """
+    mark, unchecked = None if on_card is None else _print(on_card), None
     pending, record["pending"] = record["pending"], None
-    if pending and mark and _same(pending["print"], mark):
-        record["photo"] = pending                       # written just before an earlier run was cut off
+    if record["contact"] not in (None, contact):        # LINKS now points to another card, about which nothing is known
+        pending = record["photo"] = None
+    record["contact"] = contact
+    if pending and _same(pending["print"], mark):
+        record["photo"], unchecked = pending, pending["backup"]
+    elif pending and not _same(pending["before"], mark):    # it was written, and then removed or replaced by hand
+        record["photo"] = pending
     photo = record["photo"]
-    if photo and not (mark and _same(photo["print"], mark)):
+    if photo and not _same(photo["print"], mark):
         if not photo["manual"]:                         # removed or replaced by hand: never offer it again
             record["rejected"].append({"asset": photo["asset"], "print": photo["print"]})
         photo = None
@@ -76,47 +107,43 @@ def recognise(record, on_card, today, adopt):
     if photo and photo["manual"] and adopt:
         photo = None
     record["photo"] = photo
+    return unchecked
 
 
 def measure_new(record, faces, immich, measurer, name, log):
     """Measure faces not seen before, and forget those that are gone or too old."""
     known = record["faces"]
     record["faces"] = {f["id"]: known[f["id"]] for f in faces if f["id"] in known}
-    failed = in_a_row = done = 0
+    failed = in_a_row = 0
     for face in [f for f in faces if f["id"] not in known][:MEASURE_PER_RUN]:
         try:
             data = immich.preview(face["asset"])
         except clients.HttpError as error:
             failed, in_a_row, last = failed + 1, in_a_row + 1, error
-            if in_a_row == 5:
-                break
+            if error.status in NO_ACCESS or in_a_row == 5:
+                raise Problem(f"photos cannot be downloaded; last: {last}") from None
             continue
-        in_a_row, done = 0, done + 1
-        record["faces"][face["id"]] = measurer.measure(data, face["box"])
+        in_a_row = 0
+        try:
+            record["faces"][face["id"]] = measurer.measure(data, face["box"])
+        except Exception as error:                      # one odd file must not hide the rest
+            record["faces"][face["id"]] = {"status": type(error).__name__}
     if failed:
         log(f"{name}: {failed} photos could not be downloaded; last: {last}")
-        if in_a_row == 5 or not done:
-            raise Problem(f"photos could not be downloaded; last: {last}")
 
 
 def render(face, immich, measurer):
-    """The contact picture from the original, or from the preview when the original cannot be used. (jpeg or None, why not)"""
-    why = ""
+    """The contact picture from the original, or from the preview when the original cannot be used."""
     for load in (immich.original, immich.preview):
+        data = load(face["asset"])
         try:
-            jpeg, box = crop.contact_jpeg(load(face["asset"]), box=face["box"])
-        except clients.HttpError as error:
-            if error.status is None:
-                raise
-            why = str(error)
+            jpeg, box = crop.contact_jpeg(data, box=face["box"])
+            why = measurer.measure(jpeg, box)["status"]         # is the face really where it should be?
         except Exception as error:                      # any file a camera or phone ever wrote
             why = type(error).__name__
-        else:
-            status = measurer.measure(jpeg, box)["status"]      # is the face really where it should be?
-            if status == "ok":
-                return jpeg, ""
-            why = status
-    return None, why
+        if why == "ok":
+            return jpeg
+    raise Unusable(why)
 
 
 def choose(record, faces, person_id, person, everyone, db, immich, measurer, today, log):
@@ -124,18 +151,20 @@ def choose(record, faces, person_id, person, everyone, db, immich, measurer, tod
     limit = rules.age_limit(person["birth"], today)
     measured = {k: m for k, m in record["faces"].items() if m["status"] == "ok"}
     ref = rules.reference(list(measured.values()), everyone)
-    rejected = {r["asset"] for r in record["rejected"]}
     by_id = {f["id"]: f for f in faces}
+    record["unusable"] = sorted(set(record["unusable"]) & {f["asset"] for f in faces})
+    refused = {r["asset"] for r in record["rejected"]} | set(record["unusable"])
     candidates = [rules.Candidate(k, by_id[k]["asset"], by_id[k]["taken"], rules.quality(m, ref))
-                  for k, m in measured.items() if rules.passes(m, ref) and by_id[k]["asset"] not in rejected]
+                  for k, m in measured.items() if rules.passes(m, ref) and by_id[k]["asset"] not in refused]
     photo, current = record["photo"], None
     if photo:
         changed = dt.date.fromisoformat(photo["changed"])
         if photo["manual"]:
             current = rules.Current(None, None, None, changed, manual=True)
         else:
-            current = rules.Current(photo["asset"], dt.date.fromisoformat(photo["taken"]), ref and rules.quality(photo["measure"], ref),
-                                    changed, valid=db.is_valid(photo["face"], person_id, person["owner"]))
+            numbers = measured.get(photo["face"]) or photo["measure"]
+            current = rules.Current(photo["asset"], dt.date.fromisoformat(photo["taken"]), rules.quality(numbers, ref) if numbers and ref else None,
+                                    changed, valid=db.is_valid(photo["asset"], person_id, person["owner"]))
     checked, renders = set(), 0
     while renders < MAX_RENDERS:
         pick = rules.decide(current, candidates, today, limit)
@@ -148,13 +177,22 @@ def choose(record, faces, person_id, person, everyone, db, immich, measurer, tod
             candidates = [c for c in candidates if c.face_id not in batch or shares.get(c.face_id, 0) >= SAME_PERSON]
             continue
         renders += 1
-        jpeg, why = render(by_id[pick.face_id], immich, measurer)
-        if jpeg and any(_same(r["print"], _print(jpeg)) for r in record["rejected"]):
-            jpeg, why = None, "looks like a photo that was replaced by hand"
-        if jpeg:
+        try:
+            jpeg = render(by_id[pick.face_id], immich, measurer)
+            if any(_same(r["print"], _print(jpeg)) for r in record["rejected"]):
+                raise Unusable("looks like a photo that was replaced by hand")
             return pick, jpeg, _reason(current, limit, today)
+        except Unusable as error:
+            why = error
+            record["unusable"].append(pick.asset_id)
+        except clients.HttpError as error:
+            if error.status in NO_ACCESS:
+                raise
+            why = error
         log(f"{person['name']}: skipped {pick.asset_id}: {why}")
         candidates = [c for c in candidates if c.asset_id != pick.asset_id]
+    if renders == MAX_RENDERS:
+        return None, None, f"{renders} photos could not be used; the next run tries others"
     usable = len(rules.ranked(candidates, today, limit))
     if current and current.manual:
         return None, None, f"photo set by hand on {current.changed}, kept for {limit} days"
@@ -174,20 +212,49 @@ def _reason(current, limit, today):
     return f"better than the one from {current.taken}"
 
 
-def replace_photo(dav, card, jpeg, folder, today):
-    """Write the photo, read the card back, and undo the change if anything else moved."""
-    after = vcard.set_photo(card.text, jpeg)
+def _again(step, *args):
+    """Up to three tries, for a server that is briefly away."""
+    for _ in range(2):
+        try:
+            return step(*args)
+        except clients.HttpError as error:
+            if error.status is not None and error.status < 500:
+                raise
+        time.sleep(PAUSE)
+    return step(*args)
+
+
+def save_card(card, folder, today):
     folder.mkdir(parents=True, exist_ok=True)
     backup = folder / f"{today}-{time.time_ns()}.vcf"
     backup.write_bytes(card.text.encode())
-    dav.put(card, after)
-    stored = dav.get(card.href)
+    return backup
+
+
+def replace_photo(dav, card, jpeg, backup):
+    """Write the photo, read the card back, and undo the change if anything else moved."""
+    etag = lost = None
+    try:
+        etag = dav.put(card, vcard.set_photo(card.text, jpeg))
+    except clients.HttpError as error:
+        if error.status is not None and error.status < 500:
+            raise                                       # refused, so nothing was written
+        lost = error                                    # written or not? The card will tell
+    stored = _again(dav.get, card.href)
+    if lost and stored.etag == card.etag:
+        raise lost
     wrong = _differences(card.text, stored.text, jpeg)
-    if wrong:
+    if not wrong:
+        return
+    what = ", ".join(wrong)
+    if not etag or stored.etag != etag:                 # someone else's edit may be in there: do not undo it
+        raise Problem(f"{what} changed while the photo was written, NOT restored: compare with {backup}")
+    try:
         dav.put(stored, card.text)
-        left = _differences(card.text, dav.get(card.href).text, vcard.photo(card.text))
-        raise Problem(f"the server stored {', '.join(wrong)} differently; the card was "
-                      + (f"NOT fully restored, see {backup}" if left else "restored"))
+        left = _differences(card.text, _again(dav.get, card.href).text, vcard.photo(card.text))
+    except (clients.HttpError, clients.Conflict):
+        left = wrong
+    raise Problem(f"the server stored {what} differently; the card was " + (f"NOT restored: compare with {backup}" if left else "restored"))
 
 
 def _differences(before, after, photo):
@@ -205,7 +272,11 @@ def _check_links(links, only):
 
 def run(*, db, immich, dav, measurer, links, data, photo_url, push, today, log=print, write=True, adopt=False, only=None, version=1):
     links = _check_links(links, only)
-    state = State(data, version)
+    with only_run(data):
+        return _run(db, immich, dav, measurer, links, Path(data), photo_url, push, today, log, write, adopt, State(data, version))
+
+
+def _run(db, immich, dav, measurer, links, data, photo_url, push, today, log, write, adopt, state):
     people, cards = db.people([link["person"] for link in links]), dav.list()
     problems, news, ready = 0, [], []
 
@@ -226,7 +297,8 @@ def run(*, db, immich, dav, measurer, links, data, photo_url, push, today, log=p
     def prepare(link):
         person, href = people.get(link["person"]), cards.get(link["contact"])
         if person is None:
-            raise Problem("this person is no longer in Immich (merged or deleted?): update LINKS")
+            raise Problem("several Immich accounts share this person" if link["person"] in people
+                          else "this person is no longer in Immich (merged or deleted?): update LINKS")
         if href is None:
             raise Problem(f"{'several contacts have' if link['contact'] in cards else 'no contact has'} the UID in LINKS")
         since = today - dt.timedelta(rules.age_limit(person["birth"], today))
@@ -240,7 +312,12 @@ def run(*, db, immich, dav, measurer, links, data, photo_url, push, today, log=p
         if not write:                                   # judge as if every contact may change, and remember nothing
             record = json.loads(json.dumps(record))
         card = dav.get(href)
-        recognise(record, vcard.photo(card.text), today, adopt or not write)
+        unchecked = recognise(record, link["contact"], vcard.photo(card.text), today, adopt or not write)
+        if unchecked and write:
+            state.save()
+            moved = vcard.other_changes(Path(unchecked).read_bytes().decode(), card.text)
+            if moved:
+                raise Problem(f"an earlier write was interrupted, and {', '.join(moved)} differs since: compare with {unchecked}")
         everyone = [m for other in state.data["people"].values() for m in other["faces"].values() if m["status"] == "ok"]
         pick, jpeg, reason = choose(record, faces, link["person"], person, everyone, db, immich, measurer, today, log)
         if pick is None:
@@ -250,16 +327,18 @@ def run(*, db, immich, dav, measurer, links, data, photo_url, push, today, log=p
         if not write:
             return
         if pick:
-            record["pending"] = {"manual": False, "asset": pick.asset_id, "face": pick.face_id, "taken": pick.taken.isoformat(),
+            backup = save_card(card, data / "cards" / re.sub(r"[^\w-]", "_", link["contact"]), today)
+            on_card = vcard.photo(card.text)
+            record["pending"] = {"before": None if on_card is None else _print(on_card), "backup": str(backup), "manual": False, "asset": pick.asset_id, "face": pick.face_id, "taken": pick.taken.isoformat(),
                                  "changed": today.isoformat(), "print": _print(jpeg), "measure": record["faces"][pick.face_id]}
             state.save()
-            replace_photo(dav, card, jpeg, Path(data) / "cards" / re.sub(r"[^\w-]", "_", link["contact"]), today)
+            replace_photo(dav, card, jpeg, backup)
             record["photo"], record["pending"] = record["pending"], None
             news.append(f"**{person['name']}**: [photo from {pick.taken:%-d %b %Y}]({photo_url}{pick.asset_id}), {reason}")
         state.save()
 
     for link in links:
-        guarded(people.get(link["person"], {}).get("name") or link["person"], prepare, link)
+        guarded((people.get(link["person"]) or {}).get("name") or link["person"], prepare, link)
     for item in ready:
         guarded(item[1]["name"], refresh, *item)
     if news:

@@ -20,6 +20,7 @@ Made to run as a weekly job. Everything stays on your own servers: the face mode
 - A card is written only if it is still the version that was read (`If-Match`), and is read back afterwards. If anything but the
   photo differs, the old card is put back and the run fails.
 - The card as it was is saved in `DATA_DIR/cards/<UID>/` before every write.
+- A write that was cut off is checked by the next run. Only one run at a time can use `DATA_DIR`.
 - The database account needs only `SELECT` on the columns used in `contact_photos/db.py`; the Immich key only `asset.view` and
   `asset.download`.
 - Contact pictures carry no location, camera data or comments.
@@ -35,7 +36,7 @@ docker run --rm --env-file settings.env -v contact-photos:/data ghcr.io/sharkusm
 | `preview` | Prints the photo a first run would pick for everyone. Writes nothing to contacts. |
 | `run` | Updates contacts. A photo it did not set counts as set by hand. |
 | `run --adopt` | Also replaces photos it did not set. Meant for the first run. |
-| `--only PERSON_ID` | Limits either command to one person; may be repeated. |
+| `--only PERSON_ID` | Limits either command to one person; may be repeated. Run `preview` for everyone first: it shows what sharp and smiling mean for people with few photos. |
 
 Exits with 1 when anything needs attention; the other contacts are still handled.
 

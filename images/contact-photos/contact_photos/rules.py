@@ -31,7 +31,7 @@ class Candidate:
 class Current:
     asset_id: str | None
     taken: dt.date | None
-    quality: float | None
+    quality: float | None       # None: not known
     changed: dt.date
     manual: bool = False        # set by hand on a phone
     valid: bool = True          # still in the library, and still labelled as this person
@@ -114,5 +114,7 @@ def decide(current, candidates, today, limit):
         return best
     if best.asset_id == current.asset_id or since_change < GAP_DAYS:
         return None
-    gain = value(best.taken, best.quality, today, limit) - value(current.taken, current.quality or 0.0, today, limit)
+    if current.quality is None:                 # measured in a way that no longer applies: nothing to compare with
+        return None
+    gain = value(best.taken, best.quality, today, limit) - value(current.taken, current.quality, today, limit)
     return best if gain >= MARGIN - 1e-9 else None

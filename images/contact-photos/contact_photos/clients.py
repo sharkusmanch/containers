@@ -89,12 +89,12 @@ class Dav:
         return Card(href, headers.get("ETag") or "", body.decode())
 
     def put(self, card, text):
-        """Replace the card, only if it is still the version that was read."""
+        """Replace the card, only if it is still the version that was read. Returns the new ETag, "" if the server sends none."""
         if not card.etag:
             raise HttpError(f"PUT {card.href}", None, "not sent, the card has no ETag")
         headers = {**self._headers, "If-Match": card.etag, "Content-Type": "text/vcard; charset=utf-8"}
         try:
-            _request("PUT", urllib.parse.urljoin(self._url, card.href), headers, text.encode())
+            return _request("PUT", urllib.parse.urljoin(self._url, card.href), headers, text.encode())[0].get("ETag") or ""
         except HttpError as error:
             if error.status == 412:
                 raise Conflict(str(error)) from None

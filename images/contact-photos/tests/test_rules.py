@@ -60,6 +60,26 @@ def test_small_groups_borrow_the_reference_of_everyone():
     assert rules.reference(everyone[:20], everyone) != rules.reference(everyone, [])
 
 
+@pytest.mark.parametrize("change,part,left", [
+    (dict(blink=0.375), "eyes", 0.5), (dict(yaw=25.5), "frontal", 0.5), (dict(roll=45), "frontal", 0.5), (dict(roll=-15), "frontal", 1.0),
+    (dict(smile=0.25), "smile", 0.5), (dict(light=0.5), "light", 0.5), (dict(lap=53.598), "sharp", 0.5)])
+def test_what_each_part_costs(change, part, left):
+    face = {**GOOD, **change}
+    assert rules.parts(face, REF) == pytest.approx({"eyes": 1, "frontal": 1, "sharp": 1, "smile": 1, "light": 1, part: left}, abs=1e-3)
+    weight = {"eyes": 0.28, "frontal": 0.22, "sharp": 0.22, "smile": 0.17, "light": 0.11}[part]
+    assert rules.quality(face, REF) == pytest.approx(1 - weight * (1 - left), abs=1e-3)
+
+
+def test_cost_of_age():
+    assert rules.value(ago(0), 0.9, TODAY, 90) == pytest.approx(0.9)
+    assert rules.value(ago(90), 0.9, TODAY, 90) == pytest.approx(0.75)
+
+
+def test_unknown_quality_waits_for_the_age_limit():
+    assert rules.decide(cur(None, days=90), [cand(1.0)], TODAY, 90) is None
+    assert rules.decide(cur(None, days=91), [cand(0.8)], TODAY, 90).asset_id == "new"
+
+
 def test_no_measurements_at_all():
     assert rules.reference([], []) is None
 

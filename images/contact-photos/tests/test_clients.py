@@ -74,8 +74,8 @@ END:VCARD</C:address-data></prop></propstat></response>"""
 
 
 def test_put_sends_if_match(server):
-    server.replies["PUT", "/c.vcf"] = (201, {}, b"")
-    dav(server).put(clients.Card("/c.vcf", '"e1"', "old"), CARD)
+    server.replies["PUT", "/c.vcf"] = (201, {"ETag": '"e2"'}, b"")
+    assert dav(server).put(clients.Card("/c.vcf", '"e1"', "old"), CARD) == '"e2"'
     method, _, headers, body = server.seen[0]
     assert headers["If-Match"] == '"e1"' and headers["Content-Type"].startswith("text/vcard")
     assert body.decode() == CARD

@@ -96,6 +96,28 @@ def test_fingerprint_survives_recompression_and_resizing():
     assert not crop.same_picture(first, crop.fingerprint(encode(b, quality=90)))
 
 
+def wall_portrait(face):
+    """A face in front of a plain, slightly noisy wall: hardly any contrast to recognise it by."""
+    noise = np.random.default_rng(face).normal(0, 2, (720, 720, 3))
+    im = Image.fromarray((200 + noise).clip(0, 255).astype(np.uint8))
+    ImageDraw.Draw(im).ellipse((180 + face, 120, 540 + face, 600), fill=(190 - face, 150, 130))
+    return im
+
+
+@pytest.mark.parametrize("quality", [92, 80, 70, 40])
+@pytest.mark.parametrize("size", [720, 640, 320])
+def test_fingerprint_on_a_plain_background(quality, size):
+    im = wall_portrait(0)
+    again = im.resize((size, size), Image.Resampling.LANCZOS)
+    assert crop.same_picture(crop.fingerprint(encode(im, quality=90)), crop.fingerprint(encode(again, quality=quality)))
+
+
+def test_fingerprint_tells_similar_portraits_and_new_crops_apart():
+    first = crop.fingerprint(encode(wall_portrait(0), quality=90))
+    assert not crop.same_picture(first, crop.fingerprint(encode(wall_portrait(60), quality=90)))
+    assert not crop.same_picture(first, crop.fingerprint(encode(wall_portrait(0).crop((50, 50, 670, 670)), quality=90)))
+
+
 def test_an_unreadable_photo_matches_nothing():
     assert crop.fingerprint(b"") is None
     assert not crop.same_picture(None, None)

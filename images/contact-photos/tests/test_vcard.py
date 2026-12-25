@@ -86,6 +86,21 @@ def test_other_changes_names_the_property_only():
     assert vcard.other_changes(before, card("TEL;TYPE=CELL:5551234", "EMAIL:a@example.test", "NOTE:n")) == ["NOTE"]
 
 
+@pytest.mark.parametrize("line", ["TEL;TYPE=HOME:1", "item2.TEL;TYPE=CELL:1", "TEL;TYPE=CELL,pref:1"])
+def test_labels_and_groups_count_as_changes(line):
+    assert vcard.other_changes(card("item1.TEL;TYPE=CELL:1"), card(line)) == ["TEL"]
+
+
+def test_case_of_a_value_and_the_version_count_as_changes():
+    assert vcard.other_changes(card("NOTE:Call Bob"), card("NOTE:call bob")) == ["NOTE"]
+    assert vcard.other_changes(card(), card().replace("VERSION:3.0", "VERSION:4.0")) == ["VERSION"]
+
+
+def test_only_the_photo_and_its_description_are_dropped():
+    lines = [f"X-{name}:1" for name in ("ABSHOWAS", "ABADR", "ACTIVITY-ALERT", "SOCIALPROFILE", "ADDRESSING-GRAMMAR")]
+    assert all(line in vcard.set_photo(card(*lines, "REV:1", "PRODID:p"), JPEG) for line in [*lines, "REV:1", "PRODID:p"])
+
+
 def test_server_rewrites_are_not_changes():
     before = card("TEL;type=CELL;type=VOICE;type=pref:1", "REV:2026-01-01T00:00:00Z", "X-ABShowAs:COMPANY")
     after = card("X-ABSHOWAS:COMPANY", "TEL;TYPE=CELL,VOICE,pref:1", "REV:2026-02-02T00:00:00Z", eol="\n")

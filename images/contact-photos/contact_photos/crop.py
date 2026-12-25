@@ -10,7 +10,9 @@ register_heif_opener()
 SIZE = 720
 MAX_BYTES = 200_000
 MIN_SIDE = 360          # a smaller cut-out would be visibly enlarged
-SAME_BITS = 24          # of 256
+# Mean difference, of 255, between two pictures shrunk to 16 x 16 greys. Recompressed or resized copies stay below 1, with other
+# colours below 3; different photos start around 40.
+SAME = 4
 
 
 @dataclass(frozen=True)
@@ -62,14 +64,12 @@ def contact_jpeg(data, box):
 
 
 def fingerprint(data):
-    """256 bits that survive resizing and recompression, or None for something that is not a picture."""
+    """256 bytes that say what a picture looks like, or None for something that is not a picture."""
     try:
-        image = ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("L").resize((17, 16), Image.Resampling.LANCZOS)
+        return ImageOps.exif_transpose(Image.open(io.BytesIO(data))).convert("L").resize((16, 16), Image.Resampling.LANCZOS).tobytes()
     except Exception:                           # whatever a phone stored: unreadable means unknown
         return None
-    p = image.tobytes()
-    return sum((p[y * 17 + x] > p[y * 17 + x + 1]) << (y * 16 + x) for y in range(16) for x in range(16))
 
 
 def same_picture(a, b):
-    return a is not None and b is not None and (a ^ b).bit_count() <= SAME_BITS
+    return a is not None and b is not None and sum(abs(x - y) for x, y in zip(a, b, strict=True)) / len(a) <= SAME
