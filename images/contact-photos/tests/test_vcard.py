@@ -86,7 +86,7 @@ def test_other_changes_names_the_property_only():
     assert vcard.other_changes(before, card("TEL;TYPE=CELL:5551234", "EMAIL:a@example.test", "NOTE:n")) == ["NOTE"]
 
 
-@pytest.mark.parametrize("line", ["TEL;TYPE=HOME:1", "item2.TEL;TYPE=CELL:1", "TEL;TYPE=CELL,pref:1"])
+@pytest.mark.parametrize("line", ["item1.TEL;TYPE=HOME:1", "item2.TEL;TYPE=CELL:1", "item1.TEL;TYPE=CELL,pref:1", "item1.TEL:1"])
 def test_labels_and_groups_count_as_changes(line):
     assert vcard.other_changes(card("item1.TEL;TYPE=CELL:1"), card(line)) == ["TEL"]
 

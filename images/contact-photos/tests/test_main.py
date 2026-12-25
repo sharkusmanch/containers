@@ -1,5 +1,4 @@
 import datetime as dt
-import fcntl
 import io
 import json
 
@@ -341,11 +340,16 @@ def test_a_crash_then_a_photo_set_by_hand_rejects_ours(world, monkeypatch):
 
 
 def test_only_one_run_at_a_time(world):
-    with open(world.args["data"] / "lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        with pytest.raises(SystemExit):
-            world.run()
-    assert world.writes == [] and world.run() == 0
+    people, seen = world.people, []
+
+    def second_run_meanwhile(ids):
+        if not seen:
+            seen.append(1)
+            with pytest.raises(SystemExit):
+                world.run(write=False)
+        return people(ids)
+    world.people = second_run_meanwhile
+    assert world.run() == 0 and seen
 
 
 def test_a_link_to_another_contact_starts_over_without_rejecting(world):
