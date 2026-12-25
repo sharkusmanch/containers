@@ -21,6 +21,7 @@ Instead of blindly trusting Docker Hub images, this repo builds images directly 
 | [claude-unlimited](./images/claude-unlimited/) | Claude API-key inference pool with a separate authenticated TLS gateway | [DevDock-AI/claude-unlimited](https://github.com/DevDock-AI/claude-unlimited) |
 | [chdman](./images/chdman/) | MAME chdman + unzip for converting disc images to CHD | [mamedev/mame](https://github.com/mamedev/mame) |
 | [chdman-alpine](./images/chdman-alpine/) | MAME chdman built against musl, for Alpine images (daedalus) to copy in | [mamedev/mame](https://github.com/mamedev/mame) |
+| [contact-photos](./images/contact-photos/) | Keeps CardDAV contact photos good and current, picked from Immich | Original |
 | [daedalus](./images/daedalus/) | Minimal self-owned SSH dev box (sshd + baked kubectl/helm/Claude/Codex/Muse toolchain) | [OpenSSH](https://www.openssh.com/) |
 | [db-backup](./images/db-backup/) | Database dump toolbox (PostgreSQL/MariaDB/MongoDB clients + curl/jq) for backup CronJobs | Original |
 | [dq8-alchemy-planner](./images/dq8-alchemy-planner/) | Dragon Quest VIII alchemy planner, static site on unprivileged nginx, plus a watcher that publishes the newest PS2 save | [sharkusmanch/dq8-alchemy-planner](https://github.com/sharkusmanch/dq8-alchemy-planner) |

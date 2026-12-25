@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Pre-build test gate (invoked by .github/workflows/build.yml from this directory). The tests run in the image's own
+# runtime stage: one of them starts the real face model, which needs the exact libraries the image ships.
+set -euo pipefail
+docker build --platform linux/amd64 --target test .
