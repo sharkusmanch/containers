@@ -20,7 +20,7 @@ Made to run as a weekly job. Everything stays on your own servers: the face mode
 
 - Everyone named in the Immich account of the linked people gets a cover. It is the photo this job put on the contact. For people
   without a contact, or with a contact photo set by hand, it is picked by the same rules.
-- When no recent photo is good enough, the cover comes from all their photos. A good recent one takes over later. Contacts never get
+- When no recent photo is good enough, the cover comes from all their photos, with a quality from 0.65. A good recent one takes over later. Contacts never get
   photos past the age limit.
 - Each cover is sent once. One picked by hand in Immich stays until these rules lead to another photo.
 
@@ -37,7 +37,7 @@ Made to run as a weekly job. Everything stays on your own servers: the face mode
 ## Usage
 
 ```bash
-docker run --rm --env-file settings.env -v contact-photos:/data ghcr.io/sharkusmanch/containers/contact-photos:1.2.0 preview
+docker run --rm --env-file settings.env -v contact-photos:/data ghcr.io/sharkusmanch/containers/contact-photos:1.2.1 preview
 ```
 
 | Command | What it does |
