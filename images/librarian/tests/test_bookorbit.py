@@ -808,8 +808,10 @@ def _lock_transport(get_locks, sent, after_locks=None):
 
 
 def test_lock_fields_are_bookorbits_lock_list_but_rating():
-    from app.bookorbit import AUDIO_FIELDS, LOCK_FIELDS
-    assert len(LOCK_FIELDS) == len(set(LOCK_FIELDS)) == 44 and "rating" not in LOCK_FIELDS   # the UI's stars
+    from app.bookorbit import AUDIO_FIELDS, LOCK_FIELDS, NOT_LOCKED
+    assert len(LOCK_FIELDS) == len(set(LOCK_FIELDS)) == 45 and "rating" not in LOCK_FIELDS   # the UI's stars
+    assert len(set(LOCK_FIELDS) | {"rating"} | set(NOT_LOCKED)) == 49                        # 3.13.0's whole list
+    assert "audioCover" in AUDIO_FIELDS          # locked before BookOrbit fills it, the slot stays empty
     for f in ("description", "genres", "tags", "pageCount", "publisher", "isbn13", "cover",
               "googleBooksId", "goodreadsId", "hardcoverId", "hardcoverEditionId", "openLibraryId", "itunesId",
               "title", "authors", "seriesName", "seriesIndex", "narrators", "durationSeconds"):

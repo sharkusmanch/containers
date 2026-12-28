@@ -266,8 +266,8 @@ _WRITER_LIBRARY_IDS = frozenset({7, 8})
 SCAN_HISTORY_PAGE = 20
 
 
-# BookOrbit 3.0.0 `BOOK_METADATA_LOCK_FIELDS` (@bookorbit/types src/metadata-lock.ts),
-# verbatim, minus `rating`. When a NEW file becomes a book's primary (a
+# BookOrbit 3.13.0 `BOOK_METADATA_LOCK_FIELDS` (@bookorbit/types src/metadata-lock.ts),
+# minus `rating` and minus NOT_LOCKED below. When a NEW file becomes a book's primary (a
 # read-along, or an EPUB attached to an audio-only book), BookOrbit's scan
 # re-extracts that file's embedded metadata into EVERY unlocked field and nulls
 # what the file lacks: provider ids, page count, genres, tags, description, the
@@ -282,11 +282,16 @@ LOCK_FIELDS = (
     "hardcoverEditionId", "openLibraryId", "itunesId", "audibleId", "librofmId", "koboId", "comicvineId",
     "ranobedbId", "lubimyczytacId", "aladinId", "comicIssueNumber", "comicVolumeName", "comicStoryArcs",
     "comicPencillers", "comicInkers", "comicColorists", "comicLetterers", "comicCoverArtists",
-    "comicCharacters", "comicTeams", "comicLocations", "cover",
+    "comicCharacters", "comicTeams", "comicLocations", "cover", "audioCover",
 )
 # What an audio file itself fills in: left unlocked while a book has no audio
-# yet, so a later m4b attach can still set them.
-AUDIO_FIELDS = ("narrators", "durationSeconds", "abridged", "audibleId", "librofmId")
+# yet, so a later m4b attach can still set them. BookOrbit fills an `audioCover`
+# slot only while it is open; the scan that registers the m4b does it.
+AUDIO_FIELDS = ("narrators", "durationSeconds", "abridged", "audibleId", "librofmId", "audioCover")
+# Lockable, and open on purpose. A file change never writes the first two.
+# `chapters` are read from the audio file itself: locked, they would go stale
+# when it is replaced.
+NOT_LOCKED = ("editionName", "originalPublishedYear", "chapters")
 
 
 class BookorbitWriter:
