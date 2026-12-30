@@ -6,8 +6,9 @@ master the records hold in that slot (one query per slot). A pass runs at start-
 `INTERVAL` seconds, and `DEBOUNCE` seconds after a nudge (a push that accepted an image op),
 never sooner than `SPACING` seconds after the previous pass ended.
 It renders one pair at a time through the request path, so it holds at most one of the two
-decode slots and its memos are exactly the ones a request would write. A pair that already has
-a memo file is skipped without reading it. It never answers a request.
+decode slots and its memos are exactly the ones a request would write. After each pair it
+actually rendered it rests as long as that took, so it uses at most half of the pod's one CPU.
+A pair that already has a memo file is skipped without reading it. It never answers a request.
 
 It also cleans the rendition cache (`BlobStore.clean_cache`) at start-up, before its first
 pass, and then after a pass at most once every `CLEAN_INTERVAL` seconds, keeping the entries
@@ -32,6 +33,9 @@ INTERVAL = 600.0
 DEBOUNCE = 5.0
 SPACING = 60.0  # from the end of one pass to the start of the next, nudged or not
 CLEAN_INTERVAL = 3600.0
+# Outcomes that took a full decode, after which the warm-up rests as long as the pair took. A
+# fits or not-renderable check reads only the header; a memo or a missing file costs nothing.
+_RESTS_AFTER = frozenset({"rendition", "master_failed"})
 # A pass's counts: by the outcome `BlobStore.ensure` returns.
 _COUNTED = {None: "memoised", "rendition": "rendered", "master_fits": "fits",
             "master_not_renderable": "not_renderable", "master_failed": "failed"}
@@ -141,6 +145,7 @@ class Warmup(threading.Thread):
         for sha, spec in pairs:
             if self._stopping.is_set():
                 break
+            began_pair = time.monotonic()
             try:
                 outcome = self._blobs.ensure(sha, spec)
             except MasterMissing:
@@ -160,6 +165,8 @@ class Warmup(threading.Thread):
                                 e if isinstance(e, Unavailable) else repr(e))
                 continue
             counts[_COUNTED[outcome]] += 1
+            if outcome in _RESTS_AFTER and self._stopping.wait(time.monotonic() - began_pair):
+                break
         cleaned = None
         if not self._stopping.is_set() and (
                 self._last_clean is None

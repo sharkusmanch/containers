@@ -514,3 +514,57 @@ def test_cleanup_runs_at_start_up_then_at_most_once_an_interval(store, blobs):
     finally:
         warmup.stop()
     assert all(b - a >= 0.25 for a, b in zip(cleans, cleans[1:]))
+
+
+# ---- Fix round 1, F6: at most half the CPU -------------------------------------------------------
+
+def fake_render(monkeypatch, seconds, result):
+    """`_render` that takes `seconds` and returns `result`; the times it was called."""
+    calls = []
+
+    def render(*args):
+        calls.append(time.monotonic())
+        time.sleep(seconds)
+        return result
+
+    monkeypatch.setattr(blobs_mod, "_render", render)
+    return calls
+
+
+def test_after_each_render_the_warmup_rests_as_long(store, blobs, monkeypatch):
+    for n in range(4):
+        add(store, blobs, image((64, 64), n), n)
+    calls = fake_render(monkeypatch, 0.1, b"a rendition")
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES)
+    began = time.monotonic()
+    assert warmup.run_pass()["rendered"] == 4
+    assert time.monotonic() - began >= 0.75
+    assert all(b - a >= 0.2 for a, b in zip(calls, calls[1:]))
+    began = time.monotonic()
+    assert warmup.run_pass()["memoised"] == 4  # answered from memos: no rest
+    assert time.monotonic() - began < 0.2
+
+
+def test_fits_checks_and_missing_masters_do_not_rest(store, blobs, monkeypatch):
+    for n in range(4):
+        add(store, blobs, image((64, 64), n), n)
+    blobs.path(add(store, blobs, image((64, 64), 9), 9)).unlink()
+    fake_render(monkeypatch, 0.1, blobs_mod.FITS)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES)
+    began = time.monotonic()
+    counts = warmup.run_pass()
+    assert (counts["fits"], counts["missing"]) == (4, 1)
+    assert time.monotonic() - began < 0.7
+
+
+def test_stop_interrupts_the_rest(store, blobs, monkeypatch):
+    for n in range(3):
+        add(store, blobs, image((64, 64), n), n)
+    calls = fake_render(monkeypatch, 0.6, b"a rendition")
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=3600)
+    warmup.start()
+    wait_for(lambda: calls)
+    time.sleep(0.8)  # the render is done; the warm-up rests
+    begun = time.monotonic()
+    warmup.stop()
+    assert time.monotonic() - begun < 0.3 and len(calls) == 1
