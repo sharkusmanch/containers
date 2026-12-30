@@ -336,7 +336,9 @@ class BlobStore:
                 return None
             made = self._make(sha, key, target)
         if not made.memoised:
-            raise Unavailable("rendered, but the rendition cache could not be written")
+            raise Unavailable("rendered, but the rendition cache could not be written"
+                              if made.outcome == "rendition"
+                              else f"{made.outcome}, but its memo could not be written")
         return made.outcome
 
     def clean_cache(self, keep: set[str], now: float | None = None) -> dict[str, int]:
@@ -476,13 +478,13 @@ class BlobStore:
             if made.outcome == "rendition":
                 _write_atomic(self._rendition_path(sha, key), result)
             self._write_memo(sha, key, memo)
-        except OSError as e:
-            if made.outcome != "rendition":
-                raise Unavailable(f"could not write the memo: {e}") from e
-            # The bytes are right; only the next request pays for them again.
-            log.warning("could not cache a rendition of %s", sha, exc_info=True)
-            return _Decision(made.outcome, made.data, made.etag, memoised=False)
+        except OSError:
+            # The answer is right; only the next request pays for it again.
+            log.warning("could not write the rendition cache entry of %s", sha, exc_info=True)
+            made = _Decision(made.outcome, made.data, made.etag, memoised=False)
         if failure is not None:
-            log.warning("could not render %s; serving the master until its memo is removed", sha,
+            log.warning("could not render %s; serving the master %s", sha,
+                        "until its memo is removed" if made.memoised
+                        else "(no memo written: the next request tries again)",
                         exc_info=failure)
         return made

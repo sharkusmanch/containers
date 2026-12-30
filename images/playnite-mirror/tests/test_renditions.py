@@ -469,11 +469,36 @@ def test_cache_write_failure_after_a_render_serves_the_rendition(client, tmp_pat
     assert not memo_path(tmp_path, digest).exists()
 
 
-def test_memo_write_failure_for_a_master_answer_is_503(client, tmp_path, monkeypatch):
-    digest = upload(client, image((800, 600)))
+@pytest.mark.parametrize("size,fmt", [((800, 600), "JPEG"), ((3840, 2160), "GIF")])
+def test_memo_write_failure_for_a_master_answer_serves_the_master(client, tmp_path, monkeypatch,
+                                                                  size, fmt):
+    data = image(size, fmt)
+    digest = upload(client, data)
     cache_unwritable(monkeypatch, tmp_path)
-    assert_unavailable(client.get(url(digest), headers=ALLY))
-    assert_unavailable(client.head(url(digest), headers=ALLY))
+    r = client.get(url(digest), headers=ALLY)
+    assert r.status_code == 200 and r.content == data and r.headers["etag"] == f'"{digest}"'
+    head = client.head(url(digest), headers=ALLY)
+    assert head.status_code == 200 and head.headers["etag"] == f'"{digest}"'
+    assert int(head.headers["content-length"]) == len(data)
+    assert not memo_path(tmp_path, digest).exists()
+
+
+def test_failed_render_without_a_memo_warns_every_time(client, tmp_path, monkeypatch, caplog):
+    """With nothing remembered, each request renders and fails again: never silently."""
+    data = image((3840, 2160))
+    digest = upload(client, data)
+
+    def broken(*args):
+        raise ValueError("cannot resize")
+
+    monkeypatch.setattr(blobs_mod, "_render", broken)
+    cache_unwritable(monkeypatch, tmp_path)
+    for _ in range(2):
+        r = client.get(url(digest), headers=ALLY)
+        assert r.status_code == 200 and r.content == data
+    warnings = [r for r in caplog.records if "could not render" in r.getMessage()]
+    assert len(warnings) == 2 and all(digest in w.getMessage() for w in warnings)
+    assert not memo_path(tmp_path, digest).exists()
 
 
 # ---- Fix round 1, F1: the master answers from its row, and is verified when sent ---------------

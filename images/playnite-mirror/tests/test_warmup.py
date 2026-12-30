@@ -184,6 +184,20 @@ def test_rendition_that_cannot_be_cached_is_a_transient_error(store, blobs, tmp_
     assert not memo_path(tmp_path, digest).exists()
 
 
+def test_master_answer_whose_memo_cannot_be_written_is_a_transient_error(
+        store, blobs, tmp_path, monkeypatch, caplog):
+    digest = add(store, blobs, image((800, 600)), 1)
+
+    def full(path, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(blobs_mod, "_write_atomic", full)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES)
+    assert warmup.run_pass()["transient"] == 1
+    assert "master_fits, but its memo could not be written" in caplog.text
+    assert not memo_path(tmp_path, digest).exists()
+
+
 def test_start_up_pass_then_periodic_passes(store, blobs, tmp_path):
     digest = add(store, blobs, image((3840, 2160)), 1)
     warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05)
