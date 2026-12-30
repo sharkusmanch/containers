@@ -1,7 +1,9 @@
 """Prometheus text for `/metrics`, read from the database at scrape time so that it survives
 restarts. The route has no token: only counts, times and host ids go out, never a game key, a
-value or a report's text."""
+value or a report's text. The rendition series are the exception: they count this process's
+requests and its warm-up thread, so they start again at 0 with the process."""
 import json
+import threading
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,12 +15,37 @@ from .records import Store
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 FLAPPING_WINDOW = timedelta(hours=24)
 _MAX_COUNT = 2**63
+# How a request for a slot with a rendition spec was answered (blobs.Served.outcome, or 503).
+RENDITION_OUTCOMES = ("rendition", "master_fits", "master_not_renderable", "master_failed",
+                      "unavailable")
+_METHODS = ("GET", "HEAD")
+# Warm-up gauges of its latest pass: suffix and `Warmup.last_pass` key.
+_WARMUP = (("needed", "Renditions the profiles need."),
+           ("rendered", "Renditions it rendered."),
+           ("failed", "Masters it could not render (served as they are from then on)."),
+           ("pending", "Needed renditions still without a memo at its end."))
 # Metric suffix and report key of the host's own counts.
 _COUNTS = (
     ("host_outbox", "outbox", "Ops waiting in the host's outbox, from its latest report."),
     ("host_conflicts", "conflicts", "Conflicts in the host's latest report."),
     ("host_held", "held", "Held differences in the host's latest report."),
 )
+
+
+class RenditionCounts:
+    """Requests for a slot with a rendition spec, by method and outcome."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._counts = {(m, o): 0 for m in _METHODS for o in RENDITION_OUTCOMES}
+
+    def add(self, method: str, outcome: str) -> None:
+        with self._lock:
+            self._counts[(method, outcome)] += 1
+
+    def items(self) -> list[tuple[tuple[str, str], int]]:
+        with self._lock:
+            return list(self._counts.items())
 
 
 def _label(value: str) -> str:
@@ -64,8 +91,10 @@ def _stalled(report: dict) -> int | None:
 
 
 def render(store: Store, db_path: Path, writers: Iterable[str],
-           now: datetime | None = None) -> str:
-    """`writers`: the hosts that have a token able to push, listed before they first do."""
+           now: datetime | None = None, renditions: RenditionCounts | None = None,
+           warmup=None) -> str:
+    """`writers`: the hosts that have a token able to push, listed before they first do.
+    `warmup`: the running `warmup.Warmup`, None before it starts."""
     now = now or datetime.now(UTC)
     data = store.metrics(format_timestamp(now - FLAPPING_WINDOW))
     hosts = data["hosts"]
@@ -102,4 +131,22 @@ def render(store: Store, db_path: Path, writers: Iterable[str],
     _family(lines, "snapshot_timestamp_seconds", "gauge",
             "Time of the newest snapshot, 0 if there is none.",
             [({}, taken.timestamp() if taken else 0)])
+    if renditions is not None:
+        _family(lines, "renditions_served_total", "counter",
+                "Requests for a slot with a rendition spec, by how they were answered.",
+                (({"method": m, "outcome": o}, n) for (m, o), n in renditions.items()))
+    last_pass = warmup.last_pass if warmup is not None else None
+    # 0 rather than no series, as for snapshots: an age alert also fires when no pass ends.
+    _family(lines, "rendition_warmup_last_pass_timestamp_seconds", "gauge",
+            "End of the rendition warm-up's latest pass, 0 if none has ended.",
+            [({}, last_pass["time"] if last_pass else 0)])
+    if last_pass:
+        for name, text in _WARMUP:
+            _family(lines, f"rendition_warmup_last_pass_{name}", "gauge",
+                    f"Rendition warm-up, latest pass: {text}", [({}, last_pass[name])])
+    deleted = dict(warmup.deleted) if warmup is not None else {"stale": 0, "partial": 0}
+    _family(lines, "rendition_cache_deleted_total", "counter",
+            "Rendition cache files deleted: stale (a spec or renderer version no longer "
+            "configured) or partial (a write cut short).",
+            (({"kind": kind}, n) for kind, n in sorted(deleted.items())))
     return "\n".join(lines) + "\n"

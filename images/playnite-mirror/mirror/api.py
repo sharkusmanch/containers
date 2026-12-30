@@ -138,6 +138,7 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
         return app.state.store
 
     blobs = BlobStore(config.blob_dir, config.cache_dir)
+    renditions = metrics.RenditionCounts()
 
     def blob_row(sha256: str) -> dict | None:
         """The blob's row if it is stored. Both halves: a push needs the row, a download needs the
@@ -159,7 +160,8 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
     # No token: the gateway does not route it, and the output holds no keys or values.
     @app.get("/metrics")
     def prometheus():
-        return Response(metrics.render(db(), config.db_path, writers),
+        return Response(metrics.render(db(), config.db_path, writers, renditions=renditions,
+                                       warmup=app.state.warmup),
                         media_type=metrics.CONTENT_TYPE)
 
     # Parsing a body of several MiB and writing it both block, so each runs off the event loop.
@@ -221,8 +223,11 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
             served = blobs.head(sha256, row["content_type"], row["size"],
                                 config.profiles.get(info.host, {}), slot)
         except Unavailable as e:
+            renditions.add("HEAD", "unavailable")
             log.warning("HEAD %s slot %s: 503, %s", sha256, slot, e)
             return Response(status_code=503, headers={"Retry-After": str(RETRY_AFTER_SECONDS)})
+        if served.outcome is not None:
+            renditions.add("HEAD", served.outcome)
         return Response(media_type=served.content_type,
                         headers={"ETag": served.etag, "Content-Length": str(served.size)})
 
@@ -248,9 +253,12 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
             served = blobs.get(sha256, row["content_type"], config.profiles.get(info.host, {}),
                                slot)
         except Unavailable as e:
+            renditions.add("GET", "unavailable")
             log.warning("GET %s slot %s: 503, %s", sha256, slot, e)
             raise HTTPException(503, "image not available now; retry later", headers={
                 "Retry-After": str(RETRY_AFTER_SECONDS)}) from None
+        if served.outcome is not None:
+            renditions.add("GET", served.outcome)
         return Response(served.data, media_type=served.content_type,
                         headers={"ETag": served.etag})
 
