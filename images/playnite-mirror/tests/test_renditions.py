@@ -555,3 +555,29 @@ def test_get_of_an_unreadable_master_is_503(client, tmp_path, forbidden):
     for path in (f"/v1/blobs/{digest}", url(digest, "cover")):
         assert_unavailable(client.get(path, headers=ALLY))
     assert unavailable_count(client) == 0
+
+
+# ---- Fix round 1, F7: a cached rendition is checked when it is sent -----------------------------
+
+def test_rendition_corrupted_in_place_is_rendered_again(client, tmp_path, decodes, caplog):
+    digest = upload(client, image((3840, 2160)))
+    first = client.get(url(digest), headers=ALLY)
+    path = rendition_path(tmp_path, digest)
+    good = path.read_bytes()
+    path.write_bytes(bytes(len(good)))  # same size, all zeros: a bad replica's read
+    # HEAD keeps trusting the memo.
+    decodes.clear()
+    head = client.head(url(digest), headers=ALLY)
+    assert head.headers["etag"] == first.headers["etag"] and decodes == []
+    again = client.get(url(digest), headers=ALLY)
+    assert again.status_code == 200 and again.content == first.content
+    assert again.headers["etag"] == f'"{sha(again.content)}"'
+    assert decodes.count("render") == 1
+    assert path.read_bytes() == good
+    assert memo(tmp_path, digest)["etag"] == sha(good)
+    assert scrape(client)["playnite_mirror_rendition_cache_corrupt_total"] == 1
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and digest in r.getMessage()
+                and "corrupt" in r.getMessage()]
+    assert len(warnings) == 1
+    decodes.clear()
+    assert client.get(url(digest), headers=ALLY).content == first.content and decodes == []

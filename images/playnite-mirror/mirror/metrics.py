@@ -133,9 +133,13 @@ def render(store: Store, db_path: Path, writers: Iterable[str],
             "Time of the newest snapshot, 0 if there is none.",
             [({}, taken.timestamp() if taken else 0)])
     if blobs is not None:
+        corrupt = blobs.corrupt_counts()
         _family(lines, "blob_corrupt_total", "counter",
                 "Master reads whose bytes did not match the sha (answered 503).",
-                [({}, blobs.corrupt_counts()["blob"])])
+                [({}, corrupt["blob"])])
+        _family(lines, "rendition_cache_corrupt_total", "counter",
+                "Cached renditions whose bytes did not match their memo (deleted, rendered again).",
+                [({}, corrupt["rendition_cache"])])
     if renditions is not None:
         _family(lines, "renditions_served_total", "counter",
                 "Requests for a slot with a rendition spec, by how they were answered.",

@@ -275,7 +275,8 @@ class BlobStore:
         self.cache_dir = Path(cache_dir)
         self._render_locks = _KeyLocks()
         self._counts_lock = threading.Lock()
-        self._corrupt = {"blob": 0}  # reads whose bytes did not match the sha, for /metrics
+        # Reads whose bytes did not match their sha (a master) or memo (a rendition), /metrics.
+        self._corrupt = {"blob": 0, "rendition_cache": 0}
 
     def corrupt_counts(self) -> dict[str, int]:
         with self._counts_lock:
@@ -406,9 +407,11 @@ class BlobStore:
             return None
         return memo if _valid_memo(memo) else None
 
-    def _from_memo(self, sha: str, key: str, with_body: bool):
+    def _from_memo(self, sha: str, key: str, with_body: bool, repair: bool = False):
         """(outcome, body or None, etag, size or None for the master's) as the memo says, or None
-        when there is no usable memo. Reads only the file that is served, none without a body."""
+        when there is no usable memo. Reads only the file that is served, none without a body.
+        A rendition read for a body must hash to the memo's ETag; when it does not and `repair`
+        is set (the caller holds the pair's lock), the memo and the file are deleted."""
         memo = self._read_memo(sha, key)
         if memo is None:
             return None
@@ -428,6 +431,17 @@ class BlobStore:
             raise Unavailable("no memory to read the rendition") from e
         if size != memo["size"]:
             return None
+        if with_body and hashlib.sha256(data).hexdigest() != memo["etag"]:
+            if repair:
+                self._count_corrupt("rendition_cache")
+                log.warning("rendition %s of %s is corrupt in the cache; rendering it again",
+                            key, sha)
+                for path in (self._memo_path(sha, key), self._rendition_path(sha, key)):
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        log.warning("could not delete %s", path, exc_info=True)
+            return None
         return "rendition", data, memo["etag"], size
 
     def _answer(self, sha: str, spec: dict, target: tuple[int, int, str], with_body: bool):
@@ -437,7 +451,7 @@ class BlobStore:
         if found is None:
             with self._render_locks.hold((sha, key)):
                 # A request that held the lock before this one may have just written the memo.
-                found = self._from_memo(sha, key, with_body)
+                found = self._from_memo(sha, key, with_body, repair=True)
                 if found is None:
                     made = self._make(sha, key, target)
                     found = made.outcome, made.data, made.etag, len(made.data)

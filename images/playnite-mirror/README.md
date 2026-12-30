@@ -76,6 +76,7 @@ through the gateway. It carries counts, times and host ids, never game keys or v
 | `rendition_warmup_last_pass_timestamp_seconds` | end of the warm-up's latest pass, 0 before the first |
 | `rendition_warmup_last_pass_needed`, `_rendered`, `_failed`, `_pending`, `_missing` | that pass's counts; `pending` is needed renditions still without a memo at its end, `missing` those whose master file is gone (not pending); absent before the first pass |
 | `blob_corrupt_total` | master reads whose bytes did not hash to the blob's sha (answered 503, never sent) |
+| `rendition_cache_corrupt_total` | cached renditions a GET found not to hash to their memo's ETag (deleted and rendered again) |
 | `rendition_cache_deleted_total{kind}` | cache files the cleanup deleted: `stale` (a spec or renderer version no longer configured) or `partial` (a write cut short) |
 
 A report without one of these fields has no series for it. The rendition series count this
