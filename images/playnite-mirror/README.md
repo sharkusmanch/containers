@@ -9,7 +9,7 @@ profile. It is reached at `https://playnite-mirror.<domain>`.
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.1.2
+- **Version**: v0.1.3
 
 ## Configuration
 
@@ -38,6 +38,26 @@ A profile maps a slot (`cover`, `background`, `icon`) to `{"fit": "WxH", "mode":
 shape and crops the rest. Neither upscales. A slot without a spec, and any GIF, BMP, ICO or
 animation, is served as the master.
 
+Renditions live in `MIRROR_CACHE` at `<sha>/<spec hash>`, each with a memo `<spec hash>.json`
+saying what that pair serves: the rendition (its ETag and size), or the master because it already
+fits, cannot be rendered, or failed to render (logged; tried again only once the memo is gone).
+HEAD for the master (no slot, or a slot without a spec) answers from the blob's database row,
+which also gives every answer's content type. With a memo, `HEAD ?slot=` reads only the memo and
+the rendition's size. GET reads the memo, if any, and the one file it sends, and checks it: a
+master must hash to its sha and a rendition to its memo's ETag. A master that does not, or
+cannot be read, answers 503 with `Retry-After: 60` and is never sent; a corrupt rendition is
+deleted and made again. Running out of memory while rendering also answers 503. A cache write
+that fails is logged, and the answer is still served without a memo.
+
+A warm-up thread makes the memos ahead of the hosts: at start-up, every 10 minutes and 5 s after
+a push that accepted an image op, but never less than 60 s after its previous pass ended. It
+renders, one at a time, every master the records hold in a slot that some profile renders,
+skipping pairs that have a memo file, rests after each full decode as long as it took, even
+when the cache could not be written (at most half a CPU), and logs one line per pass. At start-up, and then after a pass at most once an hour, it
+deletes cache entries of specs (or renderer versions) no longer configured, partial `.tmp-*`
+files older than an hour and empty directories. The cache can be deleted at any time; it is
+rebuilt.
+
 Authentication is `Authorization: Bearer <token>`: 401 for a missing or unknown token, 403 when the
 token lacks the scope a route requires. Routes use `mirror.auth.require(scope)`, which reads the
 `Config` from `app.state.config`.
@@ -58,8 +78,15 @@ through the gateway. It carries counts, times and host ids, never game keys or v
 | `brake_trips_total` | pushes refused by the brake; emitted for every host with a `publish` or `state` token and any host that has contacted the mirror, 0 until its first trip |
 | `flapping_fields` | fields changed 6 or more times in a row, each by another host than the last, in 24 h |
 | `snapshot_timestamp_seconds` | newest snapshot, 0 if there is none |
+| `renditions_served_total{method,outcome}` | `GET` and `HEAD` requests for a slot with a rendition spec, by outcome: `rendition`, `master_fits`, `master_not_renderable`, `master_failed`, `unavailable` (503) |
+| `rendition_warmup_last_pass_timestamp_seconds` | end of the warm-up's latest pass, 0 before the first |
+| `rendition_warmup_last_pass_needed`, `_rendered`, `_failed`, `_pending`, `_missing` | that pass's counts; `pending` is needed renditions still without a memo file at its end (only the file's presence is checked, not that it is valid), `missing` those whose master file is gone (not pending; only pairs without a memo are checked, so a lost master whose pairs are memoised is not counted: do not rely on it alone to detect lost masters); absent before the first pass |
+| `blob_corrupt_total` | master reads whose bytes did not hash to the blob's sha (answered 503, never sent) |
+| `rendition_cache_corrupt_total` | cached renditions a GET found not to hash to their memo's ETag (deleted and rendered again) |
+| `rendition_cache_deleted_total{kind}` | cache files the cleanup deleted: `stale` (a spec or renderer version no longer configured) or `partial` (a write cut short) |
 
-A report without one of these fields has no series for it.
+A report without one of these fields has no series for it. The rendition series count this
+process's work, so they start again at 0 when it restarts.
 
 ## History, brake and commands
 
@@ -121,7 +148,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: maintenance
-      image: ghcr.io/sharkusmanch/containers/playnite-mirror:v0.1.2@sha256:<digest>
+      image: ghcr.io/sharkusmanch/containers/playnite-mirror:v0.1.3@sha256:<digest>
       command: ["sleep", "86400"]
       securityContext:
         allowPrivilegeEscalation: false

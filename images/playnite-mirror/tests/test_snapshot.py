@@ -162,7 +162,9 @@ def wait_for(condition):
 
 
 def test_app_snapshots_and_prunes_at_start_up_and_stops_cleanly(tmp_path):
+    # The cache too: the app's rendition warm-up cleans it at start-up.
     config = Config.from_env({"MIRROR_DB": str(tmp_path / "mirror.sqlite"),
+                              "MIRROR_CACHE": str(tmp_path / "cache"),
                               "MIRROR_TOKENS": "apollo:publish+state+read=aaa"})
     store = Store(config.db_path)
     push(store, game(op("name", "a")))

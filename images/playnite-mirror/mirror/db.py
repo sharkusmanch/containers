@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS fields (
     bulk        INTEGER NOT NULL,
     PRIMARY KEY (key, field)
 ) WITHOUT ROWID;
+-- The rendition warm-up reads one image field across all records (records.IMAGE_SHAS_SQL).
+-- Not (field, value): values include long descriptions.
+CREATE INDEX IF NOT EXISTS fields_by_field ON fields (field);
 
 -- Per-element category state. name_lc is the case-insensitive key, name the latest spelling.
 CREATE TABLE IF NOT EXISTS categories (

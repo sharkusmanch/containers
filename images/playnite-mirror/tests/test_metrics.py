@@ -1,14 +1,18 @@
+import hashlib
+import io
 import json
 import re
+import time
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
 from helpers import KEY, SHA_A, cat, game, k, op
+from PIL import Image
 
 from mirror import __main__ as main_mod
-from mirror import cli, metrics, snapshot
+from mirror import blobs, cli, metrics, snapshot
 from mirror.api import create_app
 from mirror.config import Config
 from mirror.records import Store
@@ -246,3 +250,89 @@ def test_server_keeps_connections_longer_than_the_gateway_pool(tmp_path, monkeyp
     monkeypatch.setenv("MIRROR_TOKENS", TOKENS)
     main_mod.main([])
     assert seen["timeout_keep_alive"] == 310
+
+
+# ---- renditions --------------------------------------------------------------------------------
+
+PROFILES = json.dumps({"ally-x20": {"background": {"fit": "1920x1080", "mode": "contain"}}})
+OUTCOMES = ("rendition", "master_fits", "master_not_renderable", "master_failed", "unavailable")
+
+
+def served(method, outcome):
+    return f'playnite_mirror_renditions_served_total{{method="{method}",outcome="{outcome}"}}'
+
+
+def upload(client, size, fmt="JPEG", n=0):
+    buf = io.BytesIO()
+    Image.new("RGB", size, (40 * n % 256, 0, 200)).save(buf, fmt)
+    data = buf.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    assert client.put(f"/v1/blobs/{digest}", content=data, headers=APOLLO).status_code == 200
+    return digest
+
+
+def test_rendition_answers_counted_by_method_and_outcome(tmp_path, monkeypatch):
+    config = make_config(tmp_path, MIRROR_PROFILES=PROFILES)
+    store = Store(config.db_path)
+    client = TestClient(create_app(config, store))
+    before = scrape(client)
+    assert all(before[served(m, o)] == 0 for m in ("GET", "HEAD") for o in OUTCOMES)
+    assert before["playnite_mirror_rendition_warmup_last_pass_timestamp_seconds"] == 0
+    assert before['playnite_mirror_rendition_cache_deleted_total{kind="stale"}'] == 0
+    assert before['playnite_mirror_rendition_cache_deleted_total{kind="partial"}'] == 0
+    assert not any("last_pass_needed" in name for name in before)
+    big, small = upload(client, (3840, 2160)), upload(client, (800, 600))
+    gif = upload(client, (3840, 2160), "GIF")
+    for digest in (big, small, gif):
+        assert client.get(f"/v1/blobs/{digest}?slot=background", headers=ALLY).status_code == 200
+    client.head(f"/v1/blobs/{big}?slot=background", headers=ALLY)
+    client.get(f"/v1/blobs/{big}?slot=cover", headers=ALLY)  # no spec: not a rendition answer
+    client.get(f"/v1/blobs/{big}", headers=ALLY)
+    client.get(f"/v1/blobs/{big}?slot=background", headers=APOLLO)  # no profile
+
+    def broken(*args):
+        raise ValueError("cannot resize")
+
+    monkeypatch.setattr(blobs, "_render", broken)
+    client.get(f"/v1/blobs/{upload(client, (3840, 2160), n=1)}?slot=background", headers=ALLY)
+
+    def no_memory(*args):
+        raise MemoryError
+
+    monkeypatch.setattr(blobs, "_render", no_memory)
+    late = upload(client, (3840, 2160), n=2)
+    assert client.head(f"/v1/blobs/{late}?slot=background", headers=ALLY).status_code == 503
+    after = scrape(client)
+    expected = {("GET", "rendition"): 1, ("HEAD", "rendition"): 1, ("GET", "master_fits"): 1,
+                ("GET", "master_not_renderable"): 1, ("GET", "master_failed"): 1,
+                ("HEAD", "unavailable"): 1}
+    assert {(m, o): after[served(m, o)] for m in ("GET", "HEAD") for o in OUTCOMES} == {
+        (m, o): expected.get((m, o), 0) for m in ("GET", "HEAD") for o in OUTCOMES}
+    store.close()
+
+
+def test_warmup_metrics_after_a_pass(tmp_path):
+    config = make_config(tmp_path, MIRROR_PROFILES=PROFILES)
+    store = Store(config.db_path)
+    app = create_app(config, store)
+    setup = TestClient(app)  # no lifespan: nothing runs in the background yet
+    digests = [upload(setup, (3840, 2160), n=n) for n in range(2)]
+    for n, digest in enumerate(digests):
+        r = push(setup, game(op("background", {"sha256": digest}), key=k(n)))
+        assert r.status_code == 200, r.text
+    stale = tmp_path / "cache" / digests[0] / ("d" * 64)
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old spec")
+    with TestClient(app) as client:
+        end = time.monotonic() + 5
+        while app.state.warmup.last_pass is None:
+            assert time.monotonic() < end, "no warm-up pass"
+            time.sleep(0.01)
+        samples = scrape(client)
+    assert samples["playnite_mirror_rendition_warmup_last_pass_timestamp_seconds"] > 0
+    for name, value in (("needed", 2), ("rendered", 2), ("failed", 0), ("pending", 0),
+                        ("missing", 0)):
+        assert samples[f"playnite_mirror_rendition_warmup_last_pass_{name}"] == value
+    assert samples['playnite_mirror_rendition_cache_deleted_total{kind="stale"}'] == 1
+    assert samples['playnite_mirror_rendition_cache_deleted_total{kind="partial"}'] == 0
+    store.close()

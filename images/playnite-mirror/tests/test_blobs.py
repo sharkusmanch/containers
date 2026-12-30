@@ -279,8 +279,8 @@ def test_blobs_and_cache_files_are_world_readable(client, tmp_path):
     finally:
         os.umask(old)
     files = [p for d in ("blobs", "cache") for p in (tmp_path / d).rglob("*") if p.is_file()]
-    assert len(files) == 2
-    assert [stat.S_IMODE(p.stat().st_mode) for p in files] == [0o644, 0o644]
+    assert len(files) == 3  # the master, its rendition and the rendition's memo
+    assert [stat.S_IMODE(p.stat().st_mode) for p in files] == [0o644, 0o644, 0o644]
 
 
 def test_render_version_in_cache_key(client, tmp_path, monkeypatch):
@@ -290,7 +290,8 @@ def test_render_version_in_cache_key(client, tmp_path, monkeypatch):
     client.get(url, headers=ALLY)
     monkeypatch.setattr(blobs_mod, "RENDER_VERSION", blobs_mod.RENDER_VERSION + 1)
     client.get(url, headers=ALLY)
-    assert len(list((tmp_path / "cache" / sha(data)).iterdir())) == 2
+    # A rendition and its memo per version.
+    assert len(list((tmp_path / "cache" / sha(data)).iterdir())) == 4
 
 
 def test_render_failure_serves_master(client, tmp_path, monkeypatch, caplog):
@@ -305,7 +306,8 @@ def test_render_failure_serves_master(client, tmp_path, monkeypatch, caplog):
     assert r.status_code == 200 and r.content == data
     assert r.headers["etag"] == f'"{sha(data)}"'
     assert "could not render" in caplog.text and "bbb" not in caplog.text
-    assert not (tmp_path / "cache" / sha(data)).exists()
+    # Remembered as a failure (a master memo), never as a rendition.
+    assert [p.suffix for p in (tmp_path / "cache" / sha(data)).iterdir()] == [".json"]
 
 
 def test_decodes_are_bounded_to_two(monkeypatch):
@@ -356,7 +358,8 @@ def test_contain_never_crops(tmp_path, size, expected):
     data = buf.getvalue()
     store.put(sha(data), data)
     profile = {"background": {"fit": "1920x1080", "mode": "contain"}}
-    out, _, etag = store.get(sha(data), profile, "background")
+    served = store.get(sha(data), "image/png", profile, "background")
+    out, etag = served.data, served.etag
     assert etag == f'"{sha(out)}"'
     if expected is None:
         assert out == data
