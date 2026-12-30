@@ -12,6 +12,9 @@ as it is). The rendition is written before its memo, so a memo never names a fil
 complete. A memo is only removed by the cache cleanup (a spec or `RENDER_VERSION` that is no
 longer configured), so a `failed` render is not tried again until then.
 
+`BlobStore.clean_cache` deletes the entries of specs (and renderer versions) no longer
+configured and old partial writes; the warm-up (warmup.py) runs it.
+
 A failure that may pass (an OSError reading the master or writing the cache, a MemoryError)
 writes no memo and raises `Unavailable`: the host is told to ask again later rather than given
 a master it would install at full size.
@@ -24,6 +27,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -42,6 +46,7 @@ _FIT = re.compile(r"([1-9]\d{0,4})x([1-9]\d{0,4})")
 _EXIF_ORIENTATION = 0x0112
 RENDER_VERSION = 2  # part of the cache key: bump when a change alters rendered bytes
 _DECODES = threading.BoundedSemaphore(2)  # a full decode can take hundreds of MB
+_PARTIAL_AGE = 3600.0  # a `.tmp-*` file older than this is left over from a crash
 
 log = logging.getLogger(__name__)
 
@@ -114,7 +119,12 @@ def _sniff(data: bytes) -> str:
 
 def _write_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    except FileNotFoundError:
+        # The cache cleanup removed the directory while it was empty: make it again.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
         with os.fdopen(fd, "wb") as f:
             # mkstemp makes 0600 files, which the backup job (another uid) could not read.
@@ -182,6 +192,12 @@ def spec_hash(spec) -> str:
     """A rendition's cache key: its slot spec and the renderer version."""
     canonical = json.dumps([RENDER_VERSION, spec], sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def configured_spec_hashes(profiles: dict) -> set[str]:
+    """The spec hash of every slot spec in the profiles: the cache entries to keep."""
+    return {spec_hash(profile[slot]) for profile in profiles.values() if isinstance(profile, dict)
+            for slot in SLOTS if profile.get(slot) is not None}
 
 
 def rendition_spec(profile, slot: str | None) -> tuple[dict, tuple[int, int, str]] | None:
@@ -310,6 +326,51 @@ class BlobStore:
         if not made.memoised:
             raise Unavailable("rendered, but the rendition cache could not be written")
         return made.outcome
+
+    def clean_cache(self, keep: set[str], now: float | None = None) -> dict[str, int]:
+        """Delete renditions and memos whose spec hash is not in `keep` (`stale`), `.tmp-*`
+        partial writes older than an hour (`partial`), and the sha directories left empty
+        (`dirs`); the counts. Only `cache_dir/<sha>/` directories are looked into, and in them
+        only those names, so nothing of the blob directory is touched even if it lies inside
+        the cache. Renditions of masters no record uses any more are kept."""
+        now = time.time() if now is None else now
+        counts = {"stale": 0, "partial": 0, "dirs": 0}
+        try:
+            with os.scandir(self.cache_dir) as found:
+                folders = [e.path for e in found
+                           if is_sha256(e.name) and e.is_dir(follow_symlinks=False)]
+        except FileNotFoundError:
+            return counts
+        for folder in folders:
+            try:
+                with os.scandir(folder) as found:
+                    entries = [e for e in found if e.is_file(follow_symlinks=False)]
+            except FileNotFoundError:
+                continue
+            for entry in entries:
+                if entry.name.startswith(".tmp-"):
+                    kind = "partial"
+                    try:
+                        if now - entry.stat(follow_symlinks=False).st_mtime <= _PARTIAL_AGE:
+                            continue
+                    except FileNotFoundError:
+                        continue
+                else:
+                    key = entry.name.removesuffix(".json")
+                    if not is_sha256(key) or key in keep:
+                        continue
+                    kind = "stale"
+                try:
+                    os.unlink(entry.path)
+                except FileNotFoundError:
+                    continue
+                counts[kind] += 1
+            try:
+                os.rmdir(folder)  # only succeeds when it is empty
+                counts["dirs"] += 1
+            except OSError:
+                pass
+        return counts
 
     # ---- renditions ---------------------------------------------------------------------------
 

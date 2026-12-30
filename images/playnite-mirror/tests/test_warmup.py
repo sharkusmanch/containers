@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import pathlib
 import sqlite3
 import threading
@@ -275,3 +276,116 @@ def test_push_with_an_image_op_nudges_the_app_warmup(tmp_path, monkeypatch):
         assert memo_path(tmp_path, sha(data)).exists()
     assert warmup_threads() == []
     store.close()
+
+
+# ---- S5: cache cleanup ---------------------------------------------------------------------------
+
+def write(path, data=b"x", age=0.0):
+    """A file with these bytes, last modified `age` seconds ago."""
+    path.write_bytes(data)
+    then = time.time() - age
+    os.utime(path, (then, then))
+    return path
+
+
+@pytest.mark.parametrize("blob_place", ["beside", "inside", "same"])
+def test_cleanup_removes_old_entries_and_partials_only(tmp_path, monkeypatch, blob_place):
+    cache = tmp_path / "cache"
+    blob_dir = {"beside": tmp_path / "blobs", "inside": cache / "blobs", "same": cache}[blob_place]
+    blobs = BlobStore(blob_dir, cache)
+    data = image((3840, 2160))
+    digest = sha(data)
+    blobs.put(digest, data)
+    old_spec = {"fit": "1280x800", "mode": "contain"}
+    for spec in (BACKGROUND, old_spec):
+        assert blobs.ensure(digest, spec) == "rendition"
+    monkeypatch.setattr(blobs_mod, "RENDER_VERSION", blobs_mod.RENDER_VERSION - 1)
+    assert blobs.ensure(digest, BACKGROUND) == "rendition"  # an older renderer's entry
+    monkeypatch.undo()
+    folder = cache / digest
+    write(folder / ".tmp-crashed", b"half", age=2 * 3600)
+    write(folder / ".tmp-writing", b"in flight")
+    write(folder / "notes.txt", b"not ours")
+    # Partial writes are only ever made inside a sha directory; nothing else is the cache's.
+    write(cache / ".tmp-top", age=2 * 3600)
+    only_old = cache / ("e" * 64)
+    only_old.mkdir()
+    write(only_old / spec_hash(old_spec))
+    write(only_old / f"{spec_hash(old_spec)}.json", b"{}")
+    empty = cache / ("f" * 64)
+    empty.mkdir()
+    lost = cache / "lost+found"
+    lost.mkdir()
+    write(lost / ("a" * 64), b"kept")
+    # Files in the blob directory that look like cache files are never touched.
+    blob_partial = write(blobs.path(digest).parent / ".tmp-upload", b"upload", age=2 * 3600)
+    blob_files = sorted(p for p in blob_dir.rglob("*") if p.is_file()
+                        and (blob_place != "same" or len(p.parent.name) == 2))
+    keep = blobs_mod.configured_spec_hashes(PROFILES)
+    assert keep == {spec_hash(BACKGROUND)}
+    counts = blobs.clean_cache(keep)
+    # Stale: the removed spec's rendition and memo, the old renderer's two, and only_old's two.
+    assert counts == {"stale": 6, "partial": 1, "dirs": 2}
+    assert sorted(p.name for p in folder.iterdir()) == sorted(
+        [spec_hash(BACKGROUND), f"{spec_hash(BACKGROUND)}.json", ".tmp-writing", "notes.txt"])
+    assert not only_old.exists() and not empty.exists()
+    assert (lost / ("a" * 64)).exists() and (cache / ".tmp-top").exists()
+    assert blobs.path(digest).read_bytes() == data and blob_partial.exists()
+    assert all(p.exists() for p in blob_files)
+    # The current entry still answers.
+    assert blobs.head(digest, "image/jpeg", len(data), PROFILES["ally-x20"],
+                      "background").outcome == "rendition"
+
+
+def test_cleanup_of_a_missing_cache_does_nothing(tmp_path):
+    blobs = BlobStore(tmp_path / "blobs", tmp_path / "nowhere")
+    assert blobs.clean_cache(set()) == {"stale": 0, "partial": 0, "dirs": 0}
+    assert not (tmp_path / "nowhere").exists()
+
+
+def test_write_survives_its_directory_being_cleaned_away(tmp_path, monkeypatch):
+    """The cleanup removes an empty sha directory a request may have just made."""
+    path = tmp_path / "cache" / ("a" * 64) / "entry"
+    real_mkstemp = blobs_mod.tempfile.mkstemp
+    calls = []
+
+    def racing(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            path.parent.rmdir()
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(blobs_mod.tempfile, "mkstemp", racing)
+    blobs_mod._write_atomic(path, b"data")
+    assert path.read_bytes() == b"data" and len(calls) == 2
+
+
+def test_warmup_cleans_before_the_first_pass_and_after_each(store, blobs, tmp_path, caplog):
+    digest = add(store, blobs, image((3840, 2160)), 1)
+    stale = tmp_path / "cache" / digest / ("d" * 64)
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old")
+    events = []
+    real_clean, real_ensure = blobs.clean_cache, blobs.ensure
+
+    def clean(keep):
+        events.append("clean")
+        return real_clean(keep)
+
+    def ensure(*args):
+        events.append("ensure")
+        return real_ensure(*args)
+
+    blobs.clean_cache, blobs.ensure = clean, ensure
+    caplog.set_level(logging.INFO, logger="mirror.warmup")
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05)
+    warmup.start()
+    try:
+        wait_for(lambda: warmup.passes >= 2)
+    finally:
+        warmup.stop()
+    assert events[:5] == ["clean", "ensure", "clean", "ensure", "clean"]
+    assert not stale.exists()
+    assert "rendition cache cleanup: 1 stale files, 0 partial writes" in caplog.text
+    assert "0 cache files deleted" in caplog.text
+    assert warmup.deleted == {"stale": 1, "partial": 0}

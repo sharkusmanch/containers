@@ -7,12 +7,23 @@ master the records hold in that slot (one query per slot). A pass runs at start-
 It renders one pair at a time through the request path, so it holds at most one of the two
 decode slots and its memos are exactly the ones a request would write. A pair that already has
 a memo file is skipped without reading it. It never answers a request.
+
+It also cleans the rendition cache (`BlobStore.clean_cache`) before its first pass and after
+each one, keeping the entries of the slot specs configured now.
 """
 import logging
 import threading
 import time
 
-from .blobs import SLOTS, BlobStore, Unavailable, is_sha256, rendition_spec, spec_hash
+from .blobs import (
+    SLOTS,
+    BlobStore,
+    Unavailable,
+    configured_spec_hashes,
+    is_sha256,
+    rendition_spec,
+    spec_hash,
+)
 
 INTERVAL = 600.0
 DEBOUNCE = 5.0
@@ -57,6 +68,7 @@ class Warmup(threading.Thread):
         self._wake = threading.Event()  # set by either of the two above
         self.passes = 0  # passes run, failed ones included
         self.last_pass: dict | None = None  # the latest finished pass, for /metrics
+        self.deleted = {"stale": 0, "partial": 0}  # cache files the cleanup deleted, for /metrics
 
     def nudge(self) -> None:
         """Ask for a pass soon. Cheap: it only sets two events."""
@@ -69,7 +81,22 @@ class Warmup(threading.Thread):
         self._wake.set()
         self.join()
 
+    def _clean(self) -> dict[str, int] | None:
+        """Clean the rendition cache; the counts, or None if it failed (logged)."""
+        try:
+            counts = self._blobs.clean_cache(configured_spec_hashes(self._profiles))
+        except Exception:
+            log.exception("rendition cache cleanup failed")
+            return None
+        for kind in self.deleted:
+            self.deleted[kind] += counts[kind]
+        return counts
+
     def run(self) -> None:
+        counts = self._clean()
+        if counts is not None:
+            log.info("rendition cache cleanup: %d stale files, %d partial writes and %d empty "
+                     "directories deleted", counts["stale"], counts["partial"], counts["dirs"])
         due = time.monotonic()
         while True:
             self._wake.wait(max(0.0, due - time.monotonic()))
@@ -111,14 +138,17 @@ class Warmup(threading.Thread):
                                 e if isinstance(e, Unavailable) else repr(e))
                 continue
             counts[_COUNTED[outcome]] += 1
+        cleaned = None if self._stopping.is_set() else self._clean()
+        deleted = 0 if cleaned is None else cleaned["stale"] + cleaned["partial"]
         memoised = sum(counts[name] for name in _COUNTED.values())
         self.last_pass = {"time": time.time(), "needed": counts["needed"],
                           "rendered": counts["rendered"], "failed": counts["failed"],
                           "pending": counts["needed"] - memoised}
         log.info("rendition warm-up: %d needed, %d already memoised, %d rendered, %d master "
-                 "(%d fit, %d not renderable), %d failed, %d transient errors, %.1f s%s",
+                 "(%d fit, %d not renderable), %d failed, %d transient errors, %d cache files "
+                 "deleted, %.1f s%s",
                  counts["needed"], counts["memoised"], counts["rendered"],
                  counts["fits"] + counts["not_renderable"], counts["fits"],
-                 counts["not_renderable"], counts["failed"], counts["transient"],
+                 counts["not_renderable"], counts["failed"], counts["transient"], deleted,
                  time.monotonic() - began, " (stopped)" if self._stopping.is_set() else "")
         return counts
