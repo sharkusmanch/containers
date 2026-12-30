@@ -455,14 +455,16 @@ class BlobStore:
         return data
 
     def _make(self, sha: str, key: str, target: tuple[int, int, str]) -> _Decision:
-        """Render the pair from its master, then write the rendition and the memo."""
+        """Render the pair from its master, then write the rendition and the memo. The master's
+        bytes were checked against its sha, so a render failure is the image's, not the read's:
+        only running out of memory may pass."""
         master = self._read_master(sha)
         failure = None
         try:
             result = _render(master, *target)
-        except (OSError, MemoryError) as e:
-            raise Unavailable(f"could not render: {type(e).__name__}: {e}") from e
-        except Exception as e:  # Pillow raises many types on input it cannot handle
+        except MemoryError as e:
+            raise Unavailable("could not render: out of memory") from e
+        except Exception as e:  # Pillow raises many types, OSError included, on what it cannot do
             failure, result = e, FAILED
         if isinstance(result, str):
             made = _Decision(f"master_{result}", master, sha)

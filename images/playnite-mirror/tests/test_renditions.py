@@ -386,18 +386,54 @@ def test_oserror_reading_the_master_is_503_without_a_memo(client, tmp_path, forb
     assert memo(tmp_path, digest)["kind"] == "rendition"
 
 
-@pytest.mark.parametrize("error", [MemoryError, OSError])
-def test_memory_error_or_oserror_in_render_is_503_without_a_memo(client, tmp_path, monkeypatch,
-                                                                 error):
+def test_memory_error_in_render_is_503_without_a_memo(client, tmp_path, monkeypatch):
     digest = upload(client, image((3840, 2160)))
 
     def fail(*args):
-        raise error("not now")
+        raise MemoryError("not now")
 
     monkeypatch.setattr(blobs_mod, "_render", fail)
     assert_unavailable(client.get(url(digest), headers=ALLY))
     assert_unavailable(client.head(url(digest), headers=ALLY))
     assert not memo_path(tmp_path, digest).exists()
+
+
+def test_oserror_in_render_is_a_render_failure(client, tmp_path, monkeypatch):
+    """`_render` works on bytes in memory: Pillow's OSError there is about the image."""
+    data = image((3840, 2160))
+    digest = upload(client, data)
+
+    def fail(*args):
+        raise OSError("image file is truncated")
+
+    monkeypatch.setattr(blobs_mod, "_render", fail)
+    r = client.get(url(digest), headers=ALLY)
+    assert r.status_code == 200 and r.content == data and r.headers["etag"] == f'"{digest}"'
+    assert memo(tmp_path, digest) == {"kind": "master", "reason": "failed"}
+
+
+def test_render_failure_on_a_corrupt_read_writes_no_memo(client, tmp_path, monkeypatch):
+    """Bytes that are not the stored ones never become a lasting `failed` memo."""
+    data = image((3840, 2160))
+    digest = upload(client, data)
+    master = master_path(tmp_path, digest)
+    real_read = pathlib.Path.read_bytes
+
+    def bad_read(self):
+        got = real_read(self)
+        return bytes(len(got)) if self == master else got  # zeros, as a bad replica reads
+
+    def fail(*args):
+        raise OSError("broken data stream")
+
+    monkeypatch.setattr(pathlib.Path, "read_bytes", bad_read)
+    monkeypatch.setattr(blobs_mod, "_render", fail)
+    assert_unavailable(client.get(url(digest), headers=ALLY))
+    assert not memo_path(tmp_path, digest).exists()
+    assert scrape(client)["playnite_mirror_blob_corrupt_total"] == 1
+    monkeypatch.setattr(pathlib.Path, "read_bytes", real_read)
+    assert client.get(url(digest), headers=ALLY).status_code == 200
+    assert memo(tmp_path, digest) == {"kind": "master", "reason": "failed"}
 
 
 def test_master_memo_with_an_unreadable_master_is_503_for_get_only(client, tmp_path, forbidden):
