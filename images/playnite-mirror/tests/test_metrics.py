@@ -330,7 +330,8 @@ def test_warmup_metrics_after_a_pass(tmp_path):
             time.sleep(0.01)
         samples = scrape(client)
     assert samples["playnite_mirror_rendition_warmup_last_pass_timestamp_seconds"] > 0
-    for name, value in (("needed", 2), ("rendered", 2), ("failed", 0), ("pending", 0)):
+    for name, value in (("needed", 2), ("rendered", 2), ("failed", 0), ("pending", 0),
+                        ("missing", 0)):
         assert samples[f"playnite_mirror_rendition_warmup_last_pass_{name}"] == value
     assert samples['playnite_mirror_rendition_cache_deleted_total{kind="stale"}'] == 1
     assert samples['playnite_mirror_rendition_cache_deleted_total{kind="partial"}'] == 0

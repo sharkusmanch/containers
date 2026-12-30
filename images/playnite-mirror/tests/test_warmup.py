@@ -119,7 +119,8 @@ def test_pass_renders_every_needed_pair_once_then_skips_memoised(store, blobs, t
     warmup = warmup_mod.Warmup(store, blobs, PROFILES)
     caplog.set_level(logging.INFO, logger="mirror.warmup")
     assert warmup.run_pass() == {"needed": 3, "memoised": 0, "rendered": 3, "fits": 0,
-                                 "not_renderable": 0, "failed": 0, "transient": 0}
+                                 "not_renderable": 0, "failed": 0, "transient": 0,
+                                 "missing": 0}
     assert len(renders) == 3
     for digest in digests:
         assert json.loads(memo_path(tmp_path, digest).read_bytes())["kind"] == "rendition"
@@ -157,7 +158,8 @@ def test_pass_counts_each_outcome_and_retries_transient_errors_next_pass(
     warmup = warmup_mod.Warmup(store, blobs, PROFILES)
     caplog.set_level(logging.INFO, logger="mirror.warmup")
     assert warmup.run_pass() == {"needed": 5, "memoised": 0, "rendered": 1, "fits": 1,
-                                 "not_renderable": 1, "failed": 1, "transient": 1}
+                                 "not_renderable": 1, "failed": 1, "transient": 1,
+                                 "missing": 0}
     assert warmup.last_pass["pending"] == 1 and warmup.last_pass["failed"] == 1
     assert not memo_path(tmp_path, unreadable).exists()
     reasons = {d: json.loads(memo_path(tmp_path, d).read_bytes()).get("reason")
@@ -166,8 +168,22 @@ def test_pass_counts_each_outcome_and_retries_transient_errors_next_pass(
     assert "2 master (1 fit, 1 not renderable), 1 failed, 1 transient errors" in caplog.text
     blocked.clear()
     assert warmup.run_pass() == {"needed": 5, "memoised": 4, "rendered": 1, "fits": 0,
-                                 "not_renderable": 0, "failed": 0, "transient": 0}
+                                 "not_renderable": 0, "failed": 0, "transient": 0,
+                                 "missing": 0}
     assert warmup.last_pass["pending"] == 0
+
+
+def test_pair_whose_master_file_is_gone_is_missing_not_pending(store, blobs, tmp_path, caplog):
+    kept = add(store, blobs, image((3840, 2160), 1), 1)
+    gone = add(store, blobs, image((3840, 2160), 2), 2)
+    blobs.path(gone).unlink()  # the row and the record stay: say, a NAS share restored too old
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES)
+    caplog.set_level(logging.INFO, logger="mirror.warmup")
+    counts = warmup.run_pass()
+    assert (counts["rendered"], counts["transient"], counts["missing"]) == (1, 0, 1)
+    assert warmup.last_pass["pending"] == 0 and warmup.last_pass["missing"] == 1
+    assert "0 transient errors, 1 missing masters" in caplog.text and gone in caplog.text
+    assert memo_path(tmp_path, kept).exists() and not memo_path(tmp_path, gone).exists()
 
 
 def test_rendition_that_cannot_be_cached_is_a_transient_error(store, blobs, tmp_path,

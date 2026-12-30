@@ -18,6 +18,7 @@ import time
 from .blobs import (
     SLOTS,
     BlobStore,
+    MasterMissing,
     Unavailable,
     configured_spec_hashes,
     is_sha256,
@@ -121,15 +122,24 @@ class Warmup(threading.Thread):
     def run_pass(self) -> dict[str, int]:
         """One pass over the needed pairs; its counts by outcome."""
         began = time.monotonic()
-        counts = dict.fromkeys(("needed", *_COUNTED.values(), "transient"), 0)
+        counts = dict.fromkeys(("needed", *_COUNTED.values(), "transient", "missing"), 0)
         pairs = needed_pairs(self._store, self._profiles)
         counts["needed"] = len(pairs)
-        first_error = None
+        first_error = first_missing = None
         for sha, spec in pairs:
             if self._stopping.is_set():
                 break
             try:
                 outcome = self._blobs.ensure(sha, spec)
+            except MasterMissing:
+                # Not pending: no request can be answered either (the API needs the file), and
+                # retrying cannot help until the file comes back.
+                counts["missing"] += 1
+                if first_missing is None:
+                    first_missing = sha
+                    log.warning("rendition warm-up: master %s is in the records but its file "
+                                "is gone", sha)
+                continue
             except Exception as e:  # Unavailable, or anything unforeseen: next pass tries again
                 counts["transient"] += 1
                 if first_error is None:
@@ -143,12 +153,14 @@ class Warmup(threading.Thread):
         memoised = sum(counts[name] for name in _COUNTED.values())
         self.last_pass = {"time": time.time(), "needed": counts["needed"],
                           "rendered": counts["rendered"], "failed": counts["failed"],
-                          "pending": counts["needed"] - memoised}
+                          "pending": counts["needed"] - memoised - counts["missing"],
+                          "missing": counts["missing"]}
         log.info("rendition warm-up: %d needed, %d already memoised, %d rendered, %d master "
-                 "(%d fit, %d not renderable), %d failed, %d transient errors, %d cache files "
-                 "deleted, %.1f s%s",
+                 "(%d fit, %d not renderable), %d failed, %d transient errors, %d missing "
+                 "masters, %d cache files deleted, %.1f s%s",
                  counts["needed"], counts["memoised"], counts["rendered"],
                  counts["fits"] + counts["not_renderable"], counts["fits"],
-                 counts["not_renderable"], counts["failed"], counts["transient"], deleted,
+                 counts["not_renderable"], counts["failed"], counts["transient"],
+                 counts["missing"], deleted,
                  time.monotonic() - began, " (stopped)" if self._stopping.is_set() else "")
         return counts

@@ -66,6 +66,10 @@ class Unavailable(Exception):
         self.rendition = rendition
 
 
+class MasterMissing(Unavailable):
+    """The master's file is gone, though the database still has its row."""
+
+
 @dataclass(frozen=True)
 class BlobInfo:
     sha256: str
@@ -447,6 +451,8 @@ class BlobStore:
         """The master's bytes, only if they hash to its sha: never serve or render others."""
         try:
             data = self.path(sha).read_bytes()
+        except FileNotFoundError as e:
+            raise MasterMissing("the master's file is gone", rendition) from e
         except (OSError, MemoryError) as e:
             raise Unavailable(f"could not read the master: {type(e).__name__}: {e}",
                               rendition) from e
