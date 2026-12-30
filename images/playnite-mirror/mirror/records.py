@@ -17,6 +17,10 @@ from .config import (
 from .normalize import format_timestamp, is_encodable, name_sort_key
 from .ops import PushOps
 
+# The distinct masters the records hold in one image field; uses the fields_by_field index.
+IMAGE_SHAS_SQL = ("SELECT DISTINCT json_extract(value, '$.sha256') FROM fields"
+                  " WHERE field = ? AND value != 'null'")
+
 
 class Store(PushOps):
     def __init__(self, path: str | Path, keyed_plugins: Iterable[str] = DEFAULT_KEYED_PLUGINS,
@@ -83,9 +87,7 @@ class Store(PushOps):
     def image_shas(self, field: str) -> list[str]:
         """The distinct masters the records hold in one image field, for the rendition warm-up."""
         with self._read():
-            rows = self._db.execute(
-                "SELECT DISTINCT json_extract(value, '$.sha256') FROM fields"
-                " WHERE field = ? AND value != 'null'", (field,)).fetchall()
+            rows = self._db.execute(IMAGE_SHAS_SQL, (field,)).fetchall()
         return sorted(r[0] for r in rows if isinstance(r[0], str))
 
     def _allowed(self, key: str) -> bool:

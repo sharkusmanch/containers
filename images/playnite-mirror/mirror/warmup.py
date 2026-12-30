@@ -3,13 +3,15 @@ will ask for, so that requests seldom have to render.
 
 Needed: for each host profile, for each slot whose spec asks for a rendition, every distinct
 master the records hold in that slot (one query per slot). A pass runs at start-up, every
-`INTERVAL` seconds, and `DEBOUNCE` seconds after a nudge (a push that accepted an image op).
+`INTERVAL` seconds, and `DEBOUNCE` seconds after a nudge (a push that accepted an image op),
+never sooner than `SPACING` seconds after the previous pass ended.
 It renders one pair at a time through the request path, so it holds at most one of the two
 decode slots and its memos are exactly the ones a request would write. A pair that already has
 a memo file is skipped without reading it. It never answers a request.
 
-It also cleans the rendition cache (`BlobStore.clean_cache`) before its first pass and after
-each one, keeping the entries of the slot specs configured now.
+It also cleans the rendition cache (`BlobStore.clean_cache`) at start-up, before its first
+pass, and then after a pass at most once every `CLEAN_INTERVAL` seconds, keeping the entries
+of the slot specs configured now.
 """
 import logging
 import threading
@@ -28,6 +30,8 @@ from .blobs import (
 
 INTERVAL = 600.0
 DEBOUNCE = 5.0
+SPACING = 60.0  # from the end of one pass to the start of the next, nudged or not
+CLEAN_INTERVAL = 3600.0
 # A pass's counts: by the outcome `BlobStore.ensure` returns.
 _COUNTED = {None: "memoised", "rendition": "rendered", "master_fits": "fits",
             "master_not_renderable": "not_renderable", "master_failed": "failed"}
@@ -53,17 +57,21 @@ def needed_pairs(store, profiles: dict) -> list[tuple[str, dict]]:
 
 
 class Warmup(threading.Thread):
-    """Passes at start-up, every `interval` seconds and `debounce` seconds after a nudge. A
-    failed pass is logged and the next one runs as planned."""
+    """Passes at start-up, every `interval` seconds and `debounce` seconds after a nudge, at
+    least `spacing` seconds apart. A failed pass is logged and the next one runs as planned."""
 
     def __init__(self, store, blobs: BlobStore, profiles: dict, interval: float | None = None,
-                 debounce: float | None = None):
+                 debounce: float | None = None, spacing: float | None = None,
+                 clean_interval: float | None = None):
         super().__init__(name="rendition-warmup", daemon=True)
         self._store = store
         self._blobs = blobs
         self._profiles = profiles
         self._interval = INTERVAL if interval is None else interval
         self._debounce = DEBOUNCE if debounce is None else debounce
+        self._spacing = SPACING if spacing is None else spacing
+        self._clean_interval = CLEAN_INTERVAL if clean_interval is None else clean_interval
+        self._last_clean: float | None = None  # monotonic time of the last cleanup that ran
         self._stopping = threading.Event()
         self._nudged = threading.Event()
         self._wake = threading.Event()  # set by either of the two above
@@ -89,6 +97,7 @@ class Warmup(threading.Thread):
         except Exception:
             log.exception("rendition cache cleanup failed")
             return None
+        self._last_clean = time.monotonic()
         for kind in self.deleted:
             self.deleted[kind] += counts[kind]
         return counts
@@ -98,15 +107,16 @@ class Warmup(threading.Thread):
         if counts is not None:
             log.info("rendition cache cleanup: %d stale files, %d partial writes and %d empty "
                      "directories deleted", counts["stale"], counts["partial"], counts["dirs"])
-        due = time.monotonic()
+        due = earliest = time.monotonic()
         while True:
             self._wake.wait(max(0.0, due - time.monotonic()))
             self._wake.clear()
             if self._stopping.is_set():
                 return
             if self._nudged.is_set():
-                # Let a burst of pushes settle into one pass.
-                if self._stopping.wait(self._debounce):
+                # Let a burst of pushes settle into one pass, and keep passes apart.
+                start = max(time.monotonic() + self._debounce, earliest)
+                if self._stopping.wait(max(0.0, start - time.monotonic())):
                     return
             elif time.monotonic() < due:
                 continue
@@ -117,7 +127,9 @@ class Warmup(threading.Thread):
                 log.exception("rendition warm-up pass failed")
             finally:
                 self.passes += 1
-            due = time.monotonic() + self._interval
+            ended = time.monotonic()
+            earliest = ended + self._spacing
+            due = ended + max(self._interval, self._spacing)
 
     def run_pass(self) -> dict[str, int]:
         """One pass over the needed pairs; its counts by outcome."""
@@ -148,8 +160,13 @@ class Warmup(threading.Thread):
                                 e if isinstance(e, Unavailable) else repr(e))
                 continue
             counts[_COUNTED[outcome]] += 1
-        cleaned = None if self._stopping.is_set() else self._clean()
-        deleted = 0 if cleaned is None else cleaned["stale"] + cleaned["partial"]
+        cleaned = None
+        if not self._stopping.is_set() and (
+                self._last_clean is None
+                or time.monotonic() - self._last_clean >= self._clean_interval):
+            cleaned = self._clean()
+        cleanup = ("no cache cleanup" if cleaned is None
+                   else f"{cleaned['stale'] + cleaned['partial']} cache files deleted")
         memoised = sum(counts[name] for name in _COUNTED.values())
         self.last_pass = {"time": time.time(), "needed": counts["needed"],
                           "rendered": counts["rendered"], "failed": counts["failed"],
@@ -157,10 +174,10 @@ class Warmup(threading.Thread):
                           "missing": counts["missing"]}
         log.info("rendition warm-up: %d needed, %d already memoised, %d rendered, %d master "
                  "(%d fit, %d not renderable), %d failed, %d transient errors, %d missing "
-                 "masters, %d cache files deleted, %.1f s%s",
+                 "masters, %s, %.1f s%s",
                  counts["needed"], counts["memoised"], counts["rendered"],
                  counts["fits"] + counts["not_renderable"], counts["fits"],
                  counts["not_renderable"], counts["failed"], counts["transient"],
-                 counts["missing"], deleted,
+                 counts["missing"], cleanup,
                  time.monotonic() - began, " (stopped)" if self._stopping.is_set() else "")
         return counts

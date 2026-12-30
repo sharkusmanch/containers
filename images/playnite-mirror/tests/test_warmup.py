@@ -15,6 +15,7 @@ from helpers import game, k, op, push, ts
 from PIL import Image
 
 from mirror import blobs as blobs_mod
+from mirror import records as records_mod
 from mirror import warmup as warmup_mod
 from mirror.api import create_app
 from mirror.blobs import BlobStore
@@ -216,7 +217,7 @@ def test_master_answer_whose_memo_cannot_be_written_is_a_transient_error(
 
 def test_start_up_pass_then_periodic_passes(store, blobs, tmp_path):
     digest = add(store, blobs, image((3840, 2160)), 1)
-    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05, spacing=0)
     warmup.start()
     try:
         wait_for(lambda: warmup.passes >= 3)
@@ -230,7 +231,7 @@ def test_a_failing_pass_is_logged_and_the_thread_carries_on(store, blobs, monkey
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(store, "image_shas", locked)
-    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05, spacing=0)
     warmup.start()
     try:
         wait_for(lambda: warmup.passes >= 2)
@@ -240,7 +241,8 @@ def test_a_failing_pass_is_logged_and_the_thread_carries_on(store, blobs, monkey
 
 
 def test_nudges_are_debounced_into_one_pass(store, blobs):
-    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=3600, debounce=0.3)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=3600, debounce=0.3,
+                               spacing=0)
     warmup.start()
     try:
         wait_for(lambda: warmup.passes == 1)
@@ -277,6 +279,7 @@ def test_stop_returns_within_a_second_while_a_pass_runs(store, blobs, monkeypatc
 
 def test_push_with_an_image_op_nudges_the_app_warmup(tmp_path, monkeypatch):
     monkeypatch.setattr(warmup_mod, "DEBOUNCE", 0.05)
+    monkeypatch.setattr(warmup_mod, "SPACING", 0)
     config = Config.from_env({"MIRROR_TOKENS": TOKENS, "MIRROR_PROFILES": json.dumps(PROFILES),
                               "MIRROR_DB": str(tmp_path / "m.sqlite"),
                               "MIRROR_BLOBS": str(tmp_path / "blobs"),
@@ -390,7 +393,7 @@ def test_write_survives_its_directory_being_cleaned_away(tmp_path, monkeypatch):
     assert path.read_bytes() == b"data" and len(calls) == 2
 
 
-def test_warmup_cleans_before_the_first_pass_and_after_each(store, blobs, tmp_path, caplog):
+def test_warmup_cleans_at_start_up_and_after_a_pass_when_due(store, blobs, tmp_path, caplog):
     digest = add(store, blobs, image((3840, 2160)), 1)
     stale = tmp_path / "cache" / digest / ("d" * 64)
     stale.parent.mkdir(parents=True)
@@ -408,7 +411,8 @@ def test_warmup_cleans_before_the_first_pass_and_after_each(store, blobs, tmp_pa
 
     blobs.clean_cache, blobs.ensure = clean, ensure
     caplog.set_level(logging.INFO, logger="mirror.warmup")
-    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05, spacing=0,
+                               clean_interval=0)
     warmup.start()
     try:
         wait_for(lambda: warmup.passes >= 2)
@@ -419,3 +423,94 @@ def test_warmup_cleans_before_the_first_pass_and_after_each(store, blobs, tmp_pa
     assert "rendition cache cleanup: 1 stale files, 0 partial writes" in caplog.text
     assert "0 cache files deleted" in caplog.text
     assert warmup.deleted == {"stale": 1, "partial": 0}
+
+
+# ---- Fix round 1, F5: the field index, pass spacing and an hourly cleanup ------------------------
+
+def test_image_shas_query_uses_the_field_index(store):
+    plan = store._db.execute("EXPLAIN QUERY PLAN " + records_mod.IMAGE_SHAS_SQL,
+                             ("background",)).fetchall()
+    assert any("USING INDEX fields_by_field" in row["detail"] for row in plan), [
+        row["detail"] for row in plan]
+
+
+def test_an_existing_database_gets_the_field_index(tmp_path):
+    path = tmp_path / "old.sqlite"
+    Store(path).close()
+    conn = sqlite3.connect(path)
+    conn.execute("DROP INDEX fields_by_field")
+    conn.commit()
+    conn.close()
+    Store(path).close()
+    conn = sqlite3.connect(path)
+    try:
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index'"
+                            " AND name = 'fields_by_field'").fetchone()
+    finally:
+        conn.close()
+
+
+def timed_passes(warmup):
+    """(start, end) of every pass from here on."""
+    spans = []
+    real = warmup.run_pass
+
+    def run_pass():
+        began = time.monotonic()
+        try:
+            return real()
+        finally:
+            spans.append((began, time.monotonic()))
+
+    warmup.run_pass = run_pass
+    return spans
+
+
+def test_a_nudge_waits_until_the_passes_are_far_enough_apart(store, blobs):
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=3600, debounce=0.01,
+                               spacing=0.5)
+    spans = timed_passes(warmup)
+    warmup.start()
+    try:
+        wait_for(lambda: len(spans) == 1)
+        warmup.nudge()
+        time.sleep(0.3)
+        assert len(spans) == 1  # nudged, but within the spacing
+        wait_for(lambda: len(spans) == 2)
+    finally:
+        warmup.stop()
+    assert spans[1][0] - spans[0][1] >= 0.5
+
+
+def test_periodic_passes_keep_the_spacing_too(store, blobs):
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.01, spacing=0.2)
+    spans = timed_passes(warmup)
+    warmup.start()
+    try:
+        wait_for(lambda: len(spans) >= 3)
+    finally:
+        warmup.stop()
+    assert all(later[0] - earlier[1] >= 0.2 for earlier, later in zip(spans, spans[1:]))
+
+
+def test_cleanup_runs_at_start_up_then_at_most_once_an_interval(store, blobs):
+    cleans = []
+    real = blobs.clean_cache
+    blobs.clean_cache = lambda keep: cleans.append(time.monotonic()) or real(keep)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.01, spacing=0,
+                               clean_interval=3600)
+    warmup.start()
+    try:
+        wait_for(lambda: warmup.passes >= 5)
+    finally:
+        warmup.stop()
+    assert len(cleans) == 1  # the start-up one
+    cleans.clear()
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.01, spacing=0,
+                               clean_interval=0.25)
+    warmup.start()
+    try:
+        wait_for(lambda: len(cleans) >= 3)
+    finally:
+        warmup.stop()
+    assert all(b - a >= 0.25 for a, b in zip(cleans, cleans[1:]))
