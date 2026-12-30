@@ -125,8 +125,11 @@ uv run --extra test pytest -q
 ## Maintenance pod
 
 For `rotate-id`, `wipe` and restores, with the service scaled to 0. It runs as the image's user on
-the service's two volumes and meets the restricted Pod Security Standard. Set the image to the
-deployed tag and digest, and check the claim names with `kubectl get pvc -n games`.
+the service's three volumes, with the same `MIRROR_BLOBS` as the deployment, and meets the
+restricted Pod Security Standard. Set the image to the deployed tag and digest, and check the
+claim names with `kubectl get pvc -n games`: the database volume (`/data`), the NAS share that
+holds the image masters (`/blobs`) and the rendition cache (`/cache`). Without the `/blobs` mount
+and variable, `verify-snapshot` reports every master missing and `wipe` leaves them in place.
 
 ```yaml
 apiVersion: v1
@@ -150,6 +153,8 @@ spec:
     - name: maintenance
       image: ghcr.io/sharkusmanch/containers/playnite-mirror:v0.1.3@sha256:<digest>
       command: ["sleep", "86400"]
+      env:
+        - {name: MIRROR_BLOBS, value: /blobs}
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
@@ -160,12 +165,16 @@ spec:
         limits: {cpu: "1", memory: 512Mi}
       volumeMounts:
         - {name: data, mountPath: /data}
+        - {name: blobs, mountPath: /blobs}
         - {name: cache, mountPath: /cache}
         - {name: tmp, mountPath: /tmp}
   volumes:
     - name: data
       persistentVolumeClaim:
-        claimName: playnite-mirror-data
+        claimName: playnite-mirror-db
+    - name: blobs
+      persistentVolumeClaim:
+        claimName: playnite-mirror-blobs-nfs
     - name: cache
       persistentVolumeClaim:
         claimName: playnite-mirror-cache
@@ -194,7 +203,10 @@ flux resume helmrelease playnite-mirror -n games
 A restored database must get a new `mirror_id` before it serves, or hosts cannot tell that it went
 back in time.
 
-1. Suspend the HelmRelease and scale to 0, then restore the `data` volume from backup.
+1. Suspend the HelmRelease and scale to 0, then restore the database volume from backup. The
+   image masters are not in that backup: they live on the NAS share, and the deployment copies
+   them off the NAS separately. If the share was lost, copy the masters back first; each file is
+   named by its SHA-256, so `sha256sum` checks a copy. The snapshot check below needs them.
 2. Start the maintenance pod and open a shell (`kubectl exec -it -n games
    playnite-mirror-maintenance -- sh`).
 3. Check the restored snapshots, newest first. A backup can hold a snapshot that refers to an
@@ -231,7 +243,9 @@ Never `revert` metadata.
 
 ## Runbook: wipe
 
-This deletes the database, snapshots, images and cache. Nothing is kept.
+This deletes the database, snapshots, images (on the NAS share) and cache. Nothing is kept. An
+offsite copy that guards against mass deletions will refuse to mirror the wipe until it is let
+through by hand.
 
 1. Suspend the HelmRelease, scale to 0 and start the maintenance pod.
 2. `kubectl exec -n games playnite-mirror-maintenance -- python -m mirror wipe --yes`
