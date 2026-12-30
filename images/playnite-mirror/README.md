@@ -9,7 +9,7 @@ profile. It is reached at `https://playnite-mirror.<domain>`.
 ## Upstream
 
 - **Repository**: none. This directory is the source.
-- **Version**: v0.1.2
+- **Version**: v0.1.3
 
 ## Configuration
 
@@ -37,6 +37,20 @@ A profile maps a slot (`cover`, `background`, `icon`) to `{"fit": "WxH", "mode":
 `contain` fits the whole picture inside the box at its own aspect ratio; `cover` fills the box's
 shape and crops the rest. Neither upscales. A slot without a spec, and any GIF, BMP, ICO or
 animation, is served as the master.
+
+Renditions live in `MIRROR_CACHE` at `<sha>/<spec hash>`, each with a memo `<spec hash>.json`
+saying what that pair serves: the rendition (its ETag and size), or the master because it already
+fits, cannot be rendered, or failed to render (logged once; tried again only once the memo is
+gone). With a memo, `HEAD ?slot=` reads no file and `GET ?slot=` reads only the file it sends; the
+content type comes from the blob's database row. A failure that may pass (reading the master,
+writing the cache, memory) answers 503 with `Retry-After: 60` and memoises nothing.
+
+A warm-up thread makes the memos ahead of the hosts: at start-up, every 10 minutes and 5 s after
+a push that accepted an image op, it renders, one at a time, every master the records hold in a
+slot that some profile renders, and logs one line per pass. Before its first pass and after each
+one it deletes cache entries of specs (or renderer versions) no longer configured, partial
+`.tmp-*` files older than an hour and empty directories. The cache can be deleted at any time; it
+is rebuilt.
 
 Authentication is `Authorization: Bearer <token>`: 401 for a missing or unknown token, 403 when the
 token lacks the scope a route requires. Routes use `mirror.auth.require(scope)`, which reads the
@@ -126,7 +140,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: maintenance
-      image: ghcr.io/sharkusmanch/containers/playnite-mirror:v0.1.2@sha256:<digest>
+      image: ghcr.io/sharkusmanch/containers/playnite-mirror:v0.1.3@sha256:<digest>
       command: ["sleep", "86400"]
       securityContext:
         allowPrivilegeEscalation: false
