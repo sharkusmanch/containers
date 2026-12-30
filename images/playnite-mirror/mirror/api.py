@@ -17,9 +17,10 @@ from . import metrics
 from .auth import require
 from .blobs import SLOTS, BlobStore, Unavailable, is_sha256, profile_hashes
 from .config import Config, TokenInfo
-from .normalize import METADATA_FIELDS, STATE_FIELDS
+from .normalize import IMAGE_FIELDS, METADATA_FIELDS, STATE_FIELDS
 from .records import Store
 from .snapshot import Maintenance
+from .warmup import Warmup
 
 MAX_PUSH_BYTES = 8 * 1024 * 1024
 MAX_PUSH_GAMES = 500
@@ -91,19 +92,34 @@ def _check_slot(slot: str | None) -> None:
         raise HTTPException(400, "slot must be cover, background or icon")
 
 
+def _accepted_image_op(body: dict, result: dict) -> bool:
+    """Whether a push that went through accepted an op on an image field."""
+    for entry, outcome in zip(body["games"], result["results"]):
+        for op, op_result in zip(entry.get("ops", []), outcome["ops"]):
+            if op_result["result"] == "accepted" and op.get("field") in IMAGE_FIELDS:
+                return True
+    return False
+
+
 def create_app(config: Config, store: Store | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         maintenance = Maintenance(app.state.store, config.db_path)
+        warmup = Warmup(app.state.store, blobs, config.profiles)
         maintenance.start()
+        warmup.start()
+        app.state.warmup = warmup
         try:
             yield
         finally:
+            app.state.warmup = None
+            await run_in_threadpool(warmup.stop)
             await run_in_threadpool(maintenance.stop)
 
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False,
                   default_response_class=AsciiJSONResponse, lifespan=lifespan)
     app.state.config = config
+    app.state.warmup = None  # the rendition warm-up, while the lifespan runs
     app.state.store = store if store is not None else Store(
         config.db_path, config.keyed_plugins, config.key_allowlist,
         config.brake_games_per_hour, config.brake_games_per_push)
@@ -158,9 +174,14 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
                if isinstance(g, dict) and isinstance(g.get("ops"), list)) > MAX_PUSH_OPS:
             raise HTTPException(400, f"more than {MAX_PUSH_OPS} ops")
         try:
-            return db().apply_push(info.host, info.scopes, body, datetime.now(UTC))
+            status_code, result = db().apply_push(info.host, info.scopes, body, datetime.now(UTC))
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
+        # After the push's transaction: a new image gets its renditions soon, not at a request.
+        warmup = app.state.warmup
+        if warmup is not None and status_code == 200 and _accepted_image_op(body, result):
+            warmup.nudge()
+        return status_code, result
 
     def store_report(info: TokenInfo, raw: bytes) -> None:
         _json_object(raw)

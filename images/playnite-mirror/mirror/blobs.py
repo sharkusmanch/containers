@@ -80,6 +80,7 @@ class _Decision:
     outcome: str
     data: bytes  # the rendition, or the master
     etag: str  # unquoted
+    memoised: bool = True
 
 
 def is_sha256(value: str) -> bool:
@@ -291,6 +292,25 @@ class BlobStore:
         return Served(None, size if served_size is None else served_size, content_type,
                       f'"{etag}"', outcome)
 
+    def ensure(self, sha: str, spec: dict) -> str | None:
+        """Give the pair a memo if it has none (the warm-up): the outcome, or None when a memo
+        file was there already (only its presence is checked). `Unavailable` when it could not
+        be memoised now."""
+        target = _target(spec)
+        if target is None:
+            raise ValueError("the spec asks for no rendition")
+        key = spec_hash(spec)
+        memo = self._memo_path(sha, key)
+        if memo.exists():
+            return None
+        with self._render_locks.hold((sha, key)):
+            if memo.exists():  # a request made it while this waited
+                return None
+            made = self._make(sha, key, target)
+        if not made.memoised:
+            raise Unavailable("rendered, but the rendition cache could not be written")
+        return made.outcome
+
     # ---- renditions ---------------------------------------------------------------------------
 
     def _rendition_path(self, sha: str, key: str) -> Path:
@@ -379,7 +399,7 @@ class BlobStore:
                 raise Unavailable(f"could not write the memo: {e}") from e
             # The bytes are right; only the next request pays for them again.
             log.warning("could not cache a rendition of %s", sha, exc_info=True)
-            return made
+            return _Decision(made.outcome, made.data, made.etag, memoised=False)
         if failure is not None:
             log.warning("could not render %s; serving the master until its memo is removed", sha,
                         exc_info=failure)

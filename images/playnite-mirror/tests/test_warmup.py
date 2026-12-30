@@ -1,0 +1,277 @@
+"""The rendition warm-up: the thread that memoises every rendition a host profile will ask for."""
+import hashlib
+import io
+import json
+import logging
+import pathlib
+import sqlite3
+import threading
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import game, k, op, push, ts
+from PIL import Image
+
+from mirror import blobs as blobs_mod
+from mirror import warmup as warmup_mod
+from mirror.api import create_app
+from mirror.blobs import BlobStore
+from mirror.config import Config
+from mirror.records import Store
+
+BACKGROUND = {"fit": "1920x1080", "mode": "contain"}
+PROFILES = {"apollo": {}, "ally-x20": {"background": BACKGROUND}}
+TOKENS = "apollo:publish+state+read=aaa,ally-x20:state+read=bbb"
+APOLLO = {"Authorization": "Bearer aaa"}
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "m.sqlite")
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def blobs(tmp_path):
+    return BlobStore(tmp_path / "blobs", tmp_path / "cache")
+
+
+@pytest.fixture
+def renders(monkeypatch):
+    """The masters `_render` is called with, from here on."""
+    calls = []
+    real = blobs_mod._render
+
+    def counting(data, *args):
+        calls.append(data)
+        return real(data, *args)
+
+    monkeypatch.setattr(blobs_mod, "_render", counting)
+    return calls
+
+
+def image(size, n=0, fmt="JPEG"):
+    buf = io.BytesIO()
+    # Colours far apart, so that no two masters encode to the same bytes.
+    Image.new("RGB", size, (25 * n % 256, 90 * n % 256, 200)).save(buf, fmt)
+    return buf.getvalue()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def spec_hash(spec):
+    canonical = json.dumps([blobs_mod.RENDER_VERSION, spec], sort_keys=True,
+                           separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def memo_path(tmp_path, digest, spec=BACKGROUND):
+    return tmp_path / "cache" / digest / f"{spec_hash(spec)}.json"
+
+
+def add(store, blobs, data, n, slot="background") -> str:
+    """Store a master and a record (game key n) that holds it in `slot`."""
+    digest = sha(data)
+    info = blobs.put(digest, data)
+    store.add_blob_row(digest, info.size, info.content_type)
+    push(store, game(op(slot, {"sha256": digest}), key=k(n)))
+    return digest
+
+
+def wait_for(condition, timeout=5.0):
+    end = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.01)
+
+
+def warmup_threads():
+    return [t for t in threading.enumerate() if t.name == "rendition-warmup"]
+
+
+def test_needed_pairs_one_query_per_slot(store, blobs, monkeypatch):
+    backgrounds = [add(store, blobs, image((3840, 2160), n), n) for n in range(3)]
+    cover = add(store, blobs, image((600, 900), 9), 9, slot="cover")
+    push(store, game(op("background", {"sha256": backgrounds[0]}), key=k(50)))  # again
+    push(store, game(op("background", None), key=k(51)))  # cleared
+    cover_spec = {"fit": "300x450", "mode": "cover"}
+    profiles = {"apollo": {}, "ally-x20": {"background": BACKGROUND},
+                "deck": {"background": dict(BACKGROUND), "cover": cover_spec},
+                "odd": {"icon": {"fit": "huge", "mode": "contain"}, "background": None},
+                "junk": 5}
+    queries = []
+    real = store.image_shas
+    monkeypatch.setattr(store, "image_shas", lambda slot: queries.append(slot) or real(slot))
+    pairs = warmup_mod.needed_pairs(store, profiles)
+    assert sorted(queries) == ["background", "cover"]
+    assert sorted((digest, spec_hash(spec)) for digest, spec in pairs) == sorted(
+        [(d, spec_hash(BACKGROUND)) for d in backgrounds] + [(cover, spec_hash(cover_spec))])
+
+
+def test_pass_renders_every_needed_pair_once_then_skips_memoised(store, blobs, tmp_path,
+                                                                 renders, caplog):
+    digests = [add(store, blobs, image((3840, 2160), n), n) for n in range(3)]
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES)
+    caplog.set_level(logging.INFO, logger="mirror.warmup")
+    assert warmup.run_pass() == {"needed": 3, "memoised": 0, "rendered": 3, "fits": 0,
+                                 "not_renderable": 0, "failed": 0, "transient": 0}
+    assert len(renders) == 3
+    for digest in digests:
+        assert json.loads(memo_path(tmp_path, digest).read_bytes())["kind"] == "rendition"
+    assert warmup.run_pass()["memoised"] == 3 and len(renders) == 3
+    # The memo is the request path's: a HEAD answers from it without rendering.
+    served = blobs.head(digests[0], "image/jpeg", 1, PROFILES["ally-x20"], "background")
+    assert served.outcome == "rendition" and len(renders) == 3
+    assert "rendition warm-up: 3 needed, 3 already memoised, 0 rendered" in caplog.text
+    assert warmup.last_pass["pending"] == 0
+
+
+def test_pass_counts_each_outcome_and_retries_transient_errors_next_pass(
+        store, blobs, tmp_path, monkeypatch, caplog):
+    rendered = add(store, blobs, image((3840, 2160), 1), 1)
+    fits = add(store, blobs, image((800, 600), 2), 2)
+    gif = add(store, blobs, image((3840, 2160), 3, "GIF"), 3)
+    broken_data = image((3840, 2160), 4, "PNG")
+    broken = add(store, blobs, broken_data, 4)
+    unreadable = add(store, blobs, image((3840, 2160), 5), 5)
+    real_render, real_read = blobs_mod._render, pathlib.Path.read_bytes
+    blocked = {blobs.path(unreadable)}
+
+    def picky(data, *args):
+        if data == broken_data:
+            raise ValueError("cannot resize this")
+        return real_render(data, *args)
+
+    def read_bytes(self):
+        if self in blocked:
+            raise OSError(5, "Input/output error")
+        return real_read(self)
+
+    monkeypatch.setattr(blobs_mod, "_render", picky)
+    monkeypatch.setattr(pathlib.Path, "read_bytes", read_bytes)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES)
+    caplog.set_level(logging.INFO, logger="mirror.warmup")
+    assert warmup.run_pass() == {"needed": 5, "memoised": 0, "rendered": 1, "fits": 1,
+                                 "not_renderable": 1, "failed": 1, "transient": 1}
+    assert warmup.last_pass["pending"] == 1 and warmup.last_pass["failed"] == 1
+    assert not memo_path(tmp_path, unreadable).exists()
+    reasons = {d: json.loads(memo_path(tmp_path, d).read_bytes()).get("reason")
+               for d in (rendered, fits, gif, broken)}
+    assert reasons == {rendered: None, fits: "fits", gif: "not_renderable", broken: "failed"}
+    assert "2 master (1 fit, 1 not renderable), 1 failed, 1 transient errors" in caplog.text
+    blocked.clear()
+    assert warmup.run_pass() == {"needed": 5, "memoised": 4, "rendered": 1, "fits": 0,
+                                 "not_renderable": 0, "failed": 0, "transient": 0}
+    assert warmup.last_pass["pending"] == 0
+
+
+def test_rendition_that_cannot_be_cached_is_a_transient_error(store, blobs, tmp_path,
+                                                              monkeypatch):
+    digest = add(store, blobs, image((3840, 2160)), 1)
+
+    def full(path, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(blobs_mod, "_write_atomic", full)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES)
+    assert warmup.run_pass()["transient"] == 1
+    assert warmup.last_pass["pending"] == 1
+    assert not memo_path(tmp_path, digest).exists()
+
+
+def test_start_up_pass_then_periodic_passes(store, blobs, tmp_path):
+    digest = add(store, blobs, image((3840, 2160)), 1)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05)
+    warmup.start()
+    try:
+        wait_for(lambda: warmup.passes >= 3)
+    finally:
+        warmup.stop()
+    assert memo_path(tmp_path, digest).exists() and not warmup.is_alive()
+
+
+def test_a_failing_pass_is_logged_and_the_thread_carries_on(store, blobs, monkeypatch, caplog):
+    def locked(slot):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "image_shas", locked)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=0.05)
+    warmup.start()
+    try:
+        wait_for(lambda: warmup.passes >= 2)
+    finally:
+        warmup.stop()
+    assert "warm-up pass failed" in caplog.text
+
+
+def test_nudges_are_debounced_into_one_pass(store, blobs):
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=3600, debounce=0.3)
+    warmup.start()
+    try:
+        wait_for(lambda: warmup.passes == 1)
+        for _ in range(5):
+            warmup.nudge()
+        time.sleep(0.15)
+        assert warmup.passes == 1  # still waiting out the debounce
+        wait_for(lambda: warmup.passes == 2)
+        time.sleep(0.5)
+        assert warmup.passes == 2
+    finally:
+        warmup.stop()
+
+
+def test_stop_returns_within_a_second_while_a_pass_runs(store, blobs, monkeypatch):
+    for n in range(10):
+        add(store, blobs, image((64, 64), n), n)
+    started = threading.Event()
+
+    def slow(*args):
+        started.set()
+        time.sleep(0.3)
+        return blobs_mod.FITS
+
+    monkeypatch.setattr(blobs_mod, "_render", slow)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES, interval=3600)
+    warmup.start()
+    assert started.wait(5)
+    begun = time.monotonic()
+    warmup.stop()
+    assert time.monotonic() - begun < 1.0
+    assert not warmup.is_alive()
+
+
+def test_push_with_an_image_op_nudges_the_app_warmup(tmp_path, monkeypatch):
+    monkeypatch.setattr(warmup_mod, "DEBOUNCE", 0.05)
+    config = Config.from_env({"MIRROR_TOKENS": TOKENS, "MIRROR_PROFILES": json.dumps(PROFILES),
+                              "MIRROR_DB": str(tmp_path / "m.sqlite"),
+                              "MIRROR_BLOBS": str(tmp_path / "blobs"),
+                              "MIRROR_CACHE": str(tmp_path / "cache")})
+    store = Store(config.db_path)
+    app = create_app(config, store)
+
+    def send(*ops, n):
+        body = {"mirror_id": store.mirror_id(), "cursor": 0, "bulk": False, "sent_at": ts(0),
+                "games": [game(*ops, key=k(n))]}
+        r = client.post("/v1/hosts/apollo/push", json=body, headers=APOLLO)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    with TestClient(app) as client:
+        assert len(warmup_threads()) == 1
+        wait_for(lambda: app.state.warmup.passes == 1)  # the start-up pass
+        send(op("name", "No images"), n=1)
+        time.sleep(0.3)
+        assert app.state.warmup.passes == 1
+        data = image((3840, 2160))
+        assert client.put(f"/v1/blobs/{sha(data)}", content=data,
+                          headers=APOLLO).status_code == 200
+        result = send(op("background", {"sha256": sha(data)}), n=2)
+        assert result["results"][0]["ops"][0]["result"] == "accepted"
+        wait_for(lambda: app.state.warmup.passes == 2)
+        assert memo_path(tmp_path, sha(data)).exists()
+    assert warmup_threads() == []
+    store.close()

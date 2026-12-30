@@ -80,6 +80,14 @@ class Store(PushOps):
                                    (sha256.lower(),)).fetchone()
         return dict(row) if row else None
 
+    def image_shas(self, field: str) -> list[str]:
+        """The distinct masters the records hold in one image field, for the rendition warm-up."""
+        with self._read():
+            rows = self._db.execute(
+                "SELECT DISTINCT json_extract(value, '$.sha256') FROM fields"
+                " WHERE field = ? AND value != 'null'", (field,)).fetchall()
+        return sorted(r[0] for r in rows if isinstance(r[0], str))
+
     def _allowed(self, key: str) -> bool:
         return self._allowlist is None or key in self._allowlist
 
