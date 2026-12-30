@@ -118,9 +118,11 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
 
     blobs = BlobStore(config.blob_dir, config.cache_dir)
 
-    def has_blob(sha256: str) -> bool:
-        # Both halves: a push needs the row, a download needs the file.
-        return db().blob_row(sha256) is not None and blobs.exists(sha256)
+    def blob_row(sha256: str) -> dict | None:
+        """The blob's row if it is stored. Both halves: a push needs the row, a download needs the
+        file. The row also gives the content type and the master's size."""
+        row = db().blob_row(sha256)
+        return row if row is not None and blobs.exists(sha256) else None
 
     def save_blob(sha256: str, data: bytes) -> None:
         info = blobs.put(sha256, data)
@@ -183,18 +185,16 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
                   slot: str | None = None):
         _check_sha(sha256)
         _check_slot(slot)
-        if not has_blob(sha256):
+        row = blob_row(sha256)
+        if row is None:
             return Response(status_code=404)
         # The body GET would send, without it: a dry run projects download bytes from this length.
-        # Starlette keeps an explicit Content-Length when the body is empty.
-        if slot is None:
-            # The master: its row has the length and type, so the file is neither read nor decoded.
-            row = db().blob_row(sha256)
-            return Response(media_type=row["content_type"],
-                            headers={"ETag": f'"{row["sha256"]}"', "Content-Length": str(row["size"])})
-        data, content_type, etag = blobs.get(sha256, config.profiles.get(info.host, {}), slot)
-        return Response(media_type=content_type,
-                        headers={"ETag": etag, "Content-Length": str(len(data))})
+        # Starlette keeps an explicit Content-Length when the body is empty. The master (no slot)
+        # and a memoised rendition answer without reading or decoding a file.
+        served = blobs.head(sha256, row["content_type"], row["size"],
+                            config.profiles.get(info.host, {}), slot)
+        return Response(media_type=served.content_type,
+                        headers={"ETag": served.etag, "Content-Length": str(served.size)})
 
     @app.put("/v1/blobs/{sha256}", dependencies=[Depends(require("publish"))])
     async def put_blob(sha256: str, request: Request):
@@ -211,10 +211,12 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
                  slot: str | None = None):
         _check_sha(sha256)
         _check_slot(slot)
-        if not has_blob(sha256):
+        row = blob_row(sha256)
+        if row is None:
             raise HTTPException(404, "no such blob")
-        data, content_type, etag = blobs.get(sha256, config.profiles.get(info.host, {}), slot)
-        return Response(data, media_type=content_type, headers={"ETag": etag})
+        served = blobs.get(sha256, row["content_type"], config.profiles.get(info.host, {}), slot)
+        return Response(served.data, media_type=served.content_type,
+                        headers={"ETag": served.etag})
 
     @app.get("/v1/changes")
     def changes(info: Annotated[TokenInfo, Depends(require("read"))],
