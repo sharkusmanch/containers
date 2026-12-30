@@ -263,7 +263,7 @@ def test_content_type_comes_from_the_blob_row(client):
             assert client.head(path, headers=ALLY).headers["content-type"] == "image/png"
 
 
-def test_slots_without_a_spec_are_unchanged(client, tmp_path):
+def test_slots_without_a_spec_serve_the_master(client, tmp_path):
     data = image((3840, 2160))
     digest = upload(client, data)
     for path, headers in ((url(digest, "cover"), ALLY), (url(digest), APOLLO),
@@ -438,3 +438,59 @@ def test_memo_write_failure_for_a_master_answer_is_503(client, tmp_path, monkeyp
     cache_unwritable(monkeypatch, tmp_path)
     assert_unavailable(client.get(url(digest), headers=ALLY))
     assert_unavailable(client.head(url(digest), headers=ALLY))
+
+
+# ---- Fix round 1, F1: the master answers from its row, and is verified when sent ---------------
+
+def scrape(client) -> dict[str, float]:
+    samples = {}
+    for line in client.get("/metrics").text.splitlines():
+        if not line.startswith("#"):
+            name, value = line.rsplit(" ", 1)
+            samples[name] = float(value)
+    return samples
+
+
+def unavailable_count(client, method="GET"):
+    return scrape(client)[
+        f'playnite_mirror_renditions_served_total{{method="{method}",outcome="unavailable"}}']
+
+
+def test_head_for_a_slot_without_a_spec_answers_from_the_row(client, tmp_path, forbidden):
+    data = image((3840, 2160))
+    digest = upload(client, data)
+    forbidden.add(master_path(tmp_path, digest))
+    for path, headers in ((url(digest, "cover"), ALLY), (url(digest), APOLLO),
+                          (f"/v1/blobs/{digest}", ALLY)):
+        head = client.head(path, headers=headers)
+        assert head.status_code == 200 and head.content == b""
+        assert head.headers["etag"] == f'"{digest}"'
+        assert int(head.headers["content-length"]) == len(data)
+        assert head.headers["content-type"] == "image/jpeg"
+
+
+def test_get_of_a_corrupt_master_is_503_and_counted(client, tmp_path, caplog):
+    data = image((800, 600))
+    digest = upload(client, data)
+    assert client.get(url(digest), headers=ALLY).status_code == 200  # a `fits` memo
+    master = master_path(tmp_path, digest)
+    master.write_bytes(data[:-1] + bytes([data[-1] ^ 0xFF]))  # same length, one byte off
+    for path in (f"/v1/blobs/{digest}", url(digest, "cover"), url(digest)):
+        assert_unavailable(client.get(path, headers=ALLY))
+    # HEAD trusts the row and the memo: it reads nothing.
+    assert client.head(url(digest), headers=ALLY).status_code == 200
+    samples = scrape(client)
+    assert samples["playnite_mirror_blob_corrupt_total"] == 3
+    # Only the request whose slot has a spec is a rendition answer.
+    assert unavailable_count(client) == 1
+    errors = [r for r in caplog.records if r.levelname == "ERROR" and digest in r.getMessage()]
+    assert len(errors) == 3
+    assert memo(tmp_path, digest) == {"kind": "master", "reason": "fits"}
+
+
+def test_get_of_an_unreadable_master_is_503(client, tmp_path, forbidden):
+    digest = upload(client, image((800, 600)))
+    forbidden.add(master_path(tmp_path, digest))
+    for path in (f"/v1/blobs/{digest}", url(digest, "cover")):
+        assert_unavailable(client.get(path, headers=ALLY))
+    assert unavailable_count(client) == 0

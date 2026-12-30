@@ -161,7 +161,7 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
     @app.get("/metrics")
     def prometheus():
         return Response(metrics.render(db(), config.db_path, writers, renditions=renditions,
-                                       warmup=app.state.warmup),
+                                       warmup=app.state.warmup, blobs=blobs),
                         media_type=metrics.CONTENT_TYPE)
 
     # Parsing a body of several MiB and writing it both block, so each runs off the event loop.
@@ -223,7 +223,8 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
             served = blobs.head(sha256, row["content_type"], row["size"],
                                 config.profiles.get(info.host, {}), slot)
         except Unavailable as e:
-            renditions.add("HEAD", "unavailable")
+            if e.rendition:
+                renditions.add("HEAD", "unavailable")
             log.warning("HEAD %s slot %s: 503, %s", sha256, slot, e)
             return Response(status_code=503, headers={"Retry-After": str(RETRY_AFTER_SECONDS)})
         if served.outcome is not None:
@@ -253,7 +254,8 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
             served = blobs.get(sha256, row["content_type"], config.profiles.get(info.host, {}),
                                slot)
         except Unavailable as e:
-            renditions.add("GET", "unavailable")
+            if e.rendition:
+                renditions.add("GET", "unavailable")
             log.warning("GET %s slot %s: 503, %s", sha256, slot, e)
             raise HTTPException(503, "image not available now; retry later", headers={
                 "Retry-After": str(RETRY_AFTER_SECONDS)}) from None

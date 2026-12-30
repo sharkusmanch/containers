@@ -92,9 +92,9 @@ def _stalled(report: dict) -> int | None:
 
 def render(store: Store, db_path: Path, writers: Iterable[str],
            now: datetime | None = None, renditions: RenditionCounts | None = None,
-           warmup=None) -> str:
+           warmup=None, blobs=None) -> str:
     """`writers`: the hosts that have a token able to push, listed before they first do.
-    `warmup`: the running `warmup.Warmup`, None before it starts."""
+    `warmup`: the running `warmup.Warmup`, None before it starts. `blobs`: the `BlobStore`."""
     now = now or datetime.now(UTC)
     data = store.metrics(format_timestamp(now - FLAPPING_WINDOW))
     hosts = data["hosts"]
@@ -131,6 +131,10 @@ def render(store: Store, db_path: Path, writers: Iterable[str],
     _family(lines, "snapshot_timestamp_seconds", "gauge",
             "Time of the newest snapshot, 0 if there is none.",
             [({}, taken.timestamp() if taken else 0)])
+    if blobs is not None:
+        _family(lines, "blob_corrupt_total", "counter",
+                "Master reads whose bytes did not match the sha (answered 503).",
+                [({}, blobs.corrupt_counts()["blob"])])
     if renditions is not None:
         _family(lines, "renditions_served_total", "counter",
                 "Requests for a slot with a rendition spec, by how they were answered.",

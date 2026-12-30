@@ -58,7 +58,12 @@ FAILED = "failed"  # a master memo's reason when Pillow could not render it
 
 
 class Unavailable(Exception):
-    """The pair could not be answered now, for a reason that may pass; nothing was memoised."""
+    """The request could not be answered now, for a reason that may pass; nothing was memoised.
+    `rendition` is False when no rendition spec applied (the master itself was asked for)."""
+
+    def __init__(self, message: str, rendition: bool = True):
+        super().__init__(message)
+        self.rendition = rendition
 
 
 @dataclass(frozen=True)
@@ -265,6 +270,16 @@ class BlobStore:
         self.blob_dir = Path(blob_dir)
         self.cache_dir = Path(cache_dir)
         self._render_locks = _KeyLocks()
+        self._counts_lock = threading.Lock()
+        self._corrupt = {"blob": 0}  # reads whose bytes did not match the sha, for /metrics
+
+    def corrupt_counts(self) -> dict[str, int]:
+        with self._counts_lock:
+            return dict(self._corrupt)
+
+    def _count_corrupt(self, kind: str) -> None:
+        with self._counts_lock:
+            self._corrupt[kind] += 1
 
     def path(self, sha: str) -> Path:
         if not is_sha256(sha):
@@ -289,21 +304,18 @@ class BlobStore:
         rendition that cannot be answered now."""
         wanted = rendition_spec(profile, slot)
         if wanted is None:
-            data = self.path(sha).read_bytes()
-            return Served(data, len(data), content_type,
-                          f'"{hashlib.sha256(data).hexdigest()}"')
+            data = self._read_master(sha, rendition=False)
+            return Served(data, len(data), content_type, f'"{sha}"')
         outcome, data, etag, _ = self._answer(sha, *wanted, with_body=True)
         return Served(data, len(data), content_type, f'"{etag}"', outcome)
 
     def head(self, sha: str, content_type: str, size: int, profile: dict | None = None,
              slot: str | None = None) -> Served:
-        """What GET would send, without the body. `size` is the master's (its blob row)."""
-        if slot is None:
-            return Served(None, size, content_type, f'"{sha}"')
+        """What GET would send, without the body. `size` is the master's (its blob row). The
+        master (no slot, or a slot without a spec) answers from the row alone."""
         wanted = rendition_spec(profile, slot)
         if wanted is None:
-            served = self.get(sha, content_type)
-            return Served(None, served.size, content_type, served.etag)
+            return Served(None, size, content_type, f'"{sha}"')
         outcome, _, etag, served_size = self._answer(sha, *wanted, with_body=False)
         return Served(None, size if served_size is None else served_size, content_type,
                       f'"{etag}"', outcome)
@@ -429,11 +441,18 @@ class BlobStore:
         _write_atomic(self._memo_path(sha, key),
                       json.dumps(memo, sort_keys=True, separators=(",", ":")).encode())
 
-    def _read_master(self, sha: str) -> bytes:
+    def _read_master(self, sha: str, rendition: bool = True) -> bytes:
+        """The master's bytes, only if they hash to its sha: never serve or render others."""
         try:
-            return self.path(sha).read_bytes()
+            data = self.path(sha).read_bytes()
         except (OSError, MemoryError) as e:
-            raise Unavailable(f"could not read the master: {type(e).__name__}: {e}") from e
+            raise Unavailable(f"could not read the master: {type(e).__name__}: {e}",
+                              rendition) from e
+        if hashlib.sha256(data).hexdigest() != sha:
+            self._count_corrupt("blob")
+            log.error("master %s: the bytes read do not match its sha256", sha)
+            raise Unavailable("the master read back corrupt", rendition)
+        return data
 
     def _make(self, sha: str, key: str, target: tuple[int, int, str]) -> _Decision:
         """Render the pair from its master, then write the rendition and the memo."""
