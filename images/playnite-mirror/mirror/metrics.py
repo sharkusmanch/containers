@@ -23,7 +23,8 @@ _METHODS = ("GET", "HEAD")
 _WARMUP = (("needed", "Renditions the profiles need."),
            ("rendered", "Renditions it rendered."),
            ("failed", "Masters it could not render (served as they are from then on)."),
-           ("pending", "Needed renditions still without a memo at its end."),
+           ("pending", "Needed renditions still without a memo file at its end (only the "
+                       "file's presence is checked, not that it is valid)."),
            ("missing", "Needed renditions whose master file is gone (not pending)."))
 # Metric suffix and report key of the host's own counts.
 _COUNTS = (

@@ -40,17 +40,23 @@ animation, is served as the master.
 
 Renditions live in `MIRROR_CACHE` at `<sha>/<spec hash>`, each with a memo `<spec hash>.json`
 saying what that pair serves: the rendition (its ETag and size), or the master because it already
-fits, cannot be rendered, or failed to render (logged once; tried again only once the memo is
-gone). With a memo, `HEAD ?slot=` reads no file and `GET ?slot=` reads only the file it sends; the
-content type comes from the blob's database row. A failure that may pass (reading the master,
-writing the cache, memory) answers 503 with `Retry-After: 60` and memoises nothing.
+fits, cannot be rendered, or failed to render (logged; tried again only once the memo is gone).
+HEAD for the master (no slot, or a slot without a spec) answers from the blob's database row,
+which also gives every answer's content type. With a memo, `HEAD ?slot=` reads only the memo and
+the rendition's size. GET reads the memo, if any, and the one file it sends, and checks it: a
+master must hash to its sha and a rendition to its memo's ETag. A master that does not, or
+cannot be read, answers 503 with `Retry-After: 60` and is never sent; a corrupt rendition is
+deleted and made again. Running out of memory while rendering also answers 503. A cache write
+that fails is logged, and the answer is still served without a memo.
 
 A warm-up thread makes the memos ahead of the hosts: at start-up, every 10 minutes and 5 s after
-a push that accepted an image op, it renders, one at a time, every master the records hold in a
-slot that some profile renders, and logs one line per pass. Before its first pass and after each
-one it deletes cache entries of specs (or renderer versions) no longer configured, partial
-`.tmp-*` files older than an hour and empty directories. The cache can be deleted at any time; it
-is rebuilt.
+a push that accepted an image op, but never less than 60 s after its previous pass ended. It
+renders, one at a time, every master the records hold in a slot that some profile renders,
+skipping pairs that have a memo file, rests after each render as long as it took (at most half a
+CPU), and logs one line per pass. At start-up, and then after a pass at most once an hour, it
+deletes cache entries of specs (or renderer versions) no longer configured, partial `.tmp-*`
+files older than an hour and empty directories. The cache can be deleted at any time; it is
+rebuilt.
 
 Authentication is `Authorization: Bearer <token>`: 401 for a missing or unknown token, 403 when the
 token lacks the scope a route requires. Routes use `mirror.auth.require(scope)`, which reads the
@@ -74,7 +80,7 @@ through the gateway. It carries counts, times and host ids, never game keys or v
 | `snapshot_timestamp_seconds` | newest snapshot, 0 if there is none |
 | `renditions_served_total{method,outcome}` | `GET` and `HEAD` requests for a slot with a rendition spec, by outcome: `rendition`, `master_fits`, `master_not_renderable`, `master_failed`, `unavailable` (503) |
 | `rendition_warmup_last_pass_timestamp_seconds` | end of the warm-up's latest pass, 0 before the first |
-| `rendition_warmup_last_pass_needed`, `_rendered`, `_failed`, `_pending`, `_missing` | that pass's counts; `pending` is needed renditions still without a memo at its end, `missing` those whose master file is gone (not pending); absent before the first pass |
+| `rendition_warmup_last_pass_needed`, `_rendered`, `_failed`, `_pending`, `_missing` | that pass's counts; `pending` is needed renditions still without a memo file at its end (only the file's presence is checked, not that it is valid), `missing` those whose master file is gone (not pending); absent before the first pass |
 | `blob_corrupt_total` | master reads whose bytes did not hash to the blob's sha (answered 503, never sent) |
 | `rendition_cache_corrupt_total` | cached renditions a GET found not to hash to their memo's ETag (deleted and rendered again) |
 | `rendition_cache_deleted_total{kind}` | cache files the cleanup deleted: `stale` (a spec or renderer version no longer configured) or `partial` (a write cut short) |

@@ -568,3 +568,56 @@ def test_stop_interrupts_the_rest(store, blobs, monkeypatch):
     begun = time.monotonic()
     warmup.stop()
     assert time.monotonic() - begun < 0.3 and len(calls) == 1
+
+
+
+# ---- Fix round 1, F8: which pushes nudge --------------------------------------------------------
+
+class Recorder:
+    def __init__(self):
+        self.nudges = 0
+
+    def nudge(self):
+        self.nudges += 1
+
+
+@pytest.fixture
+def nudged(tmp_path):
+    """An app (no lifespan) whose warm-up only records nudges, with a brake of one game."""
+    config = Config.from_env({"MIRROR_TOKENS": TOKENS, "MIRROR_PROFILES": json.dumps(PROFILES),
+                              "MIRROR_DB": str(tmp_path / "m.sqlite"),
+                              "MIRROR_BLOBS": str(tmp_path / "blobs"),
+                              "MIRROR_CACHE": str(tmp_path / "cache")})
+    store = Store(config.db_path, brake_games_per_hour=1, brake_games_per_push=1)
+    app = create_app(config, store)
+    app.state.warmup = Recorder()
+    client = TestClient(app)
+
+    def send(*games):
+        body = {"mirror_id": store.mirror_id(), "cursor": 0, "bulk": False, "sent_at": ts(0),
+                "games": list(games)}
+        return client.post("/v1/hosts/apollo/push", json=body, headers=APOLLO)
+
+    yield client, send, app.state.warmup
+    store.close()
+
+
+def test_refused_image_op_does_not_nudge(nudged):
+    client, send, recorder = nudged
+    r = send(game(op("background", {"sha256": "a" * 64}), key=k(1)))
+    assert r.status_code == 200 and r.json()["results"][0]["ops"][0]["result"] == "missing_blob"
+    assert recorder.nudges == 0
+    data = image((64, 64))
+    assert client.put(f"/v1/blobs/{sha(data)}", content=data, headers=APOLLO).status_code == 200
+    assert send(game(op("background", {"sha256": sha(data)}), key=k(1))).status_code == 200
+    assert recorder.nudges == 1
+
+
+def test_braked_push_does_not_nudge(nudged):
+    client, send, recorder = nudged
+    data = image((64, 64))
+    assert client.put(f"/v1/blobs/{sha(data)}", content=data, headers=APOLLO).status_code == 200
+    r = send(game(op("favorite", True), op("background", {"sha256": sha(data)}), key=k(1)),
+             game(op("favorite", True), key=k(2)))
+    assert r.status_code == 409 and r.json()["error"] == "brake"
+    assert recorder.nudges == 0

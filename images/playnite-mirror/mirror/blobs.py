@@ -10,14 +10,24 @@ without opening the master: `{"kind": "rendition", "etag": <sha256 hex>, "size":
 cached file), or `{"kind": "master", "reason": "fits"|"not_renderable"|"failed"}` (the master
 as it is). The rendition is written before its memo, so a memo never names a file that was not
 complete. A memo is only removed by the cache cleanup (a spec or `RENDER_VERSION` that is no
-longer configured), so a `failed` render is not tried again until then.
+longer configured) or when its rendition is found corrupt, so a `failed` render is not tried
+again until then.
+
+What each request reads: HEAD for the master (no slot, or a slot without a spec) reads no file,
+the caller's blob row answers it; HEAD with a memo reads the memo and `stat`s the rendition.
+GET reads the memo, if any, and the one file it sends, and checks it: a master must hash to its
+sha, a rendition to its memo's ETag (if not, the memo and the file are deleted and the pair is
+rendered again).
 
 `BlobStore.clean_cache` deletes the entries of specs (and renderer versions) no longer
 configured and old partial writes; the warm-up (warmup.py) runs it.
 
-A failure that may pass (an OSError reading the master or writing the cache, a MemoryError)
-writes no memo and raises `Unavailable`: the host is told to ask again later rather than given
-a master it would install at full size.
+`Unavailable` (a 503 with Retry-After) means nothing was memoised and the host should ask again
+later rather than be given a master it would install at full size. It is raised when the
+master cannot be read (an OSError or MemoryError; `MasterMissing` when its file is gone), when
+its bytes do not hash to its sha, and when rendering runs out of memory. Any other render
+failure, OSError included, is the image's: a `failed` memo. A cache write that fails is logged
+and the answer is still served, without a memo.
 """
 import hashlib
 import io

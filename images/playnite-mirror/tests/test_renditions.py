@@ -123,7 +123,7 @@ def url(digest, slot="background"):
 
 # ---- S1: the memo ------------------------------------------------------------------------------
 
-def test_rendition_memo_written_after_the_rendition(client, tmp_path):
+def test_rendition_memo_written_with_the_rendition(client, tmp_path):
     digest = upload(client, image((3840, 2160)))
     r = client.get(url(digest), headers=ALLY)
     assert r.status_code == 200
@@ -132,9 +132,23 @@ def test_rendition_memo_written_after_the_rendition(client, tmp_path):
                                       "size": len(r.content)}
     for path in (rendition_path(tmp_path, digest), memo_path(tmp_path, digest)):
         assert stat.S_IMODE(path.stat().st_mode) == 0o644
-    # The memo is written last: the rendition's mtime is never later than the memo's.
-    assert (rendition_path(tmp_path, digest).stat().st_mtime_ns
-            <= memo_path(tmp_path, digest).stat().st_mtime_ns)
+
+
+def test_no_memo_when_the_rendition_could_not_be_written(client, tmp_path, monkeypatch):
+    """The rendition is written first: a memo never names a rendition that is not complete."""
+    digest = upload(client, image((3840, 2160)))
+    real = blobs_mod._write_atomic
+
+    def write(path, data):
+        if path == rendition_path(tmp_path, digest):
+            raise OSError(28, "No space left on device")
+        return real(path, data)
+
+    monkeypatch.setattr(blobs_mod, "_write_atomic", write)
+    r = client.get(url(digest), headers=ALLY)
+    assert r.status_code == 200 and r.headers["etag"] == f'"{sha(r.content)}"'
+    assert not memo_path(tmp_path, digest).exists()
+    assert not rendition_path(tmp_path, digest).exists()
 
 
 def test_fitting_master_gets_a_fits_memo_and_is_not_decoded_again(client, tmp_path, decodes,
@@ -581,3 +595,30 @@ def test_rendition_corrupted_in_place_is_rendered_again(client, tmp_path, decode
     assert len(warnings) == 1
     decodes.clear()
     assert client.get(url(digest), headers=ALLY).content == first.content and decodes == []
+
+
+# ---- Fix round 1, F8: the warm-up and a request on the same pair --------------------------------
+
+def test_request_waits_for_the_warmups_render_and_reads_its_memo(tmp_path, monkeypatch):
+    store = blobs_mod.BlobStore(tmp_path / "blobs", tmp_path / "cache")
+    data = image((3840, 2160))
+    store.put(sha(data), data)
+    calls, rendering = [], threading.Event()
+    real = blobs_mod._render
+
+    def slow(*args):
+        calls.append(threading.current_thread().name)
+        rendering.set()
+        time.sleep(0.3)
+        return real(*args)
+
+    monkeypatch.setattr(blobs_mod, "_render", slow)
+    warm = threading.Thread(target=store.ensure, args=(sha(data), BACKGROUND), name="warm-up")
+    warm.start()
+    assert rendering.wait(5)
+    served = store.get(sha(data), "image/jpeg", PROFILES["ally-x20"], "background")
+    warm.join()
+    assert calls == ["warm-up"]
+    assert served.outcome == "rendition"
+    assert served.data == rendition_path(tmp_path, sha(data)).read_bytes()
+    assert served.etag == f'"{memo(tmp_path, sha(data))["etag"]}"'
