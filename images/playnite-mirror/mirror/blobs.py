@@ -7,8 +7,14 @@ fills the box's shape and crops the rest. Neither upscales.
 
 Next to it, `cache_dir/<sha>/<spec-hash>.json` is the pair's memo, which says what to serve
 without opening the master: `{"kind": "rendition", "etag": <sha256 hex>, "size": <bytes>}` (the
-cached file), or `{"kind": "master", "reason": "fits"|"not_renderable"}` (the master as it is).
-The rendition is written before its memo, so a memo never names a file that was not complete.
+cached file), or `{"kind": "master", "reason": "fits"|"not_renderable"|"failed"}` (the master
+as it is). The rendition is written before its memo, so a memo never names a file that was not
+complete. A memo is only removed by the cache cleanup (a spec or `RENDER_VERSION` that is no
+longer configured), so a `failed` render is not tried again until then.
+
+A failure that may pass (an OSError reading the master or writing the cache, a MemoryError)
+writes no memo and raises `Unavailable`: the host is told to ask again later rather than given
+a master it would install at full size.
 """
 import hashlib
 import io
@@ -43,6 +49,11 @@ log = logging.getLogger(__name__)
 # What `_render` returns instead of bytes when the master is served as it is.
 FITS = "fits"
 NOT_RENDERABLE = "not_renderable"
+FAILED = "failed"  # a master memo's reason when Pillow could not render it
+
+
+class Unavailable(Exception):
+    """The pair could not be answered now, for a reason that may pass; nothing was memoised."""
 
 
 @dataclass(frozen=True)
@@ -59,7 +70,8 @@ class Served:
     size: int
     content_type: str
     etag: str  # quoted
-    # For a slot with a rendition spec: rendition, master_fits or master_not_renderable.
+    # For a slot with a rendition spec: rendition, master_fits, master_not_renderable or
+    # master_failed.
     outcome: str | None = None
 
 
@@ -185,7 +197,7 @@ def _valid_memo(memo) -> bool:
         size = memo.get("size")
         return (isinstance(memo.get("etag"), str) and is_sha256(memo["etag"])
                 and type(size) is int and size >= 0)
-    return memo.get("kind") == "master" and memo.get("reason") in (FITS, NOT_RENDERABLE)
+    return memo.get("kind") == "master" and memo.get("reason") in (FITS, NOT_RENDERABLE, FAILED)
 
 
 class _KeyLocks:
@@ -256,7 +268,8 @@ class BlobStore:
 
     def get(self, sha: str, content_type: str, profile: dict | None = None,
             slot: str | None = None) -> Served:
-        """The body for GET; FileNotFoundError for an unknown blob."""
+        """The body for GET; FileNotFoundError for an unknown blob, `Unavailable` for a
+        rendition that cannot be answered now."""
         wanted = rendition_spec(profile, slot)
         if wanted is None:
             data = self.path(sha).read_bytes()
@@ -301,7 +314,7 @@ class BlobStore:
         if memo is None:
             return None
         if memo["kind"] == "master":
-            data = self.path(sha).read_bytes() if with_body else None
+            data = self._read_master(sha) if with_body else None
             return f"master_{memo['reason']}", data, sha, None
         path = self._rendition_path(sha, key)
         try:
@@ -312,6 +325,8 @@ class BlobStore:
                 data, size = None, path.stat().st_size
         except OSError:  # gone or unreadable: make it again
             return None
+        except MemoryError as e:
+            raise Unavailable("no memory to read the rendition") from e
         if size != memo["size"]:
             return None
         return "rendition", data, memo["etag"], size
@@ -333,14 +348,22 @@ class BlobStore:
         _write_atomic(self._memo_path(sha, key),
                       json.dumps(memo, sort_keys=True, separators=(",", ":")).encode())
 
+    def _read_master(self, sha: str) -> bytes:
+        try:
+            return self.path(sha).read_bytes()
+        except (OSError, MemoryError) as e:
+            raise Unavailable(f"could not read the master: {type(e).__name__}: {e}") from e
+
     def _make(self, sha: str, key: str, target: tuple[int, int, str]) -> _Decision:
         """Render the pair from its master, then write the rendition and the memo."""
-        master = self.path(sha).read_bytes()
+        master = self._read_master(sha)
+        failure = None
         try:
             result = _render(master, *target)
-        except Exception:  # the master is still a usable answer
-            log.warning("could not render %s; serving the master", sha, exc_info=True)
-            return _Decision("master_failed", master, sha)
+        except (OSError, MemoryError) as e:
+            raise Unavailable(f"could not render: {type(e).__name__}: {e}") from e
+        except Exception as e:  # Pillow raises many types on input it cannot handle
+            failure, result = e, FAILED
         if isinstance(result, str):
             made = _Decision(f"master_{result}", master, sha)
             memo = {"kind": "master", "reason": result}
@@ -351,6 +374,13 @@ class BlobStore:
             if made.outcome == "rendition":
                 _write_atomic(self._rendition_path(sha, key), result)
             self._write_memo(sha, key, memo)
-        except OSError:
-            log.warning("could not write to the rendition cache", exc_info=True)
+        except OSError as e:
+            if made.outcome != "rendition":
+                raise Unavailable(f"could not write the memo: {e}") from e
+            # The bytes are right; only the next request pays for them again.
+            log.warning("could not cache a rendition of %s", sha, exc_info=True)
+            return made
+        if failure is not None:
+            log.warning("could not render %s; serving the master until its memo is removed", sha,
+                        exc_info=failure)
         return made

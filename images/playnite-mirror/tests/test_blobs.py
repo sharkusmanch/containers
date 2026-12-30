@@ -306,7 +306,8 @@ def test_render_failure_serves_master(client, tmp_path, monkeypatch, caplog):
     assert r.status_code == 200 and r.content == data
     assert r.headers["etag"] == f'"{sha(data)}"'
     assert "could not render" in caplog.text and "bbb" not in caplog.text
-    assert not (tmp_path / "cache" / sha(data)).exists()
+    # Remembered as a failure (a master memo), never as a rendition.
+    assert [p.suffix for p in (tmp_path / "cache" / sha(data)).iterdir()] == [".json"]
 
 
 def test_decodes_are_bounded_to_two(monkeypatch):

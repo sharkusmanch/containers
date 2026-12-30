@@ -1,6 +1,7 @@
 """HTTP API. Every JSON body is ASCII-escaped: pushed keys may hold lone surrogates, which
 the default (UTF-8) encoding cannot represent."""
 import json
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -14,7 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import metrics
 from .auth import require
-from .blobs import SLOTS, BlobStore, is_sha256, profile_hashes
+from .blobs import SLOTS, BlobStore, Unavailable, is_sha256, profile_hashes
 from .config import Config, TokenInfo
 from .normalize import METADATA_FIELDS, STATE_FIELDS
 from .records import Store
@@ -27,6 +28,10 @@ MAX_REPORT_BYTES = 64 * 1024
 MAX_CHANGES_LIMIT = 500
 MAX_HISTORY_LIMIT = 1000
 MAX_BLOB_BYTES = 50 * 1024 * 1024
+# A rendition that cannot be answered now (blobs.Unavailable): when the host should ask again.
+RETRY_AFTER_SECONDS = 60
+
+log = logging.getLogger(__name__)
 
 
 class AsciiJSONResponse(JSONResponse):
@@ -191,8 +196,12 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
         # The body GET would send, without it: a dry run projects download bytes from this length.
         # Starlette keeps an explicit Content-Length when the body is empty. The master (no slot)
         # and a memoised rendition answer without reading or decoding a file.
-        served = blobs.head(sha256, row["content_type"], row["size"],
-                            config.profiles.get(info.host, {}), slot)
+        try:
+            served = blobs.head(sha256, row["content_type"], row["size"],
+                                config.profiles.get(info.host, {}), slot)
+        except Unavailable as e:
+            log.warning("HEAD %s slot %s: 503, %s", sha256, slot, e)
+            return Response(status_code=503, headers={"Retry-After": str(RETRY_AFTER_SECONDS)})
         return Response(media_type=served.content_type,
                         headers={"ETag": served.etag, "Content-Length": str(served.size)})
 
@@ -214,7 +223,13 @@ def create_app(config: Config, store: Store | None = None) -> FastAPI:
         row = blob_row(sha256)
         if row is None:
             raise HTTPException(404, "no such blob")
-        served = blobs.get(sha256, row["content_type"], config.profiles.get(info.host, {}), slot)
+        try:
+            served = blobs.get(sha256, row["content_type"], config.profiles.get(info.host, {}),
+                               slot)
+        except Unavailable as e:
+            log.warning("GET %s slot %s: 503, %s", sha256, slot, e)
+            raise HTTPException(503, "image not available now; retry later", headers={
+                "Retry-After": str(RETRY_AFTER_SECONDS)}) from None
         return Response(served.data, media_type=served.content_type,
                         headers={"ETag": served.etag})
 

@@ -333,3 +333,108 @@ def test_different_pairs_render_in_parallel(tmp_path, monkeypatch):
     for t in threads:
         t.join()
     assert peak[0] == 2
+
+
+# ---- S3: render failures ------------------------------------------------------------------------
+
+def test_deterministic_failure_memoised_master_served_one_warning(client, tmp_path, monkeypatch,
+                                                                  caplog):
+    data = image((3840, 2160))
+    digest = upload(client, data)
+    calls = []
+
+    def broken(*args):
+        calls.append(1)
+        raise ValueError("Pillow could not resize this")
+
+    monkeypatch.setattr(blobs_mod, "_render", broken)
+    for _ in range(2):
+        r = client.get(url(digest), headers=ALLY)
+        assert r.status_code == 200 and r.content == data
+        assert r.headers["etag"] == f'"{digest}"'
+    head = client.head(url(digest), headers=ALLY)
+    assert head.status_code == 200 and int(head.headers["content-length"]) == len(data)
+    assert head.headers["etag"] == f'"{digest}"'
+    assert calls == [1]
+    assert memo(tmp_path, digest) == {"kind": "master", "reason": "failed"}
+    assert not rendition_path(tmp_path, digest).exists()
+    warnings = [r for r in caplog.records if "could not render" in r.getMessage()]
+    assert len(warnings) == 1 and digest in warnings[0].getMessage()
+    assert "bbb" not in caplog.text
+
+
+def test_decompression_bomb_at_render_is_deterministic(client, tmp_path, monkeypatch):
+    digest = upload(client, image((3840, 2160)))
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    assert client.get(url(digest), headers=ALLY).status_code == 200
+    assert memo(tmp_path, digest) == {"kind": "master", "reason": "failed"}
+
+
+def assert_unavailable(response):
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "60"
+
+
+def test_oserror_reading_the_master_is_503_without_a_memo(client, tmp_path, forbidden):
+    digest = upload(client, image((3840, 2160)))
+    forbidden.add(master_path(tmp_path, digest))
+    assert_unavailable(client.get(url(digest), headers=ALLY))
+    assert_unavailable(client.head(url(digest), headers=ALLY))
+    assert not memo_path(tmp_path, digest).exists()
+    forbidden.clear()
+    assert client.get(url(digest), headers=ALLY).status_code == 200
+    assert memo(tmp_path, digest)["kind"] == "rendition"
+
+
+@pytest.mark.parametrize("error", [MemoryError, OSError])
+def test_memory_error_or_oserror_in_render_is_503_without_a_memo(client, tmp_path, monkeypatch,
+                                                                 error):
+    digest = upload(client, image((3840, 2160)))
+
+    def fail(*args):
+        raise error("not now")
+
+    monkeypatch.setattr(blobs_mod, "_render", fail)
+    assert_unavailable(client.get(url(digest), headers=ALLY))
+    assert_unavailable(client.head(url(digest), headers=ALLY))
+    assert not memo_path(tmp_path, digest).exists()
+
+
+def test_master_memo_with_an_unreadable_master_is_503_for_get_only(client, tmp_path, forbidden):
+    data = image((800, 600))
+    digest = upload(client, data)
+    client.get(url(digest), headers=ALLY)
+    forbidden.add(master_path(tmp_path, digest))
+    assert_unavailable(client.get(url(digest), headers=ALLY))
+    head = client.head(url(digest), headers=ALLY)
+    assert head.status_code == 200 and int(head.headers["content-length"]) == len(data)
+    assert memo(tmp_path, digest) == {"kind": "master", "reason": "fits"}
+
+
+def cache_unwritable(monkeypatch, tmp_path):
+    real = blobs_mod._write_atomic
+
+    def write(path, data):
+        if (tmp_path / "cache") in path.parents:
+            raise OSError(28, "No space left on device")
+        return real(path, data)
+
+    monkeypatch.setattr(blobs_mod, "_write_atomic", write)
+
+
+def test_cache_write_failure_after_a_render_serves_the_rendition(client, tmp_path, monkeypatch):
+    digest = upload(client, image((3840, 2160)))
+    cache_unwritable(monkeypatch, tmp_path)
+    r = client.get(url(digest), headers=ALLY)
+    assert r.status_code == 200 and r.headers["etag"] == f'"{sha(r.content)}"'
+    assert Image.open(io.BytesIO(r.content)).size == (1920, 1080)
+    head = client.head(url(digest), headers=ALLY)
+    assert head.status_code == 200 and head.headers["etag"] == r.headers["etag"]
+    assert not memo_path(tmp_path, digest).exists()
+
+
+def test_memo_write_failure_for_a_master_answer_is_503(client, tmp_path, monkeypatch):
+    digest = upload(client, image((800, 600)))
+    cache_unwritable(monkeypatch, tmp_path)
+    assert_unavailable(client.get(url(digest), headers=ALLY))
+    assert_unavailable(client.head(url(digest), headers=ALLY))
