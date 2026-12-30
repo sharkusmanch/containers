@@ -25,7 +25,8 @@ _WARMUP = (("needed", "Renditions the profiles need."),
            ("failed", "Masters it could not render (served as they are from then on)."),
            ("pending", "Needed renditions still without a memo file at its end (only the "
                        "file's presence is checked, not that it is valid)."),
-           ("missing", "Needed renditions whose master file is gone (not pending)."))
+           ("missing", "Needed renditions without a memo whose master file is gone (not "
+                       "pending). Pairs with a memo are not checked: not a lost-master check."))
 # Metric suffix and report key of the host's own counts.
 _COUNTS = (
     ("host_outbox", "outbox", "Ops waiting in the host's outbox, from its latest report."),

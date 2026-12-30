@@ -319,8 +319,9 @@ class BlobStore:
 
     def get(self, sha: str, content_type: str, profile: dict | None = None,
             slot: str | None = None) -> Served:
-        """The body for GET; FileNotFoundError for an unknown blob, `Unavailable` for a
-        rendition that cannot be answered now."""
+        """The body for GET. `Unavailable` (a 503) when it cannot be answered now: the master
+        cannot be read or does not hash to its sha (`MasterMissing` when its file is gone), or a
+        rendition cannot be made."""
         wanted = rendition_spec(profile, slot)
         if wanted is None:
             data = self._read_master(sha, rendition=False)

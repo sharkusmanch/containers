@@ -80,7 +80,7 @@ through the gateway. It carries counts, times and host ids, never game keys or v
 | `snapshot_timestamp_seconds` | newest snapshot, 0 if there is none |
 | `renditions_served_total{method,outcome}` | `GET` and `HEAD` requests for a slot with a rendition spec, by outcome: `rendition`, `master_fits`, `master_not_renderable`, `master_failed`, `unavailable` (503) |
 | `rendition_warmup_last_pass_timestamp_seconds` | end of the warm-up's latest pass, 0 before the first |
-| `rendition_warmup_last_pass_needed`, `_rendered`, `_failed`, `_pending`, `_missing` | that pass's counts; `pending` is needed renditions still without a memo file at its end (only the file's presence is checked, not that it is valid), `missing` those whose master file is gone (not pending); absent before the first pass |
+| `rendition_warmup_last_pass_needed`, `_rendered`, `_failed`, `_pending`, `_missing` | that pass's counts; `pending` is needed renditions still without a memo file at its end (only the file's presence is checked, not that it is valid), `missing` those whose master file is gone (not pending; only pairs without a memo are checked, so a lost master whose pairs are memoised is not counted: do not rely on it alone to detect lost masters); absent before the first pass |
 | `blob_corrupt_total` | master reads whose bytes did not hash to the blob's sha (answered 503, never sent) |
 | `rendition_cache_corrupt_total` | cached renditions a GET found not to hash to their memo's ETag (deleted and rendered again) |
 | `rendition_cache_deleted_total{kind}` | cache files the cleanup deleted: `stale` (a spec or renderer version no longer configured) or `partial` (a write cut short) |
