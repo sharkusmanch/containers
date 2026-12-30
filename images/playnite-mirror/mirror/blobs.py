@@ -65,15 +65,19 @@ log = logging.getLogger(__name__)
 FITS = "fits"
 NOT_RENDERABLE = "not_renderable"
 FAILED = "failed"  # a master memo's reason when Pillow could not render it
+# Outcomes of a full decode (the others read only the header, or nothing).
+DECODED = frozenset({"rendition", f"master_{FAILED}"})
 
 
 class Unavailable(Exception):
     """The request could not be answered now, for a reason that may pass; nothing was memoised.
-    `rendition` is False when no rendition spec applied (the master itself was asked for)."""
+    `rendition` is False when no rendition spec applied (the master itself was asked for).
+    `rendered` is True when a full decode was spent on it all the same (the warm-up rests)."""
 
-    def __init__(self, message: str, rendition: bool = True):
+    def __init__(self, message: str, rendition: bool = True, rendered: bool = False):
         super().__init__(message)
         self.rendition = rendition
+        self.rendered = rendered
 
 
 class MasterMissing(Unavailable):
@@ -353,7 +357,8 @@ class BlobStore:
         if not made.memoised:
             raise Unavailable("rendered, but the rendition cache could not be written"
                               if made.outcome == "rendition"
-                              else f"{made.outcome}, but its memo could not be written")
+                              else f"{made.outcome}, but its memo could not be written",
+                              rendered=made.outcome in DECODED)
         return made.outcome
 
     def clean_cache(self, keep: set[str], now: float | None = None) -> dict[str, int]:
@@ -495,7 +500,7 @@ class BlobStore:
         try:
             result = _render(master, *target)
         except MemoryError as e:
-            raise Unavailable("could not render: out of memory") from e
+            raise Unavailable("could not render: out of memory", rendered=True) from e
         except Exception as e:  # Pillow raises many types, OSError included, on what it cannot do
             failure, result = e, FAILED
         if isinstance(result, str):

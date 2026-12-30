@@ -525,6 +525,8 @@ def fake_render(monkeypatch, seconds, result):
     def render(*args):
         calls.append(time.monotonic())
         time.sleep(seconds)
+        if isinstance(result, BaseException):
+            raise result
         return result
 
     monkeypatch.setattr(blobs_mod, "_render", render)
@@ -555,6 +557,53 @@ def test_fits_checks_and_missing_masters_do_not_rest(store, blobs, monkeypatch):
     counts = warmup.run_pass()
     assert (counts["fits"], counts["missing"]) == (4, 1)
     assert time.monotonic() - began < 0.7
+
+
+def record_rests(warmup):
+    """The timeouts the warm-up waited on its stop event for, in order: its rests."""
+    rests, wait = [], warmup._stopping.wait
+
+    def recording(timeout=None):
+        rests.append(timeout)
+        return wait(timeout)
+
+    warmup._stopping.wait = recording
+    return rests
+
+
+@pytest.mark.parametrize("result", [b"a rendition", RuntimeError("Pillow could not"),
+                                    MemoryError()],
+                         ids=["rendition", "render failed", "out of memory"])
+def test_a_render_whose_answer_could_not_be_memoised_still_rests(store, blobs, monkeypatch,
+                                                                 result):
+    # Review I1: a full cache volume must not make the warm-up decode flat out.
+    for n in range(3):
+        add(store, blobs, image((64, 64), n), n)
+    fake_render(monkeypatch, 0.05, result)
+
+    def full(path, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(blobs_mod, "_write_atomic", full)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES)
+    rests = record_rests(warmup)
+    assert warmup.run_pass()["transient"] == 3
+    assert len(rests) == 3 and all(rest >= 0.05 for rest in rests)
+
+
+def test_a_master_that_cannot_be_read_does_not_rest(store, blobs, monkeypatch):
+    for n in range(3):
+        add(store, blobs, image((64, 64), n), n)
+    calls = fake_render(monkeypatch, 0.05, b"a rendition")
+
+    def unreadable(self, sha, rendition=True):
+        raise blobs_mod.Unavailable("could not read the master: OSError: stale handle")
+
+    monkeypatch.setattr(blobs_mod.BlobStore, "_read_master", unreadable)
+    warmup = warmup_mod.Warmup(store, blobs, PROFILES)
+    rests = record_rests(warmup)
+    assert warmup.run_pass()["transient"] == 3
+    assert rests == [] and calls == []
 
 
 def test_stop_interrupts_the_rest(store, blobs, monkeypatch):

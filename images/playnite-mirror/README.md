@@ -52,8 +52,8 @@ that fails is logged, and the answer is still served without a memo.
 A warm-up thread makes the memos ahead of the hosts: at start-up, every 10 minutes and 5 s after
 a push that accepted an image op, but never less than 60 s after its previous pass ended. It
 renders, one at a time, every master the records hold in a slot that some profile renders,
-skipping pairs that have a memo file, rests after each render as long as it took (at most half a
-CPU), and logs one line per pass. At start-up, and then after a pass at most once an hour, it
+skipping pairs that have a memo file, rests after each full decode as long as it took, even
+when the cache could not be written (at most half a CPU), and logs one line per pass. At start-up, and then after a pass at most once an hour, it
 deletes cache entries of specs (or renderer versions) no longer configured, partial `.tmp-*`
 files older than an hour and empty directories. The cache can be deleted at any time; it is
 rebuilt.
