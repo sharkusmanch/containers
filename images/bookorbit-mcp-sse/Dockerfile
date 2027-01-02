@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # renovate: datasource=github-commits depName=joshstrange/bookorbit-mcp branch=main
-ARG BOOKORBIT_MCP_COMMIT=1fc55abc357e0bbc800f3d3d1cd8ee12dc9f5793
+ARG BOOKORBIT_MCP_COMMIT=2609c71eeed350ce4c9a4c459953af5ff15c7e4e
 
 # renovate: datasource=github-releases depName=sparfenyuk/mcp-proxy
 ARG MCP_PROXY_VERSION=v0.15.2
