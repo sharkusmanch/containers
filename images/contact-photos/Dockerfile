@@ -4,7 +4,7 @@
 ARG CONTACT_PHOTOS_VERSION=1.2.1
 
 # renovate: datasource=docker depName=python versioning=docker
-ARG PYTHON_VERSION=3.14-slim
+ARG PYTHON_VERSION=3.15-slim
 
 # ============================================================================
 # Builder: Python packages and the face model
